@@ -1,0 +1,108 @@
+{
+  "title": "Raya",
+  "health": "Main bot 已就绪",
+  "conversation": {
+    "id": "main",
+    "kind": "main",
+    "phase": "ready",
+    "sending": false,
+    "pendingProposals": 0
+  },
+  "heading": "Main bot 控制台",
+  "subheading": "系统管理 · 组织与 bot",
+  "phasePill": "Main bot 已就绪",
+  "statusText": "Main bot 会话已就绪",
+  "sendButton": "发送",
+  "messages": [
+    {
+      "id": "user-96a37dd9-e5e7-4fc7-9ef2-76ca02fd343c",
+      "role": "user",
+      "status": "complete",
+      "text": "请修改组织「内容工作室」：把说明改为「负责内容策划、审稿与发布」，把 Chief 换成「撰稿人」，并增加派发关系「撰稿人 → 内容总监」。如果缺少 id，先调用工具查状态；然后直接发起确认。"
+    },
+    {
+      "id": "assistant-7877ef89-5faf-46eb-ae6d-5afdaf7d96ef",
+      "role": "assistant",
+      "status": "complete",
+      "text": "已查到「内容工作室」的信息：组织 id 为 `org-94fe8908-4289-4664-aa4e-c8b40a24e205`，当前 Chief 是「内容总监」，成员「撰稿人」也在组织内，可直接改用为 Chief。现在发起确认。修改已生效。当前「内容工作室」状态：\n\n- 说明：负责内容策划、审稿与发布\n- Chief：撰稿人\n- 成员：内容总监、撰稿人\n- 派发关系：内容总监 → 撰稿人（原有）、撰稿人 → 内容总监（新增）\n\n已完成全部三项修改。如需清理原有的「内容总监 → 撰稿人」派发关系，告诉我即可。"
+    },
+    {
+      "id": "user-851582db-9ec3-4552-b5ff-6155b61d786a",
+      "role": "user",
+      "status": "complete",
+      "text": "请把「数据管家」的职责说明改为「整理数据资产、维护指标口径、输出数据报表与数据目录」。直接发起修改确认。"
+    },
+    {
+      "id": "assistant-41331670-1434-4894-b364-f0389915c2f5",
+      "role": "assistant",
+      "status": "complete",
+      "text": "修改已生效。「数据管家」（数据治理，所属「最小组织」）的职责说明已更新为：「整理数据资产、维护指标口径、输出数据报表与数据目录」。"
+    },
+    {
+      "id": "user-0a2564f4-5bb5-4d4c-84a0-1c63368d3e25",
+      "role": "user",
+      "status": "complete",
+      "text": "请创建一个临时 bot，名字叫「临时执行」，职责是「验证删除流程」。直接发起创建确认。"
+    },
+    {
+      "id": "assistant-f85e09f1-d8ba-45f2-aa4e-2e78b9195a87",
+      "role": "assistant",
+      "status": "complete",
+      "text": "创建已生效。「临时执行」已创建，职责为「验证删除流程」，当前归属组织是「内容工作室」。该 bot 当前不是 Chief，也不是 Main bot，属于普通成员。\n\n如果你希望它是不属于任何组织的未分配 bot，我可以发起确认，将它移出「内容工作室」。也可以直接用它验证删除流程：需要删除时告诉我即可。"
+    },
+    {
+      "id": "user-1cca76da-a5d2-4594-8c95-77f01a03331f",
+      "role": "user",
+      "status": "complete",
+      "text": "请删除「临时执行」，它是刚才用来验证删除流程的 bot。直接发起删除确认。"
+    },
+    {
+      "id": "assistant-ea6a136d-8e77-4048-a539-1b531ede4eb1",
+      "role": "assistant",
+      "status": "complete",
+      "text": "已查到「临时执行」id 为 `bot-74abe61d-0bc9-4128-9a43-1a02eb9a9d73`；它是组织的普通成员，不是 Chief，可以删除。现在发起删除确认。删除已生效。「临时执行」已从系统中移除，并已同步移除其相关的派发关系。\n\n当前「内容工作室」的成员是撰稿人（Chief）和内容总监，派发关系仍为双向的两条。删除流程验证完成。"
+    }
+  ],
+  "notices": [],
+  "proposal": null,
+  "organizations": [
+    {
+      "id": "org-minimal",
+      "name": "最小组织",
+      "current": false,
+      "active": false
+    },
+    {
+      "id": "org-94fe8908-4289-4664-aa4e-c8b40a24e205",
+      "name": "内容工作室",
+      "current": true,
+      "active": false
+    }
+  ],
+  "bots": [
+    {
+      "id": "bot-752964bc-711a-494b-88c9-bad0f81be847",
+      "name": "撰稿人",
+      "chief": true,
+      "active": false
+    },
+    {
+      "id": "bot-52449be9-9f0d-4f5e-99db-a36d618ef84a",
+      "name": "内容总监",
+      "chief": false,
+      "active": false
+    }
+  ],
+  "mainBot": {
+    "name": "Main bot",
+    "active": true
+  },
+  "activeOrg": null,
+  "currentOrg": {
+    "id": "org-94fe8908-4289-4664-aa4e-c8b40a24e205",
+    "name": "内容工作室",
+    "current": true,
+    "active": false
+  },
+  "sidebarPending": "0 项"
+}

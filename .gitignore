@@ -1,0 +1,12 @@
+node_modules/
+out/
+dist/
+release/
+*.log
+!_accept/skeleton/*.log
+!_accept/chief-session/*.log
+!_accept/main-bot/*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+.raya-dev.pid

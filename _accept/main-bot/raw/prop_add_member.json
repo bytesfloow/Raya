@@ -1,0 +1,135 @@
+{
+  "title": "Raya",
+  "health": "运行时已连接",
+  "conversation": {
+    "id": "main",
+    "kind": "main",
+    "phase": "streaming",
+    "sending": false,
+    "pendingProposals": 1
+  },
+  "heading": "Main bot 控制台",
+  "subheading": "系统管理 · 组织与 bot",
+  "phasePill": "Main bot 生成中",
+  "statusText": "正在准备「修改组织」确认…",
+  "sendButton": "停止生成",
+  "messages": [
+    {
+      "id": "user-a3603978-e793-4f55-be53-79e88c69d8a0",
+      "role": "user",
+      "status": "complete",
+      "text": "请把「内容工作室」的普通成员「内容总监」移出组织，保留为未分配 bot；不要动 Chief「撰稿人」。直接发起确认。"
+    },
+    {
+      "id": "assistant-a122f229-7491-441e-ad6d-209cc846e8b1",
+      "role": "assistant",
+      "status": "complete",
+      "text": "已完成确认并生效：\n\n- 「内容总监」（bot-52449be9-9f0d-4f5e-99db-a36d618ef84a）已移出「内容工作室」，现在是一个未分配 bot，可以随时纳入其他组织。\n- Chief「撰稿人」保持原位，未做变动。\n- 由于「内容总监」已离开组织，原先两条相关派发关系（内容总监 → 撰稿人、撰稿人 → 内容总监）已随之删除；目前「内容工作室」内派发关系为 0 条。\n\n如果之后想给「内容总监」安排新组织，或重建与「撰稿人」的派发关系，告诉我即可。"
+    },
+    {
+      "id": "user-bdb780e7-6e7b-414e-936d-ae2a4de19544",
+      "role": "user",
+      "status": "complete",
+      "text": "请把未分配 bot「内容总监」重新加入「内容工作室」作为普通成员，并恢复派发关系「内容总监 → 撰稿人」和「撰稿人 → 内容总监」。直接发起确认。"
+    },
+    {
+      "id": "assistant-eea4abcd-0a79-4f21-9778-4b983ce665bf",
+      "role": "assistant",
+      "status": "streaming",
+      "text": ""
+    }
+  ],
+  "notices": [
+    {
+      "role": "system",
+      "status": "pending",
+      "text": "有 1 项变更等待确认，请在确认面板中选择「确认生效」或「拒绝」。"
+    }
+  ],
+  "proposal": {
+    "id": "proposal-13ce826c-61b2-41d2-b7e7-4b5de546a669",
+    "kind": "update_organization",
+    "title": "修改组织：内容工作室",
+    "summary": "调整「内容工作室」的配置。",
+    "changes": [
+      {
+        "label": "新增成员",
+        "before": null,
+        "after": "内容总监"
+      },
+      {
+        "label": "新增派发关系",
+        "before": null,
+        "after": "内容总监 → 撰稿人；撰稿人 → 内容总监"
+      }
+    ],
+    "warnings": [
+      "确认后才会写入本地 SQLite，拒绝不会修改任何数据。"
+    ],
+    "error": null
+  },
+  "organizations": [
+    {
+      "id": "org-minimal",
+      "name": "最小组织",
+      "current": true,
+      "active": false
+    },
+    {
+      "id": "org-94fe8908-4289-4664-aa4e-c8b40a24e205",
+      "name": "内容工作室",
+      "current": false,
+      "active": false
+    }
+  ],
+  "bots": [
+    {
+      "id": "bot-minimal-chief",
+      "name": "Chief",
+      "chief": true,
+      "active": false
+    },
+    {
+      "id": "bot-minimal-architect",
+      "name": "架构师",
+      "chief": false,
+      "active": false
+    },
+    {
+      "id": "bot-minimal-developer",
+      "name": "开发",
+      "chief": false,
+      "active": false
+    },
+    {
+      "id": "bot-minimal-reviewer",
+      "name": "审查",
+      "chief": false,
+      "active": false
+    },
+    {
+      "id": "bot-a2f47f52-0f30-4bd2-92f0-f47da7967a1a",
+      "name": "数据管家",
+      "chief": false,
+      "active": false
+    },
+    {
+      "id": "bot-52449be9-9f0d-4f5e-99db-a36d618ef84a",
+      "name": "内容总监",
+      "chief": false,
+      "active": false
+    }
+  ],
+  "mainBot": {
+    "name": "Main bot",
+    "active": true
+  },
+  "activeOrg": null,
+  "currentOrg": {
+    "id": "org-minimal",
+    "name": "最小组织",
+    "current": true,
+    "active": false
+  },
+  "sidebarPending": "1 待确认"
+}

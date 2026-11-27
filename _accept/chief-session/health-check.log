@@ -1,0 +1,15 @@
+# Raya Chief 会话 · 健康检查与关闭日志摘录
+# 来源：_accept/chief-session/dev-run.log（原样摘录，未改写）
+
+[raya:main] runtime-ready pid=17304 version=0.2.0-chief-session storage=deferred-sqlite/deferred
+[raya:main] -> ping requestId=39485c42-dd2b-4694-8bfe-1c16b84e75f5
+[raya:main] runtime health OK {"method":"utilityProcess ping/pong","status":"ready","pid":17304,"latencyMs":3,"checkCount":1,"runtimeVersion":"0.2.0-chief-session","protocolVersion":2,"uptimeMs":24,"checkedAt":"2026-11-27T07:45:04.264Z"}
+[raya:main] window shown title="Raya"
+[raya:chief] session ready id=01a21bf7-0e5b-7771-a044-faa21f3761f1 model=opencode-go/deepseek-v4.1-flash
+[raya:chief] session ready id=01a21bf8-4014-7771-a044-faa5ac8e9aaf model=opencode-go/deepseek-v4.1-flash
+[raya:main] -> ping requestId=2db49e44-0ce8-4d14-9dec-8778b2d8565c
+[raya:main] runtime health OK {"method":"utilityProcess ping/pong","status":"ready","pid":17304,"latencyMs":1,"checkCount":2,"runtimeVersion":"0.2.0-chief-session","protocolVersion":2,"uptimeMs":106845,"checkedAt":"2026-11-27T07:46:51.076Z"}
+[raya:main] graceful shutdown: closing Chief session
+[raya:chief] session closed
+[raya:runtime] chief close acknowledged
+[raya:main] utilityProcess exited code=0 stopping=true

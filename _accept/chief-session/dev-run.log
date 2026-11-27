@@ -1,0 +1,84 @@
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 dev
+> electron-vite dev --remoteDebuggingPort 9222
+
+vite v7.3.8 building ssr environment for development...
+transforming...
+✓ 11 modules transformed.
+rendering chunks...
+out/main/chunks/runtime-protocol-Bhf7F0wl.js   0.37 kB
+out/main/index.js                             19.76 kB
+out/main/runtime.js                           25.61 kB
+✓ built in 218ms
+
+build the electron main process successfully
+
+-----
+
+vite v7.3.8 building ssr environment for development...
+transforming...
+✓ 2 modules transformed.
+rendering chunks...
+out/preload/index.js  1.66 kB
+✓ built in 31ms
+
+build the electron preload files successfully
+
+-----
+
+dev server running for the electron renderer process at:
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: use --host to expose
+
+start electron app...
+
+
+
+DevTools listening on ws://127.0.0.1:9222/devtools/browser/ed2adf10-195e-4528-954c-c73c2ddff051
+[raya:main] app ready name=Raya version=0.1.0
+[raya:main] forking utilityProcess entry=C:\Users\zhouhanlin\Desktop\Raya\out\main\runtime.js
+[raya:main] loading renderer from http://localhost:5173
+[raya:main] utilityProcess spawned pid=17304
+[raya:runtime] boot pid=17304 version=0.2.0-chief-session storage=deferred workspace=C:\Users\zhouhanlin\AppData\Roaming\Raya\chief-workspace
+[raya:runtime] ready protocol=2 chief=idle
+[raya:main] runtime-ready pid=17304 version=0.2.0-chief-session storage=deferred-sqlite/deferred
+[raya:main] -> ping requestId=39485c42-dd2b-4694-8bfe-1c16b84e75f5
+[raya:main] runtime health OK {"method":"utilityProcess ping/pong","status":"ready","pid":17304,"latencyMs":3,"checkCount":1,"runtimeVersion":"0.2.0-chief-session","protocolVersion":2,"uptimeMs":24,"checkedAt":"2026-11-27T07:45:04.264Z"}
+[raya:main] window shown title="Raya"
+[raya:chief] sdk import ms=1300
+[raya:chief] resource loader ms=1313
+[raya:chief] createAgentSession ms=47 total=1360
+[raya:chief] session ready id=01a21bf7-0e5b-7771-a044-faa21f3761f1 model=opencode-go/deepseek-v4.1-flash
+[raya:chief] user: 你好 Chief，请用两三句话介绍一下你自己，并说明 Raya 是做什么的。
+[raya:chief] message_end assistant content=thinking,text textLength=181
+[raya:chief] agent_end willRetry=false
+[raya:chief] prompt finished textLength=181
+[raya:chief] assistant textLength=181
+[raya:chief] assistant: 我是 Raya 的 Chief（总指挥），是这个多角色智能体协作应用面向用户的唯一对话入口，负责理解你的目标、拆解任务，并协调架构师、开发、审查三个角色推进落地。Raya 是一个桌面应用，把需求分析、方案设计、编码实现和代码审查组织成一条协作流水线，让你只需对话就能驱动完整交付。需要说明的是，当前阶段我只能和你讨论需求与计划，派发任务、读写文件等能力尚未接入。
+[raya:chief] user: 那我们这个会话现在进行到哪一步了？请用一句话总结，并说明你还记得我上一条问的是什么。
+[raya:chief] message_end assistant content=thinking,text textLength=95
+[raya:chief] agent_end willRetry=false
+[raya:chief] prompt finished textLength=95
+[raya:chief] assistant textLength=95
+[raya:chief] assistant: 一句话总结：会话刚开场，还停在相互了解与能力说明阶段，没有进入任何实际任务，也没有派发工作。
+
+你上一条问的是：让我用两三句话介绍自己，并说明 Raya 是做什么的——我上一轮就是回答这个。
+[raya:chief] new conversation requested
+[raya:chief] sdk import ms=0
+[raya:chief] resource loader ms=8
+[raya:chief] createAgentSession ms=20 total=28
+[raya:chief] session ready id=01a21bf8-4014-7771-a044-faa5ac8e9aaf model=opencode-go/deepseek-v4.1-flash
+[raya:chief] user: 请详细写一份 Raya 的完整产品白皮书，至少 1000 字，分章节展开。
+[raya:chief] message_end assistant content=thinking textLength=0
+[raya:chief] agent_end willRetry=false
+[raya:chief] prompt finished textLength=0
+[raya:chief] assistant textLength=0
+[raya:main] -> ping requestId=2db49e44-0ce8-4d14-9dec-8778b2d8565c
+[raya:main] runtime health OK {"method":"utilityProcess ping/pong","status":"ready","pid":17304,"latencyMs":1,"checkCount":2,"runtimeVersion":"0.2.0-chief-session","protocolVersion":2,"uptimeMs":106845,"checkedAt":"2026-11-27T07:46:51.076Z"}
+[raya:main] graceful shutdown: closing Chief session
+[raya:chief] session closed
+[raya:runtime] chief close acknowledged
+[raya:main] stopping utilityProcess
+[raya:main] utilityProcess exited code=0 stopping=true

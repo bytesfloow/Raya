@@ -1,0 +1,77 @@
+{
+  "title": "Raya",
+  "health": "运行时已连接",
+  "conversation": {
+    "id": "chief:org-94fe8908-4289-4664-aa4e-c8b40a24e205",
+    "kind": "chief",
+    "phase": "streaming",
+    "sending": false,
+    "pendingProposals": 0
+  },
+  "heading": "内容总监 指挥台",
+  "subheading": "内容负责人 · 内容工作室唯一对话入口",
+  "phasePill": "Chief 生成中",
+  "statusText": "内容总监 正在生成回复…",
+  "sendButton": "停止生成",
+  "messages": [
+    {
+      "id": "user-31185fde-1c75-41b6-96e2-708848cf28eb",
+      "role": "user",
+      "status": "complete",
+      "text": "你好，请用一句话说明你是哪个组织的 Chief、负责什么。"
+    },
+    {
+      "id": "assistant-83eaac50-32c8-4e7b-997a-2ec63ee4cfb7",
+      "role": "assistant",
+      "status": "streaming",
+      "text": ""
+    }
+  ],
+  "notices": [],
+  "proposal": null,
+  "organizations": [
+    {
+      "id": "org-minimal",
+      "name": "最小组织",
+      "current": false,
+      "active": false
+    },
+    {
+      "id": "org-94fe8908-4289-4664-aa4e-c8b40a24e205",
+      "name": "内容工作室",
+      "current": true,
+      "active": true
+    }
+  ],
+  "bots": [
+    {
+      "id": "bot-52449be9-9f0d-4f5e-99db-a36d618ef84a",
+      "name": "内容总监",
+      "chief": true,
+      "active": true
+    },
+    {
+      "id": "bot-752964bc-711a-494b-88c9-bad0f81be847",
+      "name": "撰稿人",
+      "chief": false,
+      "active": false
+    }
+  ],
+  "mainBot": {
+    "name": "Main bot",
+    "active": false
+  },
+  "activeOrg": {
+    "id": "org-94fe8908-4289-4664-aa4e-c8b40a24e205",
+    "name": "内容工作室",
+    "current": true,
+    "active": true
+  },
+  "currentOrg": {
+    "id": "org-94fe8908-4289-4664-aa4e-c8b40a24e205",
+    "name": "内容工作室",
+    "current": true,
+    "active": true
+  },
+  "sidebarPending": "0 项"
+}

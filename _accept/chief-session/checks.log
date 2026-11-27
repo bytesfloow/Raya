@@ -1,0 +1,65 @@
+$ npm run typecheck
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 typecheck
+> npm run typecheck:node && npm run typecheck:web
+
+npm warn Unknown env config "always-auth". This will stop working in the next major version of npm.
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 typecheck:node
+> tsc --noEmit -p tsconfig.node.json --composite false
+
+npm warn Unknown env config "always-auth". This will stop working in the next major version of npm.
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 typecheck:web
+> tsc --noEmit -p tsconfig.web.json --composite false
+
+
+$ npm run build
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 build
+> npm run typecheck && electron-vite build
+
+npm warn Unknown env config "always-auth". This will stop working in the next major version of npm.
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 typecheck
+> npm run typecheck:node && npm run typecheck:web
+
+npm warn Unknown env config "always-auth". This will stop working in the next major version of npm.
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 typecheck:node
+> tsc --noEmit -p tsconfig.node.json --composite false
+
+npm warn Unknown env config "always-auth". This will stop working in the next major version of npm.
+npm warn Unknown user config "always-auth". This will stop working in the next major version of npm.
+
+> raya@0.1.0 typecheck:web
+> tsc --noEmit -p tsconfig.web.json --composite false
+
+vite v7.3.8 building ssr environment for production...
+transforming...
+✓ 11 modules transformed.
+rendering chunks...
+out/main/chunks/runtime-protocol-Bhf7F0wl.js   0.37 kB
+out/main/index.js                             19.76 kB
+out/main/runtime.js                           25.61 kB
+✓ built in 291ms
+vite v7.3.8 building ssr environment for production...
+transforming...
+✓ 2 modules transformed.
+rendering chunks...
+out/preload/index.js  1.66 kB
+✓ built in 31ms
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 34 modules transformed.
+rendering chunks...
+../../out/renderer/index.html                   0.64 kB
+../../out/renderer/assets/index-BXoX7vm9.css   30.94 kB
+../../out/renderer/assets/index-BewH29Lq.js   674.99 kB
+✓ built in 1.13s
