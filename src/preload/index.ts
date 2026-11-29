@@ -63,6 +63,10 @@ const api: RayaApi = {
         IPC_CHANNELS.orgRejectProposal,
         proposalId
       ) as Promise<OrganizationSnapshot>,
+    proposeUi: (payload) =>
+      ipcRenderer.invoke(IPC_CHANNELS.orgProposeUi, payload) as Promise<
+        import('../shared/organization').ProposalView
+      >,
     onSnapshot: (listener) => {
       const handler = (_event: IpcRendererEvent, snapshot: OrganizationSnapshot): void => {
         listener(snapshot)
@@ -73,8 +77,69 @@ const api: RayaApi = {
       }
     }
   },
+  tasks: {
+    start: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.taskStart, input) as Promise<
+        import('../shared/ipc').TaskStartResult
+      >,
+    archive: (taskId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.taskArchive, taskId) as Promise<
+        import('../shared/ipc').TaskArchiveResult
+      >,
+    delete: (taskId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.taskDelete, taskId) as Promise<
+        import('../shared/organization').OrganizationSnapshot
+      >,
+    getArchive: (archiveId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.taskGetArchive, archiveId) as Promise<
+        import('../shared/organization').ArchiveDetail
+      >,
+    listWorkspace: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.taskListWorkspace, input) as Promise<
+        import('../shared/workspace').WorkspaceListResult
+      >,
+    readWorkspaceFile: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.taskReadWorkspaceFile, input) as Promise<
+        import('../shared/workspace').WorkspaceFileResult
+      >,
+    getConversation: (organizationId, taskId) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.taskGetConversation,
+        organizationId,
+        taskId
+      ) as Promise<import('../shared/chat').TaskConversationView>
+  },
+  settings: {
+    getCatalog: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsGetCatalog) as Promise<
+        import('../shared/model-settings').ModelCatalogView
+      >,
+    getModel: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsGetModel) as Promise<
+        import('../shared/model-settings').ModelSettingsView
+      >,
+    applyOperation: (operation) =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsApplyOperation, operation) as Promise<
+        import('../shared/model-settings').ModelSettingsView
+      >,
+    checkBlock: (kind, providerId, modelId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsCheckBlock, kind, providerId, modelId) as Promise<
+        import('../shared/model-settings').ModelBlockInfo | null
+      >
+  },
+  apps: {
+    list: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.appsList) as Promise<
+        import('../shared/apps').AppAdminView[]
+      >,
+    delete: (appId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.appsDelete, appId) as Promise<
+        import('../shared/apps').AppAdminView[]
+      >
+  },
   app: {
-    getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.appGetInfo) as Promise<AppInfo>
+    getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.appGetInfo) as Promise<AppInfo>,
+    openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.appOpenExternal, url) as Promise<void>
   }
 }
 

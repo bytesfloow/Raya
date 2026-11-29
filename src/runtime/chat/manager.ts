@@ -1,36 +1,93 @@
 /**
- * 多会话管理：Main bot + 每个组织一个 Chief 会话。
+ * 多会话管理：
+ * - `main`：Main bot；
+ * - `chief:<orgId>`：每个团队一个 Chief 会话；
+ * - `task:<taskId>`：任务派发者与执行者的一对一会话。
  *
- * conversationId 约定：
- * - `main`
- * - `chief:<organizationId>`
- *
- * 各会话拥有独立的工作目录、系统提示词、PI AgentSession 与消息状态。
- * Chief 的组织成员 / 配置变化后，会释放旧会话，下次发送时用新提示词重建。
+ * 用户只能进入自己作为派发者的任务会话；由 bot 开启的任务会话由 runtime 内部驱动。
+ * 派发、汇报、归档的权限校验都集中在本文件，工具层只做参数整理。
  */
-import { mkdir } from 'node:fs/promises'
+import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { ChatEvent, ChatSessionState } from '../../shared/chat'
-import {
-  MAIN_CONVERSATION_ID,
-  chiefConversationId,
-  organizationIdFromConversation
+import type {
+  ChatEvent,
+  ChatKind,
+  ChatMessage,
+  ChatSessionState,
+  TaskConversationView
 } from '../../shared/chat'
+import { EMPTY_CHAT_STATE, MAIN_CONVERSATION_ID, chiefConversationId, encodeSystemNotice, encodeTaskNotice, isTaskConversationId, organizationIdFromConversation, taskIdFromConversation } from '../../shared/chat'
+import { APP_DEV_CONVERSATION_ID } from '../../shared/apps'
+import type {
+  ArchiveDetail,
+  ArchiveView,
+  BotRecord,
+  OrganizationView,
+  StartTaskInput,
+  TaskRecord,
+  TaskStatus,
+  TaskView
+} from '../../shared/organization'
 import type { OrganizationRepository } from '../../persistence'
-import type { ProposalPayload } from '../organization/proposals'
+import type { AppliedProposal, ProposalPayload } from '../organization/proposals'
 import type { SessionBackend } from './backend'
-import { buildChiefSystemPrompt } from './prompts'
+import { buildChiefSystemPrompt, buildTaskSystemPrompt } from './prompts'
 import { ConversationService } from './service'
-import { MAIN_BOT_SYSTEM_PROMPT } from '../main-bot/prompt'
-import { MAIN_BOT_TOOL_NAMES, createMainBotTools } from '../main-bot/tools'
+import { buildMainBotSystemPrompt } from '../main-bot/prompt'
+import { buildAppDevSystemPrompt } from '../app-dev/prompt'
 import type { ProposalService } from '../organization/proposals'
+import type { TaskToolContext } from '../tasks/context'
+import { taskWorkspaceDir } from '../workspace/paths'
+import { AppCatalogService } from '../apps/catalog'
+import { createResidentTools, RESIDENT_TOOL_NAMES } from '../computer/toolset'
+import type { RayaCliIdentity, RayaCliServices } from '../apps/types'
+import type { CustomAppService } from '../apps/custom'
+import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
+import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
+import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
+import type { ArchiveResult, TaskStoreService } from '../tasks/store'
+import type { ModelSettingsService } from '../settings/model-settings'
 
 interface ConversationManagerOptions {
   repo: OrganizationRepository
   proposals: ProposalService
   backend: SessionBackend
   workspaceRoot: string
+  appsRoot: string
+  tasks: TaskStoreService
   emitChat: (event: ChatEvent) => void
+  modelSettings?: ModelSettingsService
+  customApps?: CustomAppService
+}
+
+export interface TaskToolListItem extends TaskRecord {
+  latestReport?: string
+}
+
+export interface UserTaskStartResult {
+  task: TaskView
+  state: ChatSessionState
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function truncate(text: string, max: number): string {
+  const trimmed = text.trim()
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
+}
+
+function defaultTitle(instructions: string): string {
+  const firstLine = instructions.trim().split(/\r?\n/)[0]?.trim() ?? ''
+  return truncate(firstLine || '未命名任务', 60)
+}
+
+/** Chief 窗口里居中系统消息的可见文案；数据模型不变，只换展示。 */
+function chiefTaskNoticeLabel(direction: 'dispatch' | 'report', executorName: string, title: string): string {
+  return direction === 'dispatch'
+    ? `Chief → ${executorName}：${title}`
+    : `${executorName} → Chief：${title}`
 }
 
 export class ConversationManager {
@@ -38,38 +95,62 @@ export class ConversationManager {
   private readonly proposals: ProposalService
   private readonly backend: SessionBackend
   private readonly workspaceRoot: string
+  private readonly appsRoot: string
+  private readonly tasks: TaskStoreService
   private readonly emitChat: (event: ChatEvent) => void
+  private readonly modelSettings?: ModelSettingsService
+  private readonly customApps?: CustomAppService
   private readonly services = new Map<string, ConversationService>()
   private readonly creating = new Map<string, Promise<ConversationService>>()
-  private readonly mainTools: unknown[]
+  private readonly appCatalog: AppCatalogService
 
   constructor(options: ConversationManagerOptions) {
     this.repo = options.repo
     this.proposals = options.proposals
     this.backend = options.backend
     this.workspaceRoot = options.workspaceRoot
+    this.appsRoot = options.appsRoot
+    this.tasks = options.tasks
     this.emitChat = options.emitChat
-    this.mainTools = createMainBotTools({ repo: this.repo, proposals: this.proposals })
+    this.modelSettings = options.modelSettings
+    this.customApps = options.customApps
+    this.appCatalog = new AppCatalogService(this.repo)
   }
 
   async getState(conversationId: string): Promise<ChatSessionState> {
+    const task = this.requireUserTaskAccess(conversationId)
     const service = await this.getService(conversationId)
+    if (task) {
+      const fresh = this.tasks.getTask(task.id)
+      if (fresh) service.updateTaskState(fresh)
+    }
     return service.getState()
   }
 
   async send(conversationId: string, text: string): Promise<ChatSessionState> {
+    const task = this.requireUserTaskAccess(conversationId)
+    if (task) {
+      if (task.status === 'archived') throw new Error('任务已归档，不能再继续发送消息。')
+      if (task.status === 'failed') {
+        throw new Error('这个任务已失败结束，请从角色入口新开任务会话。')
+      }
+    }
     const service = await this.getService(conversationId)
     await service.startSend(text)
     return service.getState()
   }
 
   async cancel(conversationId: string): Promise<ChatSessionState> {
+    this.requireUserTaskAccess(conversationId)
     const service = await this.getService(conversationId)
     await service.cancel()
     return service.getState()
   }
 
   async newConversation(conversationId: string): Promise<ChatSessionState> {
+    if (isTaskConversationId(conversationId)) {
+      throw new Error('任务会话不能重开或追加；请从角色入口新开一个任务。')
+    }
     const service = await this.getService(conversationId)
     await service.newConversation()
     return service.getState()
@@ -83,7 +164,7 @@ export class ConversationManager {
     })
   }
 
-  /** 组织 Chief 配置 / 成员变化后重置对应会话。 */
+  /** 团队 Chief 配置 / 成员变化后重置对应会话。 */
   async resetOrganizationChief(organizationId: string, reason: string): Promise<void> {
     const conversationId = chiefConversationId(organizationId)
     const service = this.services.get(conversationId)
@@ -96,24 +177,57 @@ export class ConversationManager {
       return
     }
 
-    await service.resetForConfigChange(buildChiefSystemPrompt(organization, chief), reason)
+    const tasks = this.repo
+      .listTasks()
+      .filter((task) => task.organizationId === organizationId)
+    await service.resetForConfigChange(
+      buildChiefSystemPrompt(organization, chief, tasks, this.appCatalog.listForBot(chief.id)),
+      reason
+    )
     console.log(
       `[raya:chat] chief session reset organization=${organizationId} reason=${reason}`
     )
   }
 
-  handleProposalApplied(payload: ProposalPayload, affectedOrganizationIds: string[]): void {
-    const reason =
-      payload.kind === 'update_organization'
-        ? '组织配置已更新，Chief 会话已重置。'
-        : '组织成员或 bot 配置已更新，Chief 会话已重置。'
-    for (const organizationId of affectedOrganizationIds) {
-      void this.resetOrganizationChief(organizationId, reason).catch((error: unknown) => {
-        console.error(
-          `[raya:chat] reset chief session failed organization=${organizationId}`,
-          error
-        )
+  /**
+   * 变更生效后：先让受影响的 Chief 会话按新编制重置，再把系统通知写进
+   * 原团队 / 目标团队 Chief 与 Main bot。通知绝不写进用户与成员的直达会话。
+   */
+  async handleProposalApplied(payload: ProposalPayload, applied: AppliedProposal): Promise<void> {
+    if (payload.kind === 'model_settings') {
+      // 已打开的会话立即切换模型；不重置会话，聊天历史与通知保持不变。
+      await this.applyModelToLiveServices().catch((error: unknown) => {
+        console.error('[raya:chat] apply model settings to live sessions failed', error)
       })
+      return
+    }
+    // 新一类的成员 / 团队管理不重置 Chief 会话：系统通知要留在窗口里，
+    // 不能因为编制变化把已经送达的告知清掉。原有 bot / 团队修改流程保持重置。
+    const resetsSession = [
+      'create_bot',
+      'update_bot',
+      'delete_bot',
+      'create_organization',
+      'update_organization'
+    ].includes(payload.kind)
+    if (resetsSession) {
+      const reason =
+        payload.kind === 'update_organization'
+          ? '团队配置已更新，Chief 会话已重置。'
+          : '团队成员或 bot 配置已更新，Chief 会话已重置。'
+      await Promise.all(
+        applied.affectedOrganizationIds.map((organizationId) =>
+          this.resetOrganizationChief(organizationId, reason).catch((error: unknown) => {
+            console.error(
+              `[raya:chat] reset chief session failed organization=${organizationId}`,
+              error
+            )
+          })
+        )
+      )
+    }
+    for (const notice of applied.notices) {
+      this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
     }
   }
 
@@ -121,6 +235,9 @@ export class ConversationManager {
   cancelPendingFor(conversationId: string): void {
     if (conversationId === MAIN_CONVERSATION_ID) {
       this.proposals.cancelAll('用户取消了 Main bot 的生成，变更未生效。')
+    }
+    if (conversationId === APP_DEV_CONVERSATION_ID) {
+      this.proposals.cancelAll('用户取消了「应用开发」bot 的生成，变更未生效。')
     }
   }
 
@@ -134,6 +251,703 @@ export class ConversationManager {
         })
       )
     )
+  }
+
+  /* ------------------------------- 用户直接派发 ------------------------------- */
+
+  async startUserTask(input: StartTaskInput): Promise<UserTaskStartResult> {
+    if (input.appendToTaskId) {
+      throw new Error('用户直接派发只能新开会话，不能追加到已有任务会话。请从角色入口新开任务。')
+    }
+    // 用户直达对话允许没有说明：此时只开一个空会话，等用户自己发言。
+    const instructions = input.instructions.trim()
+
+    const organization = this.repo.getOrganization(input.organizationId)
+    if (!organization) throw new Error('指定的团队不存在。')
+    const executor = organization.bots.find((bot) => bot.id === input.executorBotId)
+    if (!executor) throw new Error('指定的执行 bot 不在这个团队内。')
+    if (executor.isChief) {
+      throw new Error('Chief 只能通过与用户的唯一会话窗口沟通，不能另开 Chief 任务会话。')
+    }
+    if (executor.isMain) throw new Error('Main bot 不能作为任务执行者。')
+
+    const task = this.tasks.createTask({
+      organizationId: organization.id,
+      parentTaskId: null,
+      dispatcherKind: 'user',
+      dispatcherBotId: null,
+      dispatcherName: '用户',
+      executorBotId: executor.id,
+      executorName: executor.name,
+      title: (input.title ?? '').trim() || defaultTitle(instructions),
+      instructions
+    })
+    if (instructions) {
+      // 旧路径：带说明的派发会立即作为第一句话发给执行者。
+      this.tasks.recordEvent(
+        task,
+        'dispatched',
+        `用户直接向「${executor.name}」派发任务「${task.title}」，新开任务会话 ${task.conversationId}。该任务不会出现在和 Chief 的对话里。`
+      )
+    }
+
+    try {
+      const service = await this.getService(task.conversationId)
+      if (instructions) {
+        const working = this.tasks.markStatus(task.id, 'working')
+        service.updateTaskState(working)
+        await service.startSend(instructions)
+      }
+      const fresh = this.tasks.getTask(task.id) ?? task
+      return { task: this.requireTaskView(fresh.id), state: service.getState() }
+    } catch (error) {
+      if (instructions) this.failTask(task, error)
+      throw new Error(
+        `对话已创建，但执行会话启动失败：${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+  }
+
+  /** 用户主动删除自己开启的直达对话；不向 Chief 汇报，也不留下任何系统消息。 */
+  async deleteUserTask(taskId: string): Promise<void> {
+    const task = this.tasks.getTask(taskId)
+    if (!task) throw new Error('要删除的对话不存在。')
+    if (task.dispatcherKind !== 'user') {
+      throw new Error('这个任务由 bot 派发，只有派发者可以处理，用户不能删除。')
+    }
+
+    const service = this.services.get(task.conversationId)
+    this.services.delete(task.conversationId)
+    if (service) {
+      await service.close().catch((error: unknown) => {
+        console.error('[raya:tasks] close deleted conversation failed', error)
+      })
+    }
+    if (task.sessionFile) {
+      await unlink(task.sessionFile).catch(() => undefined)
+    }
+    this.tasks.deleteTask(taskId)
+  }
+
+  async archiveTaskByUser(taskId: string): Promise<ArchiveResult> {
+    const task = this.tasks.getTask(taskId)
+    if (!task) throw new Error('要归档的任务不存在。')
+    if (task.dispatcherKind !== 'user') {
+      throw new Error('这个任务由 bot 派发，只有该派发者可以归档。')
+    }
+    const result = await this.tasks.archiveTask(taskId, { kind: 'user' })
+    const service = this.services.get(task.conversationId)
+    if (service) {
+      service.updateTaskState(result.task)
+      service.appendVisibleNotice(`任务已归档：${result.archive.id}。归档正文已写入 Markdown。`)
+    }
+    return result
+  }
+
+  async readArchive(archiveId: string): Promise<ArchiveDetail> {
+    return this.tasks.readArchive(archiveId)
+  }
+
+  /**
+   * 只读读取任务会话的全部聊天记录，供 Chief 窗口的系统消息弹窗使用。
+   * 复用Chief 工作区同一套可见范围：用户直达任务不会从这条路径进入 Chief。
+   * 不创建 PI 会话、不发送任何消息，也不向界面广播这个会话的状态。
+   */
+  async getChiefTaskConversation(
+    organizationId: string,
+    taskId: string
+  ): Promise<TaskConversationView> {
+    const task = this.resolveChiefWorkspaceTask(organizationId, taskId)
+    const organization = this.repo.getOrganization(organizationId)
+    const chief = organization?.bots.find((bot) => bot.isChief) ?? null
+    return {
+      ...EMPTY_CHAT_STATE,
+      conversationId: task.conversationId,
+      kind: 'task',
+      subjectName: task.executorName,
+      subjectTitle: organization?.bots.find((bot) => bot.id === task.executorBotId)?.title ?? '任务执行者',
+      organizationId,
+      taskId: task.id,
+      dispatcherLabel: chief?.name ?? task.dispatcherName,
+      dispatcherIsUser: false,
+      taskStatus: task.status,
+      readOnlyReason: '只读会话，不能在这里发送消息。',
+      phase: 'ready',
+      statusText: '只读会话',
+      messages: this.tasks.listMessages(task.id).map((message) => ({ ...message })),
+      taskTitle: task.title,
+      dispatcherName: chief?.name ?? task.dispatcherName
+    }
+  }
+
+  async listChiefWorkspace(
+    organizationId: string,
+    taskId: string,
+    inputPath?: string
+  ): Promise<WorkspaceListResult> {
+    const task = this.resolveChiefWorkspaceTask(organizationId, taskId)
+    const workspaceDir = taskWorkspaceDir(this.workspaceRoot, task.organizationId, task.id)
+    const listing = await listWorkspaceDirectory(workspaceDir, inputPath)
+    return {
+      taskId: task.id,
+      taskTitle: task.title,
+      path: listing.path,
+      count: listing.count,
+      truncated: listing.truncated,
+      missing: Boolean(listing.missing),
+      entries: listing.entries
+    }
+  }
+
+  async readChiefWorkspace(
+    organizationId: string,
+    taskId: string,
+    inputPath: string,
+    options?: { offset?: number; limit?: number }
+  ): Promise<WorkspaceFileResult> {
+    const task = this.resolveChiefWorkspaceTask(organizationId, taskId)
+    const workspaceDir = taskWorkspaceDir(this.workspaceRoot, task.organizationId, task.id)
+    const file = await readWorkspaceTextFile(workspaceDir, inputPath, options)
+    return {
+      taskId: task.id,
+      taskTitle: task.title,
+      path: file.path,
+      content: file.content,
+      bytes: file.bytes,
+      lineCount: file.lineCount,
+      offset: file.offset,
+      returnedLines: file.returnedLines
+    }
+  }
+
+  async listChiefWorkspaceFromTool(
+    context: TaskToolContext,
+    taskId: string,
+    inputPath?: string
+  ): Promise<WorkspaceListResult> {
+    this.assertChiefToolContext(context)
+    return this.listChiefWorkspace(context.organizationId, taskId, inputPath)
+  }
+
+  async readChiefWorkspaceFromTool(
+    context: TaskToolContext,
+    taskId: string,
+    inputPath: string,
+    options?: { offset?: number; limit?: number }
+  ): Promise<WorkspaceFileResult> {
+    this.assertChiefToolContext(context)
+    return this.readChiefWorkspace(context.organizationId, taskId, inputPath, options)
+  }
+
+  /* ------------------------------- 应用 CLI 入口 ------------------------------- */
+
+  /** CLI 与工具共用本 manager；不另建任务 / 归档写入路径。 */
+  private cliServices(): RayaCliServices {
+    return {
+      repo: this.repo,
+      proposals: this.proposals,
+      modelSettings: this.modelSettings,
+      tasks: this,
+      customApps: this.customApps
+    }
+  }
+
+  private residentTools(
+    workspaceDir: string,
+    access: 'readwrite' | 'readonly',
+    identity: RayaCliIdentity
+  ): unknown[] {
+    return createResidentTools({
+      workspaceDir,
+      access,
+      cliServices: this.cliServices(),
+      identity
+    })
+  }
+
+  dispatchFromCli(
+    context: TaskToolContext,
+    input: { to: string; title: string; instructions: string; appendToTaskId?: string }
+  ): Promise<TaskRecord> {
+    return this.dispatchTaskFromTool(context, input)
+  }
+
+  reportFromCli(context: TaskToolContext, input: { summary: string }): Promise<TaskRecord> {
+    return this.reportTaskFromTool(context, input)
+  }
+
+  listFromCli(
+    context: TaskToolContext,
+    options: { scope: 'dispatched' | 'executing' | 'all'; status?: TaskStatus }
+  ): TaskToolListItem[] {
+    return this.listTasksForTool(context, options)
+  }
+
+  archiveFromCli(
+    context: TaskToolContext,
+    input: { taskId: string; note?: string }
+  ): Promise<ArchiveResult> {
+    return this.archiveTaskFromTool(context, input)
+  }
+
+  viewArchiveFromCli(
+    context: TaskToolContext,
+    input: { archiveId?: string; taskId?: string }
+  ): Promise<ArchiveDetail> {
+    return this.readArchiveForTool(context, input)
+  }
+
+  listArchivesFromCli(context: TaskToolContext): ArchiveView[] {
+    return this.listArchivesForTool(context)
+  }
+
+  listChiefWorkspaceFromCli(
+    context: TaskToolContext,
+    taskId: string,
+    inputPath?: string
+  ): Promise<WorkspaceListResult> {
+    return this.listChiefWorkspaceFromTool(context, taskId, inputPath)
+  }
+
+  readChiefWorkspaceFromCli(
+    context: TaskToolContext,
+    taskId: string,
+    inputPath: string,
+    options?: { offset?: number; limit?: number }
+  ): Promise<WorkspaceFileResult> {
+    return this.readChiefWorkspaceFromTool(context, taskId, inputPath, options)
+  }
+
+  /* ------------------------------- 工具入口 ------------------------------- */
+
+  async dispatchTaskFromTool(
+    context: TaskToolContext,
+    input: {
+      to: string
+      title: string
+      instructions: string
+      appendToTaskId?: string
+    }
+  ): Promise<TaskRecord> {
+    const organization = this.repo.getOrganization(context.organizationId)
+    if (!organization) throw new Error('任务所在团队不存在。')
+    const caller = this.repo.getBot(context.botId)
+    if (!caller) throw new Error('派发者 bot 不存在。')
+    if (caller.organizationId !== organization.id) throw new Error('派发者不属于该团队。')
+
+    const target = this.resolveDispatchTarget(organization, input.to, caller)
+    if (target.id === caller.id) throw new Error('不能向自己派发任务。')
+
+    if (!caller.isChief) {
+      throw new Error(
+        `只有团队 Chief 可以向其他成员派发任务。「${caller.name}」是 worker，不能向「${target.name}」派发。`
+      )
+    }
+
+    const instructions = input.instructions.trim()
+    if (!instructions) throw new Error('任务说明不能为空。')
+
+    if (input.appendToTaskId) {
+      const existing = this.tasks.getTask(input.appendToTaskId)
+      if (!existing) throw new Error('要追加的任务会话不存在。')
+      if (existing.organizationId !== organization.id) {
+        throw new Error('不能把任务追加到其他团队的任务会话。')
+      }
+      if (existing.dispatcherBotId !== caller.id) {
+        throw new Error('只有该任务的派发者才能追加到这个任务会话。')
+      }
+      if (existing.executorBotId !== target.id) {
+        throw new Error('要追加的任务会话不是派发给这个执行者的。')
+      }
+      if (existing.status === 'archived') {
+        throw new Error('这个任务会话已经归档，不能追加；请新开会话。')
+      }
+      const updated = this.tasks.markStatus(existing.id, 'working')
+      const event = this.tasks.recordEvent(
+        updated,
+        'dispatched',
+        `「${caller.name}」向「${target.name}」追加任务：${instructions}`
+      )
+      try {
+        const service = await this.getService(existing.conversationId)
+        service.updateTaskState(updated)
+        await service.startSend(instructions)
+      } catch (error) {
+        this.failTask(updated, error)
+        throw error
+      }
+      this.appendNotice(
+        context.conversationId,
+        encodeTaskNotice(chiefTaskNoticeLabel('dispatch', target.name, updated.title), updated.id, event.id)
+      )
+      return updated
+    }
+
+    const task = this.tasks.createTask({
+      organizationId: organization.id,
+      parentTaskId: context.currentTaskId,
+      dispatcherKind: 'bot',
+      dispatcherBotId: caller.id,
+      dispatcherName: caller.name,
+      executorBotId: target.id,
+      executorName: target.name,
+      title: input.title.trim() || defaultTitle(instructions),
+      instructions
+    })
+    const event = this.tasks.recordEvent(
+      task,
+      'dispatched',
+      `「${caller.name}」向「${target.name}」派发任务「${task.title}」，任务会话 ${task.conversationId}。`
+    )
+    this.appendNotice(
+      context.conversationId,
+      encodeTaskNotice(chiefTaskNoticeLabel('dispatch', target.name, task.title), task.id, event.id)
+    )
+
+    void this.launchTask(task).catch((error: unknown) => {
+      console.error(`[raya:tasks] launch task failed id=${task.id}`, error)
+    })
+    return task
+  }
+
+  async reportTaskFromTool(
+    context: TaskToolContext,
+    input: { summary: string }
+  ): Promise<TaskRecord> {
+    const taskId = context.currentTaskId
+    if (!taskId) throw new Error('当前会话不是任务会话，无法汇报。')
+    const task = this.tasks.getTask(taskId)
+    if (!task) throw new Error('当前任务不存在。')
+    if (task.executorBotId !== context.botId) {
+      throw new Error('只有该任务的执行者可以汇报。')
+    }
+    if (task.dispatcherKind === 'user') {
+      throw new Error('本任务由用户直接派发；请直接在最终回复中向用户汇报，不需要调用工具。')
+    }
+    if (task.status === 'archived') throw new Error('任务已归档，不能再汇报。')
+
+    const summary = input.summary.trim()
+    if (!summary) throw new Error('汇报内容不能为空。')
+
+    const updated = this.tasks.markStatus(task.id, 'reported')
+    this.tasks.addMessage(task.id, {
+      id: `system-report-${Date.now()}`,
+      role: 'system',
+      text: `【向直接派发者汇报】\n${summary}`,
+      status: 'complete',
+      createdAt: nowIso()
+    })
+    const event = this.tasks.recordEvent(updated, 'reported', truncate(summary, 1200))
+
+    // Chief 窗口只显示一行居中的任务进展；完整汇报留在可点开的只读任务会话里。
+    const notice = encodeTaskNotice(
+      chiefTaskNoticeLabel('report', task.executorName, task.title),
+      task.id,
+      event.id
+    )
+    const prompt =
+      `你收到直接下派执行者「${task.executorName}」对任务「${task.title}」的汇报（taskId=${task.id}）：\n\n` +
+      `${summary}\n\n` +
+      `现在由你决定：向你的派发者/用户说明进展、继续派发、追问，或调用 raya_archive_task 归档。` +
+      `请只向直接派发者汇报，不要越级；如果当前你是 Chief，汇报对象就是用户。`
+    void this.notifyDispatcher(task, notice, prompt).catch((error: unknown) => {
+      console.error(`[raya:tasks] deliver report failed task=${task.id}`, error)
+    })
+
+    return updated
+  }
+
+  listTasksForTool(
+    context: TaskToolContext,
+    options: { scope: 'dispatched' | 'executing' | 'all'; status?: TaskStatus }
+  ): TaskToolListItem[] {
+    const events = this.tasks.listTaskEvents()
+    const lastReports = new Map<string, string>()
+    for (const event of events) {
+      if (event.kind !== 'reported') continue
+      lastReports.set(event.taskId, truncate(event.message, 500))
+    }
+
+    return this.tasks
+      .listTaskViews()
+      .filter((task) => task.organizationId === context.organizationId)
+      .filter((task) => {
+        if (options.status && task.status !== options.status) return false
+        const dispatched =
+          task.dispatcherKind === 'bot' && task.dispatcherBotId === context.botId
+        const executing = task.executorBotId === context.botId
+        if (options.scope === 'dispatched') return dispatched
+        if (options.scope === 'executing') return executing
+        return dispatched || executing
+      })
+      .map((task) => ({
+        ...task,
+        latestReport: lastReports.get(task.id)
+      }))
+  }
+
+  async archiveTaskFromTool(
+    context: TaskToolContext,
+    input: { taskId: string; note?: string }
+  ): Promise<ArchiveResult> {
+    const task = this.tasks.getTask(input.taskId)
+    if (!task) throw new Error('要归档的任务不存在。')
+    if (task.organizationId !== context.organizationId) {
+      throw new Error('不能归档其他团队的任务。')
+    }
+    if (task.dispatcherBotId !== context.botId) {
+      throw new Error('只有该任务的派发者可以归档。')
+    }
+    const result = await this.tasks.archiveTask(task.id, {
+      kind: 'bot',
+      botId: context.botId
+    }, input.note)
+    this.appendNotice(
+      context.conversationId,
+      `任务「${result.task.title}」已归档（archiveId=${result.archive.id}）。归档正文：${result.archive.filePath}`
+    )
+    const taskService = this.services.get(task.conversationId)
+    if (taskService) taskService.updateTaskState(result.task)
+    return result
+  }
+
+  async readArchiveForTool(
+    context: TaskToolContext,
+    input: { archiveId?: string; taskId?: string }
+  ): Promise<ArchiveDetail> {
+    const ref = input.archiveId ?? input.taskId
+    if (!ref) throw new Error('请提供 archiveId 或 taskId。')
+    const archive = this.tasks.findArchive(ref)
+    if (!archive) throw new Error('没有找到对应的归档。')
+    const task = this.tasks.getTask(archive.taskId)
+    if (!task) throw new Error('归档关联的任务不存在。')
+    if (task.organizationId !== context.organizationId) {
+      throw new Error('不能查看其他团队的归档。')
+    }
+    if (task.dispatcherBotId !== context.botId) {
+      throw new Error('只有该任务的派发者可以查看归档正文。')
+    }
+    return this.tasks.readArchive(archive.id)
+  }
+
+  listArchivesForTool(context: TaskToolContext): ArchiveView[] {
+    return this.tasks.listArchiveViews().filter((archive) => {
+      const task = this.tasks.getTask(archive.taskId)
+      return (
+        task !== null &&
+        task.organizationId === context.organizationId &&
+        task.dispatcherBotId === context.botId
+      )
+    })
+  }
+
+  /* ------------------------------- 内部实现 ------------------------------- */
+
+  private assertChiefToolContext(context: TaskToolContext): void {
+    if (!context.isChief) {
+      throw new Error('只有团队 Chief 可以查看任务工作区。')
+    }
+    const organization = this.repo.getOrganization(context.organizationId)
+    const chief = organization?.bots.find((bot) => bot.isChief)
+    if (!chief || chief.id !== context.botId) {
+      throw chiefWorkspaceAccessError('no_chief')
+    }
+  }
+
+  private reportedToChiefTaskIds(organizationId: string): Set<string> {
+    const conversationId = chiefConversationId(organizationId)
+    const ids = new Set<string>()
+    for (const event of this.tasks.listTaskEvents()) {
+      if (event.kind === 'reported' && event.dispatcherConversationId === conversationId) {
+        ids.add(event.taskId)
+      }
+    }
+    return ids
+  }
+
+  private resolveChiefWorkspaceTask(organizationId: string, taskId: string): TaskRecord {
+    const organization = this.repo.getOrganization(organizationId)
+    if (!organization) throw new Error('指定的团队不存在。')
+    const chief = organization.bots.find((bot) => bot.isChief)
+    if (!chief) throw chiefWorkspaceAccessError('no_chief')
+    const task = this.tasks.getTask(taskId)
+    if (!task) throw chiefWorkspaceAccessError('missing')
+    if (task.organizationId !== organizationId) throw chiefWorkspaceAccessError('cross_org')
+    if (
+      !isTaskVisibleToChief({
+        task,
+        organizationId,
+        chiefBotId: chief.id,
+        reportedToChiefTaskIds: this.reportedToChiefTaskIds(organizationId)
+      })
+    ) {
+      throw chiefWorkspaceAccessError('not_visible')
+    }
+    return task
+  }
+
+  private requireUserTaskAccess(conversationId: string): TaskRecord | null {
+    if (!isTaskConversationId(conversationId)) return null
+    const taskId = taskIdFromConversation(conversationId)
+    if (!taskId) throw new Error('无法识别的任务会话标识。')
+    const task = this.tasks.getTask(taskId)
+    if (!task) throw new Error('任务会话不存在。')
+    if (task.dispatcherKind !== 'user') {
+      throw new Error(
+        `这是由「${task.dispatcherName}」开启的任务会话，用户不能进入，也不能在其中插话。`
+      )
+    }
+    return task
+  }
+
+  private resolveDispatchTarget(
+    organization: OrganizationView,
+    ref: string,
+    caller: BotRecord
+  ): BotRecord {
+    const trimmed = (ref ?? '').trim()
+    if (!trimmed) throw new Error('目标 bot 不能为空。')
+    const target = organization.bots.find(
+      (bot) => bot.id === trimmed || bot.name === trimmed
+    )
+    if (target) {
+      if (target.isMain) throw new Error('Main bot 不能作为任务执行者。')
+      return target
+    }
+    const otherOrganization = this.repo
+      .listOrganizations()
+      .find((item) =>
+        item.bots.some((bot) => bot.id === trimmed || bot.name === trimmed)
+      )
+    if (otherOrganization && otherOrganization.id !== organization.id) {
+      throw new Error(
+        `不能跨团队派发：目标「${trimmed}」属于「${otherOrganization.name}」，不属于当前团队「${organization.name}」。`
+      )
+    }
+    throw new Error(
+      `目标「${trimmed}」不在团队「${organization.name}」内。当前派发者：${caller.name}。`
+    )
+  }
+
+  private async launchTask(task: TaskRecord): Promise<void> {
+    try {
+      const service = await this.getService(task.conversationId)
+      const working = this.tasks.markStatus(task.id, 'working')
+      service.updateTaskState(working)
+      await service.startSend(task.instructions)
+    } catch (error) {
+      this.failTask(task, error)
+      throw error
+    }
+  }
+
+  private failTask(task: TaskRecord, error: unknown): void {
+    const fresh = this.tasks.getTask(task.id)
+    if (!fresh || fresh.status === 'archived' || fresh.status === 'failed') return
+    const detail = error instanceof Error ? error.message : String(error)
+    const failed = this.tasks.markStatus(fresh.id, 'failed')
+    this.tasks.recordEvent(failed, 'failed', `任务执行失败：${detail}`)
+    if (fresh.dispatcherKind === 'bot') {
+      const notice =
+        `【任务失败】你派给「${fresh.executorName}」的任务「${fresh.title}」没有启动或执行失败：${detail}`
+      const prompt =
+        `系统通知：你派给「${fresh.executorName}」的任务「${fresh.title}」（taskId=${fresh.id}）失败：${detail}。` +
+        `请向你的派发者/用户如实说明，并决定是否重新派发。`
+      void this.notifyDispatcher(failed, notice, prompt).catch((notifyError: unknown) => {
+        console.error(`[raya:tasks] notify failure failed task=${failed.id}`, notifyError)
+      })
+    }
+  }
+
+  private async notifyDispatcher(
+    task: TaskRecord,
+    notice: string,
+    prompt: string
+  ): Promise<void> {
+    if (task.dispatcherKind === 'user') return
+    const conversationId = this.tasks.dispatcherConversationId(task)
+    try {
+      const service = await this.getService(conversationId)
+      await service.injectInternalPrompt(prompt, notice)
+      console.log(
+        `[raya:tasks] report delivered task=${task.id} to=${conversationId}`
+      )
+    } catch (error) {
+      console.error(
+        `[raya:tasks] deliver notification failed task=${task.id} to=${conversationId}`,
+        error
+      )
+      throw error
+    }
+  }
+
+  private appendNotice(conversationId: string, text: string): void {
+    const service = this.services.get(conversationId)
+    if (service) {
+      service.appendVisibleNotice(text)
+      return
+    }
+    void this.getService(conversationId)
+      .then((created) => created.appendVisibleNotice(text))
+      .catch((error: unknown) => {
+        console.error(`[raya:tasks] append notice failed conversation=${conversationId}`, error)
+      })
+  }
+
+  private handleTaskRunSettled(
+    taskId: string,
+    result: { status: 'complete' | 'cancelled' | 'error'; finalText: string }
+  ): void {
+    const task = this.tasks.getTask(taskId)
+    if (!task) return
+    const service = this.services.get(task.conversationId)
+    if (task.status === 'archived') {
+      service?.updateTaskState(task)
+      return
+    }
+    if (result.status === 'error') {
+      if (task.status !== 'reported' && task.status !== 'failed') {
+        const failed = this.tasks.markStatus(task.id, 'failed')
+        this.tasks.recordEvent(failed, 'failed', `任务执行失败：${result.finalText}`)
+        if (failed.dispatcherKind === 'bot') {
+          void this.notifyDispatcher(
+            failed,
+            `【任务失败】执行者「${failed.executorName}」的任务「${failed.title}」失败：${result.finalText}`,
+            `系统通知：执行者「${failed.executorName}」的任务「${failed.title}」（taskId=${failed.id}）失败：${result.finalText}。请向你的派发者/用户如实说明。`
+          ).catch((error: unknown) => {
+            console.error('[raya:tasks] notify run failure failed', error)
+          })
+        }
+        service?.updateTaskState(failed)
+      }
+      return
+    }
+
+    if (task.status === 'failed') return
+
+    if (
+      task.dispatcherKind === 'user' &&
+      (task.status === 'dispatched' || task.status === 'working')
+    ) {
+      const reported = this.tasks.markStatus(task.id, 'reported')
+      this.tasks.recordEvent(
+        reported,
+        'reported',
+        truncate(result.finalText || '执行者完成了任务。', 1200)
+      )
+      service?.updateTaskState(reported)
+      return
+    }
+
+    if (task.status === 'reported') {
+      service?.updateTaskState(task)
+    }
+  }
+
+  private requireTaskView(taskId: string): TaskView {
+    const view = this.tasks.getTaskView(taskId)
+    if (!view) throw new Error('任务视图不存在。')
+    return view
   }
 
   private async getService(conversationId: string): Promise<ConversationService> {
@@ -154,11 +968,71 @@ export class ConversationManager {
     }
   }
 
+  /** 根据 bot id 解析 Raya 模型设置；未保存过设置时返回空对象，沿用本机 PI 默认。 */
+  private modelOptionsFor(botId: string): { model?: unknown; modelRuntime?: unknown } {
+    if (!this.modelSettings) return {}
+    const ref = this.modelSettings.resolveRef(botId)
+    if (!ref) return {}
+    const model = this.modelSettings.resolveModel(ref)
+    if (!model) return {}
+    return { model, modelRuntime: this.modelSettings.getSessionModelRuntime() ?? undefined }
+  }
+
+  /** UI 侧设置即时生效后也走这里，避免 UI 与 Main bot 的生效路径分叉。 */
+  async refreshModelsForSettingsChange(): Promise<void> {
+    await this.applyModelToLiveServices()
+  }
+
+  /** 模型设置确认后，把已打开的会话切换到新模型。 */
+  private async applyModelToLiveServices(): Promise<void> {
+    if (!this.modelSettings) return
+    const base = this.repo.getSnapshotBase()
+    const botIdFor = (conversationId: string): string | null => {
+      if (conversationId === MAIN_CONVERSATION_ID) return base.mainBot.id
+      if (conversationId === APP_DEV_CONVERSATION_ID) return base.appDevBot.id
+      if (conversationId.startsWith('chief:')) {
+        const organizationId = conversationId.slice('chief:'.length)
+        return (
+          base.organizations
+            .find((org) => org.id === organizationId)
+            ?.bots.find((bot) => bot.isChief)?.id ?? null
+        )
+      }
+      const taskId = taskIdFromConversation(conversationId)
+      return taskId ? this.repo.getTask(taskId)?.executorBotId ?? null : null
+    }
+    await Promise.all(
+      Array.from(this.services.entries()).map(async ([conversationId, service]) => {
+        const botId = botIdFor(conversationId)
+        if (!botId) return
+        const ref = this.modelSettings!.resolveRef(botId)
+        if (!ref) return
+        const model = this.modelSettings!.resolveModel(ref)
+        if (!model) return
+        const label = `${ref.providerId}/${ref.modelId}`
+        await service.applyModel(model, label)
+      })
+    )
+  }
+
   private async createService(conversationId: string): Promise<ConversationService> {
     if (conversationId === MAIN_CONVERSATION_ID) {
       const mainBot = this.repo.getSnapshotBase().mainBot
       const workspaceDir = join(this.workspaceRoot, 'main-bot')
-      await mkdir(workspaceDir, { recursive: true })
+      const sessionDir = join(workspaceDir, 'sessions')
+      await mkdir(sessionDir, { recursive: true })
+      const persisted = this.bindDurableConversation(conversationId, 'main', null)
+      const apps = this.appCatalog.listForBot(mainBot.id)
+      const identity: RayaCliIdentity = {
+        botId: mainBot.id,
+        botName: mainBot.name,
+        role: 'main',
+        organizationId: null,
+        conversationId,
+        taskId: null,
+        dispatcherKind: null
+      }
+      const tools = this.residentTools(workspaceDir, 'readwrite', identity)
       const service = new ConversationService({
         conversationId,
         kind: 'main',
@@ -166,14 +1040,67 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: MAIN_BOT_SYSTEM_PROMPT,
+        systemPrompt: buildMainBotSystemPrompt(apps),
         backend: this.backend,
         emit: this.emitChat,
-        customTools: this.mainTools,
-        toolNames: [...MAIN_BOT_TOOL_NAMES],
+        customTools: tools,
+        toolNames: [...RESIDENT_TOOL_NAMES],
+        sessionDir,
+        persistSession: true,
+        ...persisted,
+        ...this.modelOptionsFor(mainBot.id),
         onCancel: () => this.cancelPendingFor(conversationId)
       })
-      console.log(`[raya:chat] main bot service created workspace=${workspaceDir}`)
+      console.log(
+        `[raya:chat] main bot service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${RESIDENT_TOOL_NAMES.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
+      )
+      return service
+    }
+
+    if (isTaskConversationId(conversationId)) {
+      return this.createTaskService(conversationId)
+    }
+
+    if (conversationId === APP_DEV_CONVERSATION_ID) {
+      const appDevBot = this.repo.getSnapshotBase().appDevBot
+      // 计算机工具工作区就是受控应用根目录，便于写清单、入口脚本并自测。
+      const workspaceDir = this.appsRoot
+      const sessionDir = join(this.workspaceRoot, 'app-dev', 'sessions')
+      await mkdir(workspaceDir, { recursive: true })
+      await mkdir(sessionDir, { recursive: true })
+      const persisted = this.bindDurableConversation(conversationId, 'app_dev', null)
+      const apps = this.appCatalog.listForBot(appDevBot.id)
+      const identity: RayaCliIdentity = {
+        botId: appDevBot.id,
+        botName: appDevBot.name,
+        role: 'app_dev',
+        organizationId: null,
+        conversationId,
+        taskId: null,
+        dispatcherKind: null
+      }
+      const tools = this.residentTools(workspaceDir, 'readwrite', identity)
+      const service = new ConversationService({
+        conversationId,
+        kind: 'app_dev',
+        subjectName: appDevBot.name,
+        subjectTitle: appDevBot.title,
+        organizationId: null,
+        workspaceDir,
+        systemPrompt: buildAppDevSystemPrompt(apps, workspaceDir),
+        backend: this.backend,
+        emit: this.emitChat,
+        customTools: tools,
+        toolNames: [...RESIDENT_TOOL_NAMES],
+        sessionDir,
+        persistSession: true,
+        ...persisted,
+        ...this.modelOptionsFor(appDevBot.id),
+        onCancel: () => this.cancelPendingFor(conversationId)
+      })
+      console.log(
+        `[raya:chat] app dev service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${RESIDENT_TOOL_NAMES.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
+      )
       return service
     }
 
@@ -182,12 +1109,30 @@ export class ConversationManager {
       throw new Error('无法识别的会话标识。')
     }
     const organization = this.repo.getOrganization(organizationId)
-    if (!organization) throw new Error('该会话所属的组织不存在。')
+    if (!organization) throw new Error('该会话所属的团队不存在。')
     const chief = organization.bots.find((bot) => bot.isChief)
-    if (!chief) throw new Error('该组织没有 Chief，无法建立 Chief 会话。')
+    if (!chief) throw new Error('该团队没有 Chief，无法建立 Chief 会话。')
+
+    const tasks = this.repo
+      .listTasks()
+      .filter((task) => task.organizationId === organization.id)
 
     const workspaceDir = join(this.workspaceRoot, 'orgs', organization.id, 'chief')
-    await mkdir(workspaceDir, { recursive: true })
+    const sessionDir = join(workspaceDir, 'sessions')
+    await mkdir(sessionDir, { recursive: true })
+    const persisted = this.bindDurableConversation(conversationId, 'chief', organization.id)
+    const apps = this.appCatalog.listForBot(chief.id)
+    const identity: RayaCliIdentity = {
+      botId: chief.id,
+      botName: chief.name,
+      role: 'chief',
+      organizationId: organization.id,
+      conversationId,
+      taskId: null,
+      dispatcherKind: null
+    }
+    const tools = this.residentTools(workspaceDir, 'readonly', identity)
+    const toolNames = [...RESIDENT_TOOL_NAMES]
     const service = new ConversationService({
       conversationId,
       kind: 'chief',
@@ -195,13 +1140,131 @@ export class ConversationManager {
       subjectTitle: chief.title,
       organizationId: organization.id,
       workspaceDir,
-      systemPrompt: buildChiefSystemPrompt(organization, chief),
+      systemPrompt: buildChiefSystemPrompt(organization, chief, tasks, apps),
       backend: this.backend,
       emit: this.emitChat,
+      customTools: tools,
+      toolNames,
+      sessionDir,
+      persistSession: true,
+      ...persisted,
+      ...this.modelOptionsFor(chief.id),
       onCancel: () => this.cancelPendingFor(conversationId)
     })
     console.log(
-      `[raya:chat] chief service created organization=${organization.id} chief=${chief.id} workspace=${workspaceDir}`
+      `[raya:chat] chief service created organization=${organization.id} chief=${chief.id} tools=${toolNames.join(',')} workspace=${workspaceDir} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
+    )
+    return service
+  }
+
+  /**
+   * 为 Main bot / Chief 会话挂上 SQLite 消息与会话文件索引。
+   * 任务会话仍走 task_messages，不经过这里。
+   */
+  private bindDurableConversation(
+    conversationId: string,
+    kind: ChatKind,
+    organizationId: string | null
+  ): {
+    initialMessages: ChatMessage[]
+    sessionFile: string | null
+    onSessionFile: (sessionFile: string | null) => void
+    onMessage: (message: ChatMessage) => void
+    onResetHistory: () => void
+  } {
+    this.repo.upsertConversation({ id: conversationId, kind, organizationId })
+    const record = this.repo.getConversation(conversationId)
+    return {
+      initialMessages: this.repo.listConversationMessages(conversationId),
+      sessionFile: record?.sessionFile ?? null,
+      onSessionFile: (sessionFile: string | null) => {
+        this.repo.upsertConversation({ id: conversationId, kind, organizationId })
+        this.repo.setConversationSessionFile(conversationId, sessionFile)
+      },
+      onMessage: (message: ChatMessage) => {
+        this.repo.upsertConversation({ id: conversationId, kind, organizationId })
+        this.repo.upsertConversationMessage(conversationId, message)
+      },
+      onResetHistory: () => {
+        this.repo.upsertConversation({ id: conversationId, kind, organizationId })
+        this.proposals.clearForConversation(conversationId)
+        this.repo.clearConversationMessages(conversationId)
+        this.repo.setConversationSessionFile(conversationId, null)
+      }
+    }
+  }
+
+  private async createTaskService(conversationId: string): Promise<ConversationService> {
+    const taskId = taskIdFromConversation(conversationId)
+    if (!taskId) throw new Error('无法识别的任务会话标识。')
+    const task = this.tasks.getTask(taskId)
+    if (!task) throw new Error('任务不存在。')
+    const organization = this.repo.getOrganization(task.organizationId)
+    if (!organization) throw new Error('任务所属团队不存在。')
+    const executor = organization.bots.find((bot) => bot.id === task.executorBotId)
+    if (!executor) throw new Error('任务执行者已不在团队内，无法建立任务会话。')
+
+    const workspaceDir = taskWorkspaceDir(this.workspaceRoot, organization.id, task.id)
+    const sessionDir = join(this.workspaceRoot, 'orgs', organization.id, 'task-sessions')
+    await mkdir(workspaceDir, { recursive: true })
+    await mkdir(sessionDir, { recursive: true })
+
+    const apps = this.appCatalog.listForBot(executor.id)
+    const identity: RayaCliIdentity = {
+      botId: executor.id,
+      botName: executor.name,
+      role: 'worker',
+      organizationId: organization.id,
+      conversationId,
+      taskId: task.id,
+      dispatcherKind: task.dispatcherKind
+    }
+    const tools = this.residentTools(workspaceDir, 'readwrite', identity)
+    const toolNames = [...RESIDENT_TOOL_NAMES]
+    const systemPrompt = buildTaskSystemPrompt({
+      organization,
+      executor,
+      task,
+      dispatcherKind: task.dispatcherKind,
+      dispatcherName: task.dispatcherName,
+      hasReportTool: task.dispatcherKind === 'bot',
+      workspaceDir,
+      apps
+    })
+
+    const service = new ConversationService({
+      conversationId,
+      kind: 'task',
+      subjectName: executor.name,
+      subjectTitle: executor.title,
+      organizationId: organization.id,
+      workspaceDir,
+      systemPrompt,
+      backend: this.backend,
+      emit: this.emitChat,
+      customTools: tools,
+      toolNames,
+      initialMessages: this.tasks.listMessages(task.id),
+      task,
+      sessionFile: task.sessionFile,
+      sessionDir,
+      persistSession: true,
+      ...this.modelOptionsFor(executor.id),
+      onSessionFile: (sessionFile: string | null) => {
+        if (sessionFile) this.tasks.setSessionFile(task.id, sessionFile)
+      },
+      onMessage: (message: ChatMessage) => {
+        this.tasks.addMessage(task.id, message)
+      },
+      onRunSettled: (result) => {
+        this.handleTaskRunSettled(task.id, result)
+      }
+    })
+    console.log(
+      `[raya:chat] task service created task=${task.id} dispatcher=${task.dispatcherKind}:${task.dispatcherName} executor=${executor.name} tools=${toolNames.join(',')} workspace=${workspaceDir}`
+    )
+    console.log(
+      `[raya:tasks] task session conversation=${conversationId} sessionFile=${task.sessionFile ?? 'new'} sessionDir=${sessionDir}`
     )
     return service
   }

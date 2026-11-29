@@ -2,8 +2,29 @@
  * 主进程 <-> 界面层 的 IPC 协议。
  * 只放可序列化的 DTO 和频道常量，避免把 Electron / Node 类型泄漏进 renderer。
  */
-import type { ChatEvent, ChatSessionState } from './chat'
-import type { OrganizationSnapshot } from './organization'
+import type { ChatEvent, ChatSessionState, TaskConversationView } from './chat'
+import type {
+  ArchiveDetail,
+  ArchiveView,
+  OrganizationSnapshot,
+  ProposalPayload,
+  ProposalView,
+  StartTaskInput,
+  TaskView
+} from './organization'
+import type {
+  ListWorkspaceInput,
+  ReadWorkspaceFileInput,
+  WorkspaceFileResult,
+  WorkspaceListResult
+} from './workspace'
+import type {
+  ModelBlockInfo,
+  ModelCatalogView,
+  ModelSettingsOperation,
+  ModelSettingsView
+} from './model-settings'
+import type { AppAdminView } from './apps'
 
 export const IPC_CHANNELS = {
   runtimeGetHealth: 'runtime:get-health',
@@ -19,7 +40,22 @@ export const IPC_CHANNELS = {
   orgSetCurrent: 'org:set-current',
   orgConfirmProposal: 'org:confirm-proposal',
   orgRejectProposal: 'org:reject-proposal',
-  orgSnapshot: 'org:snapshot'
+  orgProposeUi: 'org:propose-ui',
+  orgSnapshot: 'org:snapshot',
+  taskStart: 'task:start',
+  taskArchive: 'task:archive',
+  taskDelete: 'task:delete',
+  taskGetArchive: 'task:get-archive',
+  taskListWorkspace: 'task:list-workspace',
+  taskReadWorkspaceFile: 'task:read-workspace-file',
+  taskGetConversation: 'task:get-conversation',
+  settingsGetCatalog: 'settings:get-catalog',
+  settingsGetModel: 'settings:get-model',
+  settingsApplyOperation: 'settings:apply-operation',
+  settingsCheckBlock: 'settings:check-block',
+  appsList: 'apps:list',
+  appsDelete: 'apps:delete',
+  appOpenExternal: 'app:open-external'
 } as const
 
 export type RuntimeHealthStatus = 'starting' | 'connecting' | 'ready' | 'error' | 'stopped'
@@ -39,6 +75,16 @@ export interface RuntimeHealth {
   detail: string
   /** 运行时进程启动时间（ISO 8601），未就绪时为空。 */
   runtimeStartedAt: string | null
+}
+
+export interface TaskStartResult {
+  snapshot: OrganizationSnapshot
+  task: TaskView
+}
+
+export interface TaskArchiveResult {
+  snapshot: OrganizationSnapshot
+  archive: ArchiveView
 }
 
 export interface AppInfo {
@@ -68,9 +114,52 @@ export interface RayaApi {
     setCurrentOrganization: (organizationId: string) => Promise<OrganizationSnapshot>
     confirmProposal: (proposalId: string) => Promise<OrganizationSnapshot>
     rejectProposal: (proposalId: string) => Promise<OrganizationSnapshot>
+    /** 界面操作发起提案；校验、确认与生效逻辑和 Main bot 共用。 */
+    proposeUi: (payload: ProposalPayload) => Promise<ProposalView>
     onSnapshot: (listener: (snapshot: OrganizationSnapshot) => void) => () => void
+  }
+  tasks: {
+    /** 用户直接向执行 bot 新开正式任务会话；只能新建，不能追加。 */
+    start: (input: StartTaskInput) => Promise<TaskStartResult>
+    /** 用户作为派发者归档自己的任务。 */
+    archive: (taskId: string) => Promise<TaskArchiveResult>
+    /** 用户删除自己开启的直达对话（含任务、消息、事件与会话记录）。 */
+    delete: (taskId: string) => Promise<OrganizationSnapshot>
+    /** 读取归档 Markdown 正文。 */
+    getArchive: (archiveId: string) => Promise<ArchiveDetail>
+    /** Chief 窗口只读列出可见任务工作区目录。 */
+    listWorkspace: (input: ListWorkspaceInput) => Promise<WorkspaceListResult>
+    /** Chief 窗口只读读取可见任务工作区文件。 */
+    readWorkspaceFile: (input: ReadWorkspaceFileInput) => Promise<WorkspaceFileResult>
+    /** 只读读取可见任务的完整会话，供 Chief 系统消息弹窗使用。 */
+    getConversation: (
+      organizationId: string,
+      taskId: string
+    ) => Promise<TaskConversationView>
+  }
+  settings: {
+    /** 本机 PI 支持的提供商 / 模型目录，只读。 */
+    getCatalog: () => Promise<ModelCatalogView>
+    /** 当前模型设置、已绑定供应商与候选，绝不含密钥。 */
+    getModel: () => Promise<ModelSettingsView>
+    /** UI 侧即时生效：绑定、预选、默认 / 覆盖、密钥保存、移除共用这一条路径。 */
+    applyOperation: (operation: ModelSettingsOperation) => Promise<ModelSettingsView>
+    /** 拦截说明；被默认或覆盖引用时返回只有文字的 info。 */
+    checkBlock: (
+      kind: 'uncheck' | 'remove',
+      providerId: string,
+      modelId?: string
+    ) => Promise<ModelBlockInfo | null>
+  }
+  apps: {
+    /** 设置页预留：官方 raya + 已绑定自定义应用；本轮不做界面。 */
+    list: () => Promise<AppAdminView[]>
+    /** 删除自定义应用；官方 raya 在服务层拒绝。 */
+    delete: (appId: string) => Promise<AppAdminView[]>
   }
   app: {
     getInfo: () => Promise<AppInfo>
+    /** 仅允许 http/https，由系统浏览器打开。 */
+    openExternal: (url: string) => Promise<void>
   }
 }

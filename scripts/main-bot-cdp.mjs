@@ -110,6 +110,37 @@ async function readState() {
     }))
     const mainEntry = document.querySelector('[data-main-bot-entry]')
     const activeOrg = organizations.find((org) => org.active) ?? null
+    const tasks = [...document.querySelectorAll('[data-task-panel] [data-task-id]')].map((el) => ({
+      id: el.dataset.taskId,
+      status: el.dataset.taskStatus,
+      dispatcher: el.dataset.taskDispatcher,
+      executor: el.dataset.taskExecutor,
+      title: el.querySelector('.task-row-title > span')?.innerText ?? '',
+      reminder: el.querySelector('.task-row-reminder')?.innerText ?? null,
+      canOpen: Boolean(el.querySelector('button')),
+      archived: Boolean(el.querySelector('[data-action="view-archive"]'))
+    }))
+    const taskFeed = [...document.querySelectorAll('[data-task-feed] [data-task-id]')].map((el) => ({
+      id: el.dataset.taskId,
+      status: el.dataset.taskStatus,
+      title: el.querySelector('.task-feed-title')?.innerText ?? '',
+      meta: el.querySelector('.task-feed-meta')?.innerText ?? '',
+      event: el.querySelector('.task-feed-event')?.innerText ?? null
+    }))
+    const archives = [...document.querySelectorAll('[data-archive-panel] button[data-archive-id]')].map((el) => ({
+      id: el.dataset.archiveId,
+      taskId: el.dataset.archiveTaskId,
+      title: el.querySelector('.archive-index-title')?.innerText ?? '',
+      meta: el.querySelector('.archive-index-meta')?.innerText ?? ''
+    }))
+    const archiveOverlay = document.querySelector('[data-archive-overlay]')
+    const archiveModal = archiveOverlay ? {
+      id: archiveOverlay.querySelector('[data-archive-id]')?.dataset.archiveId ?? null,
+      taskId: archiveOverlay.querySelector('[data-archive-id]')?.dataset.archiveTaskId ?? null,
+      title: archiveOverlay.querySelector('h2')?.innerText ?? null,
+      content: archiveOverlay.querySelector('[data-archive-content]')?.innerText ?? ''
+    } : null
+    const taskModal = document.querySelector('[data-new-task-overlay]')
     return {
       title: document.title,
       health: document.querySelector('.runtime-pill.status-ready .runtime-pill-label')?.innerText ?? null,
@@ -118,6 +149,8 @@ async function readState() {
         kind: root?.dataset.agentKind ?? null,
         phase: root?.dataset.chatPhase ?? 'unknown',
         sending: root?.dataset.chatSending === 'true',
+        taskId: root?.dataset.taskId || null,
+        taskStatus: root?.dataset.taskStatus || null,
         pendingProposals: Number(root?.dataset.pendingProposals ?? 0)
       },
       heading: document.querySelector('.chief-heading h1')?.innerText ?? null,
@@ -136,7 +169,16 @@ async function readState() {
       } : null,
       activeOrg,
       currentOrg: organizations.find((org) => org.current) ?? null,
-      sidebarPending: document.querySelector('[data-pending-count]')?.innerText ?? null
+      sidebarPending: document.querySelector('[data-pending-count]')?.innerText ?? null,
+      tasks,
+      taskFeed,
+      archives,
+      archiveModal,
+      taskModal: taskModal ? {
+        botId: taskModal.querySelector('[data-new-task-bot]')?.dataset.newTaskBot ?? null,
+        title: taskModal.querySelector('h2')?.innerText ?? null,
+        error: taskModal.querySelector('.system-notice.is-error')?.innerText ?? null
+      } : null
     }
   })()`)
 }
@@ -332,6 +374,159 @@ try {
           90_000
         )
       )
+      break
+    }
+
+    case 'start-task': {
+      // 参数：bot 名称/id、任务说明；标题可选地用第 4 个参数传入。
+      const botRef = process.argv[3]
+      const instructions = process.argv[4]
+      const title = process.argv[5] ?? ''
+      if (!botRef || !instructions) {
+        throw new Error('start-task 需要 <bot 名称或 id> <任务说明> [标题] 参数。')
+      }
+      const botPayload = JSON.stringify(botRef)
+      const clicked = await evaluate(`(() => {
+        const target = ${botPayload}
+        const card = [...document.querySelectorAll('[data-bot-id]')].find(
+          (item) => item.dataset.botId === target || item.dataset.botName === target
+        )
+        const button = card?.querySelector('[data-start-task-bot]')
+        if (!button) return false
+        button.click()
+        return true
+      })()`)
+      if (!clicked) throw new Error(`找不到 bot「${botRef}」的新任务入口。`)
+      await waitFor('任务弹窗出现', (value) => value.taskModal !== null, 15_000)
+
+      const titlePayload = JSON.stringify(title)
+      const instructionsPayload = JSON.stringify(instructions)
+      const filled = await evaluate(`(() => {
+        const overlay = document.querySelector('[data-new-task-overlay]')
+        if (!overlay) return false
+        const title = overlay.querySelector('.task-input')
+        const textarea = overlay.querySelector('.task-textarea')
+        const setValue = (el, value) => {
+          const proto = el instanceof HTMLTextAreaElement
+            ? window.HTMLTextAreaElement.prototype
+            : window.HTMLInputElement.prototype
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value').set
+          setter.call(el, value)
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        setValue(title, ${titlePayload})
+        setValue(textarea, ${instructionsPayload})
+        return true
+      })()`)
+      if (!filled) throw new Error('无法填写任务弹窗。')
+      await sleep(150)
+      const submitted = await evaluate(`(() => {
+        const button = document.querySelector('[data-new-task-overlay] [data-action="start-task"]')
+        if (!button || button.disabled) return false
+        button.click()
+        return true
+      })()`)
+      if (!submitted) throw new Error('任务提交按钮不可用。')
+      print(
+        await waitFor(
+          '进入用户任务会话',
+          (value) =>
+            value.conversation.kind === 'task' &&
+            value.taskModal === null &&
+            Boolean(value.conversation.taskId),
+          120_000
+        )
+      )
+      break
+    }
+
+    case 'task': {
+      if (!arg) throw new Error('task 需要一个 taskId 参数。')
+      const payload = JSON.stringify(arg)
+      const clicked = await evaluate(`(() => {
+        const target = ${payload}
+        const row = document.querySelector('[data-task-panel] [data-task-id="' + target + '"]')
+        const button = [...(row?.querySelectorAll('button') ?? [])].find(
+          (item) => item.innerText.includes('打开任务')
+        )
+        if (!button) return false
+        button.click()
+        return true
+      })()`)
+      if (!clicked) throw new Error(`找不到可打开的任务「${arg}」。`)
+      print(
+        await waitFor(
+          '进入任务会话',
+          (value) => value.conversation.kind === 'task' && value.conversation.taskId === arg,
+          30_000
+        )
+      )
+      break
+    }
+
+    case 'archive-task': {
+      if (!arg) throw new Error('archive-task 需要一个 taskId 参数。')
+      const payload = JSON.stringify(arg)
+      const clicked = await evaluate(`(() => {
+        const target = ${payload}
+        const row = document.querySelector('[data-task-panel] [data-task-id="' + target + '"]')
+        const button = row?.querySelector('[data-action="archive-task"]')
+        if (!button || button.disabled) return false
+        button.click()
+        return true
+      })()`)
+      if (!clicked) throw new Error(`任务「${arg}」没有可用的归档按钮。`)
+      print(
+        await waitFor(
+          '归档正文打开',
+          (value) => value.archiveModal !== null && value.archiveModal.content.length > 0,
+          60_000
+        )
+      )
+      break
+    }
+
+    case 'view-archive': {
+      if (!arg) throw new Error('view-archive 需要一个 archiveId 参数。')
+      const payload = JSON.stringify(arg)
+      const clicked = await evaluate(`(() => {
+        const target = ${payload}
+        const button = document.querySelector(
+          '[data-archive-panel] button[data-archive-id="' + target + '"]'
+        )
+        if (!button || button.disabled) return false
+        button.click()
+        return true
+      })()`)
+      if (!clicked) throw new Error(`找不到归档「${arg}」。`)
+      print(
+        await waitFor(
+          '归档正文打开',
+          (value) => value.archiveModal !== null && value.archiveModal.content.length > 0,
+          30_000
+        )
+      )
+      break
+    }
+
+    case 'close-archive': {
+      const clicked = await evaluate(`(() => {
+        const button = [...document.querySelectorAll('[data-archive-overlay] button')].find(
+          (item) => item.innerText.includes('关闭')
+        )
+        if (!button) return false
+        button.click()
+        return true
+      })()`)
+      if (!clicked) throw new Error('没有可关闭的归档弹窗。')
+      await waitFor('归档弹窗关闭', (value) => value.archiveModal === null, 15_000)
+      print(await readState())
+      break
+    }
+
+    case 'eval': {
+      if (!arg) throw new Error('eval 需要一段 JavaScript 表达式。')
+      print(await evaluate(arg))
       break
     }
 

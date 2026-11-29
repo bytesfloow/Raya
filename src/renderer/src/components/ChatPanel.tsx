@@ -1,38 +1,81 @@
-import { useCallback, useEffect, useRef, useState, type JSX, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } from 'react'
 import {
-  CHAT_PHASE_LABEL,
   EMPTY_CHAT_STATE,
+  legacyTaskNoticeTaskId,
+  parseSystemNotice,
+  parseTaskNotice,
   type ChatEvent,
+  type ChatMessage,
   type ChatSessionState
 } from '@shared/chat'
-import type { RuntimeHealth } from '@shared/ipc'
-import { RUNTIME_STATUS_TEXT } from '../lib/format'
+import type { ProposalView, TaskEventView, TaskView } from '@shared/organization'
+import { formatDayLabel } from '../lib/format'
+import { MarkdownBody } from '../lib/markdown'
+import { ProposalCard } from './ProposalCard'
 
 interface ChatPanelProps {
   conversationId: string
-  kind: 'main' | 'chief'
+  kind: 'main' | 'app_dev' | 'chief' | 'task'
   subjectName: string
   subjectTitle: string
   subjectInitials: string
   organizationId: string | null
   organizationName: string | null
-  pendingProposalCount: number
-  health: RuntimeHealth
+  chiefBotId: string | null
+  task: TaskView | null
+  tasks: TaskView[]
+  taskEvents: TaskEventView[]
+  proposals: ProposalView[]
+  proposalBusy: boolean
+  proposalError: string | null
+  onConfirmProposal: (proposal: ProposalView) => void
+  onRejectProposal: (proposal: ProposalView) => void
+  onArchiveTask: (task: TaskView) => void
+  onDeleteTask: (task: TaskView) => void
+  archiveLoadingId: string | null
+  onOpenTaskConversation: (taskId: string) => void
+  /** 从空状态入口进入 Main bot 时预填的一句话。 */
+  prefillDraft?: string | null
+  /**
+   * 尚未正式创建的成员对话窗口。只保留界面草稿：
+   * 不读取/写入会话状态、不订阅事件，第一条消息发出时才由外部回调创建正式会话。
+   */
+  uncreated?: {
+    onFirstSend: (text: string) => Promise<void> | void
+  } | null
 }
 
-const MAIN_SUGGESTIONS = [
-  '列出当前组织和 bot',
-  '帮我创建一个新的 bot',
-  '创建一个新组织，并指定 Chief'
+const CHIEF_STARTERS = [
+  '请 Chief 安排「多级派发与级联汇报验证」',
+  '介绍一下这个团队里有谁'
 ]
 
-const CHIEF_SUGGESTIONS = ['介绍一下你自己', '这个组织现在有哪些成员？', '本阶段你能做什么？']
+const MAIN_STARTERS = ['列出当前团队和 bot', '创建一个新团队，并指定 Chief']
+const APP_DEV_STARTERS = [
+  '帮我把一个文档检索应用绑定到系统',
+  '现在系统里已经有哪些自定义应用？'
+]
+
+type TimelineItem =
+  | { key: string; at: string; kind: 'day'; label: string }
+  | { key: string; at: string; kind: 'message'; message: ChatMessage }
+  | { key: string; at: string; kind: 'proposal'; proposal: ProposalView }
+  | {
+      key: string
+      at: string
+      kind: 'task'
+      taskId: string
+      eventId: string | null
+      label: string
+      clickable: boolean
+    }
+  | { key: string; at: string; kind: 'notice'; text: string }
+  | { key: string; at: string; kind: 'hint'; text: string }
 
 function applyDelta(current: ChatSessionState, event: ChatEvent): ChatSessionState {
   if (event.type !== 'delta' || event.conversationId !== current.conversationId) return current
   const index = current.messages.findIndex((message) => message.id === event.messageId)
   if (index === -1) return current
-
   const messages = current.messages.slice()
   messages[index] = { ...messages[index], text: messages[index].text + event.delta }
   return { ...current, messages, updatedAt: new Date().toISOString() }
@@ -46,18 +89,10 @@ function humanizeIpcError(error: unknown): string {
     .trim()
 }
 
-function statusTone(state: ChatSessionState, sending: boolean): string {
-  if (state.phase === 'error' || state.phase === 'closed') return 'error'
-  if (
-    sending ||
-    state.phase === 'starting' ||
-    state.phase === 'streaming' ||
-    state.phase === 'cancelling'
-  ) {
-    return 'connecting'
-  }
-  if (state.phase === 'cancelled') return 'starting'
-  return 'ready'
+function autoResize(el: HTMLTextAreaElement | null): void {
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 120)}px`
 }
 
 export function ChatPanel({
@@ -68,9 +103,25 @@ export function ChatPanel({
   subjectInitials,
   organizationId,
   organizationName,
-  pendingProposalCount,
-  health
+  chiefBotId,
+  task,
+  tasks,
+  taskEvents,
+  proposals,
+  proposalBusy,
+  proposalError,
+  onConfirmProposal,
+  onRejectProposal,
+  onArchiveTask,
+  onDeleteTask,
+  archiveLoadingId,
+  onOpenTaskConversation,
+  prefillDraft = null,
+  uncreated = null
 }: ChatPanelProps): JSX.Element {
+  const uncreatedActive = Boolean(uncreated)
+  const uncreatedSendRef = useRef(uncreated?.onFirstSend ?? null)
+  uncreatedSendRef.current = uncreated?.onFirstSend ?? null
   const [draft, setDraft] = useState('')
   const [session, setSession] = useState<ChatSessionState>({
     ...EMPTY_CHAT_STATE,
@@ -88,17 +139,36 @@ export function ChatPanel({
   const hasLiveStateRef = useRef(false)
 
   const isBusy = session.phase === 'streaming' || session.phase === 'cancelling'
-  const isStarting = session.phase === 'starting'
-  const canSend = draft.trim().length > 0 && !isBusy && !sending
+  const isMain = kind === 'main'
+  const isAppDev = kind === 'app_dev'
+  const isSystem = isMain || isAppDev
+  const isTask = kind === 'task'
+  const isChief = kind === 'chief'
+  const isReadOnly = Boolean(session.readOnlyReason)
+  const canSend = draft.trim().length > 0 && !isBusy && !sending && !isReadOnly
   const lastMessage = session.messages[session.messages.length - 1]
   const lastMessageText = lastMessage?.text ?? ''
-  const isMain = kind === 'main'
-  const suggestions = isMain ? MAIN_SUGGESTIONS : CHIEF_SUGGESTIONS
-  const roleLabel = isMain ? subjectName : 'Chief'
 
   useEffect(() => {
     activeRef.current = true
+    hasLiveStateRef.current = false
     const api = window.raya
+
+    if (uncreatedActive) {
+      // 草稿窗口完全走本地状态：不读取会话、不订阅事件，数据库里不会留下任何记录。
+      setSession({
+        ...EMPTY_CHAT_STATE,
+        conversationId,
+        kind,
+        subjectName,
+        subjectTitle,
+        organizationId,
+        statusText: '尚未正式创建，发送第一条消息后建立会话。'
+      })
+      return () => {
+        activeRef.current = false
+      }
+    }
 
     if (!api?.chat) {
       setSession({
@@ -137,14 +207,19 @@ export function ChatPanel({
       .catch((error: unknown) => {
         if (!activeRef.current) return
         const message = `读取会话状态失败：${humanizeIpcError(error)}`
-        setSession((current) => ({ ...current, phase: 'error', statusText: message, error: message }))
+        setSession((current) => ({
+          ...current,
+          phase: 'error',
+          statusText: message,
+          error: message
+        }))
       })
 
     return () => {
       activeRef.current = false
       unsubscribe()
     }
-  }, [conversationId, kind, organizationId, subjectName, subjectTitle])
+  }, [conversationId, kind, organizationId, subjectName, subjectTitle, uncreatedActive])
 
   useEffect(() => {
     const scroller = scrollRef.current
@@ -153,17 +228,28 @@ export function ChatPanel({
       top: scroller.scrollHeight,
       behavior: isBusy ? 'auto' : 'smooth'
     })
-  }, [session.messages.length, lastMessageText, session.phase, commandError, isBusy])
+  }, [session.messages.length, lastMessageText, session.phase, commandError, proposals, taskEvents, isBusy])
+
+  useEffect(() => {
+    autoResize(textareaRef.current)
+  }, [draft])
+
+  useEffect(() => {
+    if (prefillDraft) setDraft(prefillDraft)
+  }, [prefillDraft])
 
   const sendMessage = useCallback(async (): Promise<void> => {
     const text = draft.trim()
-    if (!text || sending) return
-
+    if (!text || sending || isReadOnly) return
     setSending(true)
     setCommandError(null)
     setDraft('')
-
     try {
+      if (uncreatedActive) {
+        // 第一条真正发出的消息才触发正式会话创建；在此之前什么也不写库。
+        await uncreatedSendRef.current?.(text)
+        return
+      }
       const next = await window.raya.chat.send(conversationId, text)
       if (!hasLiveStateRef.current) setSession(next)
     } catch (error) {
@@ -172,24 +258,13 @@ export function ChatPanel({
       setSending(false)
       textareaRef.current?.focus()
     }
-  }, [conversationId, draft, sending])
+  }, [conversationId, draft, sending, isReadOnly, uncreatedActive])
 
   const cancelGeneration = useCallback(async (): Promise<void> => {
     setCommandError(null)
     try {
       const next = await window.raya.chat.cancel(conversationId)
       if (!hasLiveStateRef.current) setSession(next)
-    } catch (error) {
-      setCommandError(humanizeIpcError(error))
-    }
-  }, [conversationId])
-
-  const startNewConversation = useCallback(async (): Promise<void> => {
-    setCommandError(null)
-    try {
-      const next = await window.raya.chat.newConversation(conversationId)
-      if (!hasLiveStateRef.current) setSession(next)
-      textareaRef.current?.focus()
     } catch (error) {
       setCommandError(humanizeIpcError(error))
     }
@@ -202,262 +277,423 @@ export function ChatPanel({
     if (canSend) void sendMessage()
   }
 
-  const applySuggestion = (suggestion: string): void => {
-    setDraft(suggestion)
+  const applyStarter = (text: string): void => {
+    setDraft(text)
     textareaRef.current?.focus()
   }
 
-  const phaseLabel = sending ? '发送中' : CHAT_PHASE_LABEL[session.phase]
-  const tone = statusTone(session, sending)
+  const timeline = useMemo((): TimelineItem[] => {
+    const raw: Array<Exclude<TimelineItem, { kind: 'day' | 'hint' }>> = []
+    const taskById = new Map(tasks.map((item) => [item.id, item]))
+    const eventTaskIds = new Set(taskEvents.map((event) => event.taskId))
+    const seenEventIds = new Set<string>()
+
+    for (const message of session.messages) {
+      if (message.role === 'system' && !message.text.trim()) continue
+      if (message.role === 'system') {
+        const systemNotice = parseSystemNotice(message.text)
+        if (systemNotice) {
+          raw.push({
+            key: `system-notice:${message.id}`,
+            at: message.createdAt,
+            kind: 'notice',
+            text: systemNotice
+          })
+          continue
+        }
+        const taskNotice = parseTaskNotice(message.text)
+        if (taskNotice) {
+          if (taskNotice.eventId) seenEventIds.add(taskNotice.eventId)
+          raw.push({
+            key: `task-notice:${message.id}`,
+            at: message.createdAt,
+            kind: 'task',
+            taskId: taskNotice.taskId,
+            eventId: taskNotice.eventId,
+            label: taskNotice.label,
+            clickable: true
+          })
+          continue
+        }
+        // 旧版派发 / 汇报回执由事件行统一渲染，避免同一种进展出现两遍。
+        const legacyTaskId = legacyTaskNoticeTaskId(message.text)
+        if (isChief && legacyTaskId && eventTaskIds.has(legacyTaskId)) continue
+      }
+      raw.push({ key: `msg:${message.id}`, at: message.createdAt, kind: 'message', message })
+    }
+
+    if (isSystem) {
+      // Main bot 的确认卡片按时间插入；应用开发 bot 的 create_app / update_app 卡片同理。
+      // 每个卡片只出现在发起它的系统会话里，不串到另一个窗口。
+      for (const proposal of proposals) {
+        if (proposal.conversationId !== conversationId) continue
+        const at = proposal.status === 'pending' ? proposal.createdAt : (proposal.resolvedAt ?? proposal.createdAt)
+        raw.push({ key: `proposal:${proposal.id}`, at, kind: 'proposal', proposal })
+      }
+    }
+
+    if (isChief) {
+      const allowed = new Set<string>()
+      for (const task of tasks) {
+        if (
+          task.organizationId === organizationId &&
+          task.dispatcherKind === 'bot' &&
+          task.dispatcherBotId === chiefBotId
+        ) {
+          allowed.add(task.id)
+        }
+      }
+      for (const event of taskEvents) {
+        if (event.kind === 'reported' && event.dispatcherConversationId === conversationId) {
+          allowed.add(event.taskId)
+        }
+      }
+
+      for (const event of taskEvents) {
+        // 用户直达任务只留在左侧会话列表，不折进 Chief 对话。
+        if (!allowed.has(event.taskId)) continue
+        if (seenEventIds.has(event.id)) continue
+        const title = taskById.get(event.taskId)?.title ?? '任务'
+        let label: string | null = null
+        let clickable = false
+        if (event.kind === 'dispatched') {
+          label = `Chief → ${event.executorName}：${title}`
+          clickable = true
+        } else if (event.kind === 'reported') {
+          label = `${event.executorName} → Chief：${title}`
+          clickable = true
+        } else if (event.kind === 'archived' || event.kind === 'user_archived') {
+          label = `任务已归档：${title}`
+        } else if (event.kind === 'failed') {
+          label = `任务失败：${title}`
+        }
+        if (!label) continue
+        raw.push({
+          key: `task-event:${event.id}`,
+          at: event.createdAt,
+          kind: 'task',
+          taskId: event.taskId,
+          eventId: event.id,
+          label,
+          clickable
+        })
+        seenEventIds.add(event.id)
+      }
+    }
+
+    raw.sort((a, b) => {
+      const ta = new Date(a.at).getTime()
+      const tb = new Date(b.at).getTime()
+      if (ta !== tb) return ta - tb
+      return a.key.localeCompare(b.key)
+    })
+
+    const items: TimelineItem[] = []
+    let lastDay = ''
+    for (const item of raw) {
+      const day = formatDayLabel(item.at)
+      if (day && day !== lastDay) {
+        items.push({ key: `day:${day}:${item.at}`, at: item.at, kind: 'day', label: day })
+        lastDay = day
+      }
+      items.push(item)
+    }
+
+    return items
+  }, [session.messages, isSystem, isChief, proposals, taskEvents, tasks, chiefBotId, organizationId, conversationId])
+
+  const hasVisibleContent = timeline.some((item) => item.kind !== 'day')
+  const starters = isSystem
+    ? isAppDev
+      ? APP_DEV_STARTERS
+      : MAIN_STARTERS
+    : isChief
+      ? CHIEF_STARTERS
+      : []
+
+  const headerTitle = isMain
+    ? 'Main bot'
+    : isAppDev
+      ? subjectName
+      : isTask
+        ? task?.title ?? `与${subjectName}的对话`
+        : subjectName
+  const headerSub = isMain
+    ? '系统管理，用对话创建和调整团队与 bot'
+    : isAppDev
+      ? '用对话开发自定义应用，并绑定到系统'
+      : isTask
+        ? '由你直接发起'
+        : `${organizationName ?? '团队'}的对话入口`
+
+  const composerPlaceholder = isReadOnly
+    ? (session.readOnlyReason ?? '当前任务只读')
+    : isBusy
+      ? `${subjectName} 正在回复…`
+      : `给 ${subjectName} 发消息…`
+
+  const composerHint = isMain
+    ? '创建或调整团队、bot，确认后才会生效。'
+    : isTask
+      ? '这类任务不会出现在和 Chief 的对话里。'
+      : null
+
+  const emptyTitle = isMain
+    ? '和 Main bot 开始工作'
+    : isAppDev
+      ? '和「应用开发」开始工作'
+      : isTask
+        ? `与 ${subjectName} 的对话`
+        : '和 Chief 开始工作'
+  const emptyBody = isMain
+    ? '用对话创建和调整团队或 bot。所有变更都会先出现确认卡片，你确认后才会生效。'
+    : isAppDev
+      ? '在这里用对话开发应用，并把它们绑定到系统。绑定成功后，自定义应用会出现在设置的「应用」里。官方内置的 raya 始终可用，不能从设置里删除。'
+      : isTask
+        ? '直接把要做的事写在下面。完成后只向你汇报，不会出现在和 Chief 的对话里。'
+        : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (
-    <main
-      className={`workspace${isMain ? ' is-main-bot' : ''}`}
+    <div
+      className="main"
       data-chat-phase={session.phase}
       data-chat-sending={sending ? 'true' : 'false'}
       data-conversation-id={conversationId}
       data-agent-kind={kind}
+      data-uncreated={uncreatedActive ? 'true' : 'false'}
       data-message-count={session.messages.length}
-      data-pending-proposals={pendingProposalCount}
+      data-pending-proposals={
+        proposals.filter(
+          (item) => item.status === 'pending' && item.conversationId === conversationId
+        ).length
+      }
+      data-task-id={task?.id ?? ''}
+      data-task-status={task?.status ?? ''}
     >
-      <header className="workspace-header">
-        <div className="workspace-heading">
-          <div className="breadcrumb">
-            <span>Raya</span>
-            <span className="breadcrumb-separator">/</span>
-            <span>{isMain ? '系统管理' : (organizationName ?? '组织')}</span>
-            <span className="breadcrumb-separator">/</span>
-            <span className="breadcrumb-current">{subjectName}</span>
-          </div>
-          <div className="chief-heading">
-            <div className="chief-orb" aria-hidden="true">
-              {subjectInitials}
-            </div>
-            <div>
-              <h1>{isMain ? 'Main bot 控制台' : `${subjectName} 指挥台`}</h1>
-              <p>
-                {isMain
-                  ? '系统管理 · 组织与 bot'
-                  : `${subjectTitle} · ${organizationName ?? '组织'}唯一对话入口`}
-              </p>
-            </div>
-          </div>
+      <header className="chat-head">
+        <div>
+          <h1>{headerTitle}</h1>
+          <div className="sub">{headerSub}</div>
         </div>
-
-        <div className="header-status">
+        <div className="grow" />
+        {isTask && task?.canArchiveByUser ? (
           <button
-            className="phase-pill session-button"
             type="button"
-            onClick={() => void startNewConversation()}
-            disabled={sending}
-            title={`关闭当前会话并创建一个新的 ${subjectName} 会话`}
+            className="ghost-btn"
+            data-user-archive
+            onClick={() => onArchiveTask(task)}
+            disabled={archiveLoadingId !== null || task.status === 'archived'}
           >
-            新对话
+            {archiveLoadingId === task.id ? '归档中…' : '归档'}
           </button>
-          <div className={`runtime-pill session-pill status-${tone}`} title={session.statusText}>
-            <span className="runtime-pulse" aria-hidden="true" />
-            <span className="runtime-pill-label">
-              {isMain ? 'Main bot' : 'Chief'} {phaseLabel}
-            </span>
-            {session.model ? <span className="runtime-pill-meta">{session.model}</span> : null}
-          </div>
-          <div className={`runtime-pill status-${health.status}`} title={health.detail}>
-            <span className="runtime-pulse" aria-hidden="true" />
-            <span className="runtime-pill-label">{RUNTIME_STATUS_TEXT[health.status]}</span>
-            {health.status === 'ready' && health.pid !== null ? (
-              <span className="runtime-pill-meta">
-                PID {health.pid} · {health.latencyMs ?? '—'} ms
-              </span>
-            ) : null}
-          </div>
-        </div>
+        ) : null}
+        {isTask && task?.dispatcherKind === 'user' ? (
+          <button
+            type="button"
+            className="ghost-btn danger-ghost"
+            data-user-delete
+            onClick={() => onDeleteTask(task)}
+            disabled={archiveLoadingId !== null}
+            title="删除这条对话"
+          >
+            删除
+          </button>
+        ) : null}
       </header>
 
-      <div className="conversation" ref={scrollRef}>
-        <div className="conversation-inner">
-          <div className="date-divider">
-            <span className="date-line" aria-hidden="true" />
-            <span>今天 · {isMain ? 'Main bot 系统会话' : `${organizationName ?? ''} Chief 会话`}</span>
-            <span className="date-line" aria-hidden="true" />
-          </div>
-
-          <div className="system-notice">
-            <span className="system-notice-icon" aria-hidden="true">
-              i
-            </span>
-            <span>
-              {isMain
-                ? 'Main bot 负责管理 Raya 的组织与 bot。创建、修改、删除都会先弹出确认面板，确认后才写入本地 SQLite；它不代替组织 Chief 执行日常任务。'
-                : `你正在与「${organizationName ?? '当前组织'}」的 Chief 对话。本阶段尚未开放任务派发、汇报与归档。`}
-            </span>
-          </div>
-
-          {pendingProposalCount > 0 ? (
-            <div className="system-notice is-pending" data-role="system" data-status="pending">
-              <span className="system-notice-icon" aria-hidden="true">
-                !
-              </span>
-              <span>
-                有 {pendingProposalCount} 项变更等待确认，请在确认面板中选择「确认生效」或「拒绝」。
-              </span>
-            </div>
-          ) : null}
-
-          {isStarting ? (
-            <div className="system-notice">
-              <span className="system-notice-icon" aria-hidden="true">
-                i
-              </span>
-              <span>正在建立 {subjectName} 会话…</span>
-            </div>
-          ) : null}
-
-          {session.messages.map((message) => {
-            if (message.role === 'system') {
-              return (
-                <div
-                  className={`system-notice${message.status === 'error' ? ' is-error' : ''}`}
-                  key={message.id}
-                  data-role="system"
-                  data-status={message.status}
-                >
-                  <span className="system-notice-icon" aria-hidden="true">
-                    {message.status === 'error' ? '!' : 'i'}
-                  </span>
-                  <span>{message.text}</span>
+      <div className="workspace">
+        <div className="conversation">
+          {!hasVisibleContent ? (
+            <div className="empty" data-empty-state={kind}>
+              <h2>{emptyTitle}</h2>
+              <p>{emptyBody}</p>
+              {starters.length > 0 ? (
+                <div className="starters">
+                  {starters.map((item) => (
+                    <button
+                      type="button"
+                      className="starter"
+                      key={item}
+                      onClick={() => applyStarter(item)}
+                    >
+                      {item}
+                    </button>
+                  ))}
                 </div>
-              )
-            }
-
-            const isAssistant = message.role === 'assistant'
-            return (
-              <div
-                className={`chat-message${isAssistant ? ' is-chief' : ' is-user'}`}
-                key={message.id}
-                data-message-id={message.id}
-                data-role={message.role}
-                data-status={message.status}
-              >
-                <div
-                  className={`chat-avatar${isAssistant ? ' chief-avatar' : ' user-avatar'}`}
-                  aria-hidden="true"
-                >
-                  {isAssistant ? subjectInitials : '你'}
-                </div>
-                <div className="message-content">
-                  <div className="message-meta">
-                    <span className="message-author">{isAssistant ? roleLabel : '你'}</span>
-                    {isAssistant ? <span className="author-tag">{subjectTitle}</span> : null}
-                    <span className="message-time">
-                      {message.status === 'streaming' ? '生成中' : ''}
-                    </span>
+              ) : null}
+            </div>
+          ) : (
+            <div className="messages" ref={scrollRef}>
+              {timeline.map((item) => {
+                if (item.kind === 'day') {
+                  return (
+                    <div className="day-rule" key={item.key}>
+                      {item.label}
+                    </div>
+                  )
+                }
+                if (item.kind === 'message') {
+                  const message = item.message
+                  if (message.role === 'system') {
+                    return (
+                      <div
+                        className={`hint-line${message.status === 'error' ? ' is-error' : ''}`}
+                        key={item.key}
+                        data-role="system"
+                        data-status={message.status}
+                      >
+                        {message.text}
+                      </div>
+                    )
+                  }
+                  const isAssistant = message.role === 'assistant'
+                  return (
+                    <div
+                      className={`msg${isAssistant ? '' : ' you'}`}
+                      key={item.key}
+                      data-message-id={message.id}
+                      data-role={message.role}
+                      data-status={message.status}
+                    >
+                      <div className="av" aria-hidden="true">
+                        {isAssistant ? subjectInitials : '你'}
+                      </div>
+                      <div className="body">
+                        <div className="who">{isAssistant ? subjectName : '你'}</div>
+                        <div className="bubble">
+                          {message.text ? (
+                            isAssistant ? (
+                              <MarkdownBody text={message.text} />
+                            ) : (
+                              message.text
+                            )
+                          ) : message.status === 'streaming' ? (
+                            '正在生成…'
+                          ) : (
+                            ''
+                          )}
+                          {message.status === 'streaming' && message.text ? (
+                            <span className="streaming-caret" aria-hidden="true" />
+                          ) : null}
+                        </div>
+                        {message.status === 'cancelled' ? <span className="message-flag">已取消</span> : null}
+                        {message.status === 'error' ? (
+                          <span className="message-flag is-error">生成失败</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  )
+                }
+                if (item.kind === 'proposal') {
+                  return (
+                    <ProposalCard
+                      key={item.key}
+                      proposal={item.proposal}
+                      busy={proposalBusy && item.proposal.status === 'pending'}
+                      error={item.proposal.status === 'pending' ? proposalError : null}
+                      onConfirm={onConfirmProposal}
+                      onReject={onRejectProposal}
+                    />
+                  )
+                }
+                if (item.kind === 'task') {
+                  if (!item.clickable) {
+                    return (
+                      <div
+                        className="system-task-line is-static"
+                        key={item.key}
+                        data-task-system="static"
+                        data-task-id={item.taskId}
+                      >
+                        {item.label}
+                      </div>
+                    )
+                  }
+                  return (
+                    <button
+                      type="button"
+                      className="system-task-line"
+                      key={item.key}
+                      data-task-system="open"
+                      data-task-id={item.taskId}
+                      data-task-event-id={item.eventId ?? ''}
+                      title="查看任务会话"
+                      onClick={() => onOpenTaskConversation(item.taskId)}
+                    >
+                      {item.label}
+                    </button>
+                  )
+                }
+                if (item.kind === 'notice') {
+                  return (
+                    <div className="system-notice" key={item.key} data-system-notice>
+                      {item.text}
+                    </div>
+                  )
+                }
+                return (
+                  <div className="hint-line" key={item.key} data-archive-hint>
+                    {item.text}
                   </div>
-                  <div className="message-bubble">
-                    {message.text ? (
-                      <p>{message.text}</p>
-                    ) : message.status === 'streaming' ? (
-                      <p className="message-placeholder">正在生成…</p>
-                    ) : null}
-                    {message.status === 'cancelled' ? (
-                      <span className="message-flag">已取消</span>
-                    ) : null}
-                    {message.status === 'error' ? (
-                      <span className="message-flag is-error">生成失败</span>
-                    ) : null}
-                    {message.status === 'streaming' && message.text ? (
-                      <span className="streaming-caret" aria-hidden="true" />
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            )
-          })}
+                )
+              })}
 
-          {commandError ? (
-            <div className="system-notice is-error" data-role="system" data-status="error">
-              <span className="system-notice-icon" aria-hidden="true">
-                !
-              </span>
-              <span>{commandError}</span>
+              {session.error ? <div className="hint-line is-error">{session.error}</div> : null}
+              {commandError ? <div className="hint-line is-error">{commandError}</div> : null}
+              {isReadOnly ? <div className="hint-line">{session.readOnlyReason}</div> : null}
             </div>
-          ) : null}
-
-          <div className="conversation-tail" aria-hidden="true" />
-        </div>
-      </div>
-
-      <div className="composer-area">
-        <div className="composer-inner">
-          <div className="suggestion-row" aria-label="建议提问">
-            <span className="suggestion-label">试试问</span>
-            {suggestions.map((suggestion) => (
-              <button
-                className="suggestion-chip"
-                key={suggestion}
-                onClick={() => applySuggestion(suggestion)}
-                type="button"
-              >
-                {suggestion}
-              </button>
-            ))}
-          </div>
+          )}
 
           <div className="composer">
-            <textarea
-              className="composer-input"
-              ref={textareaRef}
-              rows={2}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                isBusy
-                  ? `${subjectName} 正在回复…可以先把下一句写在输入框里`
-                  : isMain
-                    ? '告诉 Main bot 你想创建或调整哪个组织 / bot…'
-                    : `给 ${subjectName} 发消息，聊聊你想推进的目标…`
-              }
-              aria-label={`给 ${subjectName} 的消息`}
-            />
-            <div className="composer-toolbar">
-              <div className="composer-hint">
-                <kbd>Enter</kbd> 发送
-                <span className="hint-separator">·</span>
-                <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行
-              </div>
+            <div className="box">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={composerPlaceholder}
+                disabled={isReadOnly}
+                aria-label={`给 ${subjectName} 的消息`}
+              />
               {isBusy ? (
                 <button
-                  className="send-button cancel-button"
+                  className="send is-stop"
                   type="button"
                   onClick={() => void cancelGeneration()}
                   disabled={session.phase === 'cancelling'}
+                  aria-label="停止生成"
+                  title="停止生成"
                 >
-                  {session.phase === 'cancelling' ? '取消中…' : '停止生成'}
+                  <svg viewBox="0 0 14 14" aria-hidden="true">
+                    <rect x="3.5" y="3.5" width="7" height="7" fill="currentColor" />
+                  </svg>
                 </button>
               ) : (
                 <button
-                  className="send-button"
+                  className="send"
                   type="button"
                   onClick={() => void sendMessage()}
                   disabled={!canSend}
+                  aria-label="发送"
                 >
-                  {sending ? '发送中…' : '发送'}
-                  <svg viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="M3.6 10h11.2M10.4 4.8 15.6 10l-5.2 5.2" />
+                  <svg viewBox="0 0 14 14" aria-hidden="true">
+                    <path
+                      d="M3 7h7.5M7.2 3.8 11 7l-3.8 3.2"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
                   </svg>
                 </button>
               )}
             </div>
-          </div>
-
-          <div className="composer-footnote">
-            <span className="footnote-dot" aria-hidden="true" />
-            {isMain
-              ? '真实 PI 会话 · 组织管理工具由 Raya runtime 注册 · 写操作需确认'
-              : '真实 PI 会话 · 模型与认证沿用本机 PI 配置'}
+            {composerHint ? <div className="hint">{composerHint}</div> : null}
           </div>
         </div>
       </div>
-    </main>
+    </div>
   )
 }

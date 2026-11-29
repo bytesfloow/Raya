@@ -22,6 +22,16 @@ export interface SessionCreateOptions {
   customTools?: unknown[]
   /** 需要启用的工具名；不传则由后端决定（Chief 会话不启用工具）。 */
   toolNames?: string[]
+  /** 已有任务会话的 JSONL 文件；用于重启后恢复上下文。 */
+  sessionFile?: string | null
+  /** 任务会话的 JSONL 目录；新建持久化会话时使用。 */
+  sessionDir?: string | null
+  /** 是否为该会话创建持久化 JSONL（仅任务会话使用）。 */
+  persistSession?: boolean
+  /** Raya 模型设置解析出的 PI Model；不传则完全沿用本机 PI 默认选择。 */
+  model?: unknown
+  /** 复用本机 PI 凭据、叠加 Raya 密钥的模型运行时。 */
+  modelRuntime?: unknown
 }
 
 export interface AgentSessionHandle {
@@ -29,12 +39,16 @@ export interface AgentSessionHandle {
   readonly id: string
   /** 只读的模型标识（provider/model），用于展示，不参与模型选择。 */
   readonly modelLabel: string | null
+  /** PI 会话 JSONL 文件；内存会话为 null。 */
+  readonly sessionFile: string | null
   /** 发送一条用户消息，返回最终 assistant 文本（若后端提供）。 */
   send(text: string): Promise<string | undefined>
   /** 取消当前生成，并等待会话回到空闲。 */
   cancel(): Promise<void>
   /** 释放会话及其事件监听。 */
   close(): Promise<void>
+  /** 设置变更后切换当前会话使用的模型（可选能力）。 */
+  setModel?(model: unknown): Promise<void>
 }
 
 export interface SessionBackend {

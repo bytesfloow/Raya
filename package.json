@@ -1,8 +1,8 @@
 {
   "name": "raya",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Raya - 多角色智能体协作桌面应用（Main bot 与组织模型）",
+  "description": "Raya - 多角色智能体协作桌面应用（任务派发、汇报与归档）",
   "productName": "Raya",
   "main": "./out/main/index.js",
   "scripts": {
@@ -16,7 +16,10 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-sanitize": "^6.0.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",

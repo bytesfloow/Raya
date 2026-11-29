@@ -1,262 +1,622 @@
-import type { CSSProperties, JSX } from 'react'
-import type { BotRecord, OrganizationView, OrganizationSnapshot } from '@shared/organization'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type JSX,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react'
+import { isTaskConversationId, taskConversationId, type ChatEvent } from '@shared/chat'
+import { APP_DEV_BOT_INITIALS, APP_DEV_CONVERSATION_ID } from '@shared/apps'
+import type {
+  BotRecord,
+  OrganizationSnapshot,
+  OrganizationView,
+  TaskView
+} from '@shared/organization'
 import type { ActiveView } from '../App'
+import { formatSessionTime } from '../lib/format'
 
 interface SidebarProps {
   snapshot: OrganizationSnapshot | null
   activeView: ActiveView | null
   onSelectMain: () => void
+  onSelectAppDev: () => void
   onSelectOrganization: (organizationId: string) => void
-  pendingCount: number
-  version: string
+  onSelectTask: (task: TaskView) => void
+  onPickNewTaskBot: (bot: BotRecord) => void
+  onArchiveTask: (task: TaskView) => void
+  onDeleteTask: (task: TaskView) => void
+  onMoveMember: (bot: BotRecord) => void
+  onCopyMember: (bot: BotRecord) => void
+  onDeleteMember: (bot: BotRecord) => void
+  onCopyOrganization: (organization: OrganizationView) => void
+  onDeleteOrganization: (organization: OrganizationView) => void
+  settingsOpen: boolean
+  onOpenSettings: () => void
 }
 
-const ACCENTS = ['#f2b45f', '#7bb8ff', '#69d5b4', '#c3a0ff', '#ff9d7e', '#6fd3e8']
-
-function accentFor(id: string): string {
-  let hash = 0
-  for (let index = 0; index < id.length; index += 1) {
-    hash = (hash * 31 + id.charCodeAt(index)) >>> 0
-  }
-  return ACCENTS[hash % ACCENTS.length]
+interface SessionPreview {
+  text: string
+  at: string | null
 }
 
-function describeChief(organization: OrganizationView): string {
-  const chief = organization.bots.find((bot) => bot.isChief)
-  return chief ? `${chief.name} 统筹` : '缺少 Chief'
+interface ItemMenu {
+  kind: 'task' | 'member'
+  id: string
+  left: number
+  top: number
 }
 
-function botStatus(bot: BotRecord, isActive: boolean): string {
-  if (bot.isChief) return isActive ? '对话中' : '待命'
-  return '待命'
+const WORKER_ORDER = ['审查', '架构师', '开发']
+
+function workerSort(a: BotRecord, b: BotRecord): number {
+  const ai = WORKER_ORDER.indexOf(a.name)
+  const bi = WORKER_ORDER.indexOf(b.name)
+  if (ai === -1 && bi === -1) return a.name.localeCompare(b.name, 'zh-CN')
+  if (ai === -1) return 1
+  if (bi === -1) return -1
+  return ai - bi
 }
 
 export function Sidebar({
   snapshot,
   activeView,
   onSelectMain,
+  onSelectAppDev,
   onSelectOrganization,
-  pendingCount,
-  version
+  onSelectTask,
+  onPickNewTaskBot,
+  onArchiveTask,
+  onDeleteTask,
+  onMoveMember,
+  onCopyMember,
+  onDeleteMember,
+  onCopyOrganization,
+  onDeleteOrganization,
+  settingsOpen,
+  onOpenSettings
 }: SidebarProps): JSX.Element {
+  const [teamOpen, setTeamOpen] = useState(false)
+  const [filterText, setFilterText] = useState('')
+  const [filterVisible, setFilterVisible] = useState(false)
+  const [previews, setPreviews] = useState<Record<string, SessionPreview>>({})
+  const [previewTick, setPreviewTick] = useState(0)
+  const [itemMenu, setItemMenu] = useState<ItemMenu | null>(null)
+  const rootRef = useRef<HTMLElement>(null)
+  const sessionListRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
   const currentOrganization =
-    snapshot?.organizations.find((org) => org.id === snapshot.currentOrganizationId) ?? null
+    snapshot?.organizations.find((org) => org.id === snapshot.currentOrganizationId) ??
+    snapshot?.organizations[0] ??
+    null
 
-  const displayedOrganization =
-    (activeView?.kind === 'chief'
-      ? snapshot?.organizations.find((org) => org.id === activeView.organizationId)
-      : currentOrganization) ?? currentOrganization
+  const displayedOrganization = (() => {
+    if (!snapshot) return currentOrganization
+    if (activeView?.kind === 'chief') {
+      return snapshot.organizations.find((org) => org.id === activeView.organizationId) ?? currentOrganization
+    }
+    if (activeView?.kind === 'task') {
+      const task = snapshot.tasks.find((item) => item.id === activeView.taskId)
+      return task
+        ? snapshot.organizations.find((org) => org.id === task.organizationId) ?? currentOrganization
+        : currentOrganization
+    }
+    return currentOrganization
+  })()
 
-  const mainActive = activeView?.kind === 'main'
-  const mainBot = snapshot?.mainBot ?? null
+  const chief = displayedOrganization?.bots.find((bot) => bot.isChief) ?? null
+  const workers = (displayedOrganization?.bots.filter((bot) => !bot.isChief) ?? []).slice().sort(workerSort)
+
+  /** 活动会话：只看当前团队、用户自己发起、未归档的直达对话，按最近活动时间扁平排列。 */
+  const directTasks = useMemo(() => {
+    const list = (snapshot?.tasks ?? []).filter((task) => {
+      if (task.dispatcherKind !== 'user' || !task.canOpen || task.status === 'archived') return false
+      if (displayedOrganization && task.organizationId !== displayedOrganization.id) return false
+      return true
+    })
+    return list.slice().sort((a, b) => {
+      const aAt = previews[a.id]?.at ?? a.updatedAt
+      const bAt = previews[b.id]?.at ?? b.updatedAt
+      return bAt.localeCompare(aAt)
+    })
+  }, [snapshot, displayedOrganization, previews])
+
+  const visibleTasks = useMemo(() => {
+    const query = filterText.trim().toLocaleLowerCase()
+    if (!query) return directTasks
+    return directTasks.filter((task) =>
+      `${task.title} ${task.executorName}`.toLocaleLowerCase().includes(query)
+    )
+  }, [directTasks, filterText])
+
+  const mainActive = !settingsOpen && activeView?.kind === 'main'
+  const appDevActive = !settingsOpen && activeView?.kind === 'app_dev'
+  const chiefActive =
+    !settingsOpen &&
+    activeView?.kind === 'chief' &&
+    Boolean(displayedOrganization && activeView.organizationId === displayedOrganization.id)
+  const pendingCount = (snapshot?.pendingProposals ?? []).filter(
+    (proposal) => proposal.conversationId === 'main'
+  ).length
+  const appDevPendingCount = (snapshot?.pendingProposals ?? []).filter(
+    (proposal) => proposal.conversationId === APP_DEV_CONVERSATION_ID
+  ).length
+
+  /** 会话预览取自已有会话状态，不新增 IPC，也不把直达会话写入 Chief。 */
+  const previewIds = directTasks.map((task) => task.id).sort().join('|')
+  useEffect(() => {
+    const api = window.raya
+    if (!api?.chat || !previewIds) {
+      setPreviews({})
+      return
+    }
+    let active = true
+    const ids = previewIds.split('|').filter(Boolean)
+    void Promise.all(
+      ids.map(async (id): Promise<[string, SessionPreview]> => {
+        try {
+          const state = await api.chat.getState(taskConversationId(id))
+          const messages = state.messages.filter(
+            (message) =>
+              (message.role === 'user' || message.role === 'assistant') && message.text.trim().length > 0
+          )
+          const last = messages[messages.length - 1]
+          return [id, { text: last?.text.replace(/\s+/g, ' ').trim() ?? '', at: last?.createdAt ?? null }]
+        } catch {
+          return [id, { text: '', at: null }]
+        }
+      })
+    ).then((entries) => {
+      if (active) setPreviews(Object.fromEntries(entries))
+    })
+    return () => {
+      active = false
+    }
+  }, [previewIds, previewTick])
+
+  useEffect(() => {
+    const api = window.raya
+    if (!api?.chat) return
+    return api.chat.onEvent((event: ChatEvent) => {
+      const conversationId =
+        event.type === 'state' ? event.state.conversationId : event.conversationId
+      if (isTaskConversationId(conversationId)) setPreviewTick((tick) => tick + 1)
+    })
+  }, [])
+
+  /** 筛选框只在会话区超过一屏时出现，少量会话直接列出。 */
+  useLayoutEffect(() => {
+    const element = sessionListRef.current
+    if (!element) return
+    const measure = (): void => {
+      if (filterText) return
+      if (filterVisible) {
+        if (element.scrollHeight <= element.clientHeight - 24) setFilterVisible(false)
+      } else if (element.scrollHeight > element.clientHeight + 2) {
+        setFilterVisible(true)
+      }
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [directTasks.length, filterVisible, filterText])
+
+  useEffect(() => {
+    if (!teamOpen && !itemMenu) return
+    const onPointer = (event: MouseEvent): void => {
+      const target = event.target as Node
+      if (rootRef.current?.contains(target)) {
+        if (menuRef.current?.contains(target)) return
+      }
+      setTeamOpen(false)
+      setItemMenu(null)
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setTeamOpen(false)
+        setItemMenu(null)
+      }
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [teamOpen, itemMenu])
+
+  const menuTask =
+    itemMenu?.kind === 'task'
+      ? (snapshot?.tasks.find((task) => task.id === itemMenu.id) ?? null)
+      : null
+  const menuBot =
+    itemMenu?.kind === 'member'
+      ? workers.find((bot) => bot.id === itemMenu.id) ?? null
+      : null
+
+  /** 右键菜单出现在指针附近，必要时向内 / 向上翻，不超出窗口。 */
+  const openMenu = (
+    kind: ItemMenu['kind'],
+    id: string,
+    clientX: number,
+    clientY: number,
+    height: number
+  ): void => {
+    const width = 176
+    const left = Math.max(8, Math.min(clientX, window.innerWidth - width - 12))
+    const top = Math.max(8, Math.min(clientY, window.innerHeight - height - 12))
+    setTeamOpen(false)
+    setItemMenu({ kind, id, left, top })
+  }
+
+  const handleSessionKey = (event: ReactKeyboardEvent<HTMLDivElement>, task: TaskView): void => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onSelectTask(task)
+    }
+  }
 
   return (
-    <aside className="sidebar" aria-label="组织与角色">
-      <div className="brand">
-        <div className="brand-mark" aria-hidden="true">
-          R
-        </div>
-        <div className="brand-copy">
-          <div className="brand-name">Raya</div>
-          <div className="brand-tagline">多角色协作工作台</div>
-        </div>
-        <span className="brand-badge">Main bot</span>
-      </div>
-
-      <div className="sidebar-section-heading">
-        <span>系统入口</span>
-        {pendingCount > 0 ? (
-          <span className="seat-count pending-count" data-pending-count={pendingCount}>
-            {pendingCount} 待确认
-          </span>
-        ) : null}
-      </div>
-
-      {mainBot ? (
+    <aside className="sidebar" aria-label="团队与对话" ref={rootRef}>
+      <div className="system-block">
+        <div className="nav-label">系统</div>
         <button
           type="button"
-          className={`role-card as-button main-bot-card${mainActive ? ' is-active' : ''}`}
+          className={`nav-item nav-main${mainActive ? ' active' : ''}`}
           data-main-bot-entry
           onClick={onSelectMain}
-          style={{ '--role-accent': '#f2b45f' } as CSSProperties}
         >
-          <div className="role-avatar" aria-hidden="true">
-            {mainBot.initials}
-          </div>
-          <div className="role-copy">
-            <div className="role-name-row">
-              <span className="role-name">{mainBot.name}</span>
-              <span className="seat-status is-live">
-                <span className="seat-dot" />
-                系统管理
-              </span>
-            </div>
-            <div className="role-title-row">
-              <span className="role-title">{mainBot.title}</span>
-              <span className="role-focus">创建 / 修改组织与 bot</span>
-            </div>
-          </div>
-          {mainActive ? <span className="role-active-mark">对话</span> : null}
+          <span className="avatar">{snapshot?.mainBot.initials ?? 'MB'}</span>
+          <span className="label">
+            <span>{snapshot?.mainBot.name ?? 'Main bot'}</span>
+          </span>
+          {pendingCount > 0 && !mainActive ? (
+            <span className="pending-dot" title={`${pendingCount} 项待确认`} />
+          ) : null}
         </button>
-      ) : (
-        <div className="role-card main-bot-card">
-          <div className="role-copy">
-            <div className="role-name">Main bot</div>
-            <div className="role-title-row">
-              <span className="role-focus">等待组织数据…</span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className="sidebar-section-heading">
-        <span>组织</span>
-        <span className="seat-count">{snapshot?.organizations.length ?? 0}</span>
+        <button
+          type="button"
+          className={`nav-item nav-app-dev${appDevActive ? ' active' : ''}`}
+          data-app-dev-entry
+          onClick={onSelectAppDev}
+        >
+          <span className="avatar">{APP_DEV_BOT_INITIALS}</span>
+          <span className="label">
+            <span>{snapshot?.appDevBot.name ?? '应用开发'}</span>
+          </span>
+          {appDevPendingCount > 0 && !appDevActive ? (
+            <span className="pending-dot" title={`${appDevPendingCount} 项待确认`} />
+          ) : null}
+        </button>
       </div>
 
-      <div className="org-list" aria-label="组织列表">
-        {snapshot?.organizations.map((organization) => {
-          const isCurrent = organization.id === snapshot.currentOrganizationId
-          const isViewing =
-            activeView?.kind === 'chief' && activeView.organizationId === organization.id
-          return (
+      {snapshot && snapshot.organizations.length === 0 ? null : (
+      <div className="team-block">
+        <div className="team-switch-wrap">
+          <button
+            type="button"
+            className={`team-switch${teamOpen ? ' is-open' : ''}`}
+            data-team-switch
+            aria-expanded={teamOpen}
+            aria-haspopup="menu"
+            onClick={() => setTeamOpen((open) => !open)}
+          >
+            <span className="team-name">{displayedOrganization?.name ?? '团队'}</span>
+            <span className="chev" aria-hidden="true">
+              ▾
+            </span>
+          </button>
+          {teamOpen ? (
+            <div className="team-menu" role="menu" data-team-menu>
+              {(snapshot?.organizations ?? []).map((organization) => {
+                const selected = organization.id === displayedOrganization?.id
+                return (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    key={organization.id}
+                    data-org-id={organization.id}
+                    data-org-name={organization.name}
+                    data-current={organization.id === snapshot?.currentOrganizationId ? 'true' : 'false'}
+                    onClick={() => {
+                      setTeamOpen(false)
+                      onSelectOrganization(organization.id)
+                    }}
+                  >
+                    <span>{organization.name}</span>
+                    {selected ? (
+                      <span className="check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </button>
+                )
+              })}
+              <div className="sep" />
+              <button
+                type="button"
+                role="menuitem"
+                data-team-copy
+                onClick={() => {
+                  setTeamOpen(false)
+                  if (displayedOrganization) onCopyOrganization(displayedOrganization)
+                }}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="5.4" y="5.4" width="8" height="8" rx="1.2" />
+                  <path d="M10.6 5.4V3.6c0-.66-.54-1.2-1.2-1.2H3.6c-.66 0-1.2.54-1.2 1.2v5.8c0 .66.54 1.2 1.2 1.2h1.8" />
+                </svg>
+                复制这个团队
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                data-team-delete
+                onClick={() => {
+                  setTeamOpen(false)
+                  if (displayedOrganization) onDeleteOrganization(displayedOrganization)
+                }}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3.2 4.5h9.6" />
+                  <path d="M6.25 4.5V3.35h3.5V4.5" />
+                  <path d="M4.55 4.5l.7 8.15h5.5l.7-8.15" />
+                </svg>
+                删除这个团队
+              </button>
+              <div className="sep" />
+              <div className="hint">新建团队请和 Main bot 说</div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="nav-label">团队成员</div>
+        <div className="member-list" aria-label="团队成员">
+          {chief ? (
             <button
               type="button"
-              className={`org-item${isViewing ? ' is-active' : ''}${isCurrent ? ' is-current' : ''}`}
-              key={organization.id}
-              data-org-id={organization.id}
-              data-org-name={organization.name}
-              data-current={isCurrent ? 'true' : 'false'}
-              onClick={() => onSelectOrganization(organization.id)}
-              title={isCurrent ? '当前组织' : '切换到这个组织'}
+              className={`member-item${chiefActive ? ' active' : ''}`}
+              data-nav="chief"
+              data-member-chief
+              aria-current={chiefActive ? 'true' : undefined}
+              onClick={() => displayedOrganization && onSelectOrganization(displayedOrganization.id)}
+              onContextMenu={(event) => event.preventDefault()}
             >
-              <span className="org-item-name">{organization.name}</span>
-              <span className="org-item-meta">
-                {isCurrent ? <span className="org-current-tag">当前</span> : null}
-                {describeChief(organization)}
+              <span className="avatar">{chief.initials}</span>
+              <span className="label">
+                <span>{chief.name}</span>
               </span>
             </button>
-          )
-        }) ?? <div className="org-item is-placeholder">等待组织数据…</div>}
-      </div>
+          ) : null}
 
-      {currentOrganization ? (
-        <section className="organization-card" aria-label="当前组织">
-          <div className="organization-kicker">当前组织</div>
-          <div className="organization-title">
-            {currentOrganization.name}
-            <span>{currentOrganization.isDefault ? '默认编制' : '自定义'}</span>
-          </div>
-          <p className="organization-note">
-            {currentOrganization.description || '暂无组织说明。'}
-          </p>
-          <div className="organization-stats">
-            <span>
-              <strong>{currentOrganization.bots.length}</strong> 个席位
-            </span>
-            <span className="stat-divider" aria-hidden="true" />
-            <span>
-              <strong>{currentOrganization.edges.length}</strong> 条派发关系
-            </span>
-          </div>
-        </section>
-      ) : null}
-
-      <div className="sidebar-section-heading">
-        <span>{displayedOrganization ? `${displayedOrganization.name} · 角色席位` : '角色席位'}</span>
-        <span className="seat-count">{displayedOrganization?.bots.length ?? 0}</span>
-      </div>
-
-      <div className="role-list">
-        {displayedOrganization?.bots.map((bot) => {
-          const isActive =
-            activeView?.kind === 'chief' &&
-            activeView.organizationId === displayedOrganization.id &&
-            bot.isChief
-          return (
-            <div
-              className={`role-card${isActive ? ' is-active' : ''}`}
+          {workers.map((bot) => (
+            <button
+              type="button"
+              className="member-item"
               key={bot.id}
-              data-bot-id={bot.id}
-              data-bot-name={bot.name}
-              data-bot-chief={bot.isChief ? 'true' : 'false'}
-              style={{ '--role-accent': accentFor(bot.id) } as CSSProperties}
+              data-member-bot={bot.name}
+              data-start-task-bot={bot.id}
+              onClick={() => onPickNewTaskBot(bot)}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                openMenu('member', bot.id, event.clientX, event.clientY, 124)
+              }}
             >
-              <div className="role-avatar" aria-hidden="true">
-                {bot.initials}
-              </div>
-              <div className="role-copy">
-                <div className="role-name-row">
-                  <span className="role-name">{bot.name}</span>
-                  <span className={`seat-status${isActive ? ' is-live' : ''}`}>
-                    <span className="seat-dot" />
-                    {botStatus(bot, isActive)}
+              <span className="avatar">{bot.initials}</span>
+              <span className="label">
+                <span>{bot.name}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+      )}
+
+      {snapshot && snapshot.organizations.length === 0 ? null : (
+      <>
+      <div className="team-session-rule" role="separator" aria-hidden="true" data-session-rule />
+
+      <div className="session-block">
+        <div className="nav-label">与成员的会话</div>
+        {filterVisible ? (
+          <input
+            className="session-search"
+            data-session-filter
+            type="search"
+            value={filterText}
+            placeholder="筛选会话"
+            aria-label="筛选会话"
+            onChange={(event) => setFilterText(event.target.value)}
+          />
+        ) : null}
+
+        {directTasks.length === 0 ? (
+          <div className="session-empty" data-session-empty>
+            还没有直达会话。请点其他成员开始一轮。
+          </div>
+        ) : (
+          <div className="session-list" ref={sessionListRef} data-session-list>
+            {visibleTasks.map((task) => {
+              const executor =
+                displayedOrganization?.bots.find((bot) => bot.id === task.executorBotId) ?? null
+              const preview = previews[task.id]
+              const isActive =
+                !settingsOpen && activeView?.kind === 'task' && activeView.taskId === task.id
+              return (
+                <div
+                  className={`session-item${isActive ? ' active' : ''}`}
+                  key={task.id}
+                  role="button"
+                  tabIndex={0}
+                  data-session-id={task.id}
+                  data-task-id={task.id}
+                  aria-current={isActive ? 'true' : undefined}
+                  onClick={() => onSelectTask(task)}
+                  onKeyDown={(event) => handleSessionKey(event, task)}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    openMenu('task', task.id, event.clientX, event.clientY, 88)
+                  }}
+                >
+                  <span className="avatar" aria-hidden="true">
+                    {executor?.initials ?? task.executorName.slice(0, 2)}
+                  </span>
+                  <span className="text">
+                    <span className="row1">
+                      <span className="title">{task.title}</span>
+                      <span className="time">
+                        {preview?.at ? formatSessionTime(preview.at) : '刚刚'}
+                      </span>
+                    </span>
+                    <span className="preview">{preview?.text || '还没有消息'}</span>
                   </span>
                 </div>
-                <div className="role-title-row">
-                  <span className="role-title">{bot.title}</span>
-                  <span className="role-focus">{bot.responsibilities}</span>
-                </div>
-              </div>
-              {isActive ? (
-                <span className="role-active-mark" title="当前对话入口">
-                  对话
-                </span>
-              ) : null}
-            </div>
-          )
-        }) ?? null}
+              )
+            })}
+            {visibleTasks.length === 0 ? (
+              <div className="session-filter-empty">没有匹配的会话。</div>
+            ) : null}
+          </div>
+        )}
+      </div>
+      </>
+      )}
+
+      <div className={`sidebar-foot${snapshot && snapshot.organizations.length === 0 ? ' foot-bottom' : ''}`}>
+        <button type="button" className="foot-account" data-foot-account aria-label="账户" title="账户">
+          <span className="avatar" aria-hidden="true">
+            <svg viewBox="0 0 16 16">
+              <circle cx="8" cy="5.6" r="2.3" />
+              <path d="M3.5 12.7c.45-2.35 2.15-3.5 4.5-3.5s4.05 1.15 4.5 3.5" />
+            </svg>
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`foot-settings${settingsOpen ? ' active' : ''}`}
+          data-foot-settings
+          aria-label="设置"
+          title="设置"
+          aria-pressed={settingsOpen}
+          onClick={onOpenSettings}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
       </div>
 
-      {snapshot && snapshot.unassignedBots.length > 0 ? (
-        <>
-          <div className="sidebar-section-heading">
-            <span>未分配 bot</span>
-            <span className="seat-count">{snapshot.unassignedBots.length}</span>
-          </div>
-          <div className="role-list">
-            {snapshot.unassignedBots.map((bot) => (
-              <div
-                className="role-card is-unassigned"
-                key={bot.id}
-                data-bot-id={bot.id}
-                data-bot-name={bot.name}
-                data-bot-chief="false"
-                style={{ '--role-accent': accentFor(bot.id) } as CSSProperties}
-              >
-                <div className="role-avatar" aria-hidden="true">
-                  {bot.initials}
-                </div>
-                <div className="role-copy">
-                  <div className="role-name-row">
-                    <span className="role-name">{bot.name}</span>
-                    <span className="seat-status">未分配</span>
-                  </div>
-                  <div className="role-title-row">
-                    <span className="role-title">{bot.title}</span>
-                    <span className="role-focus">{bot.responsibilities}</span>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
+      {itemMenu && menuTask ? (
+        <div
+          className="session-menu"
+          role="menu"
+          aria-label="会话操作"
+          data-session-menu
+          data-session-menu-id={itemMenu.id}
+          ref={menuRef}
+          style={{ left: itemMenu.left, top: itemMenu.top }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-archive
+            onClick={() => {
+              setItemMenu(null)
+              onArchiveTask(menuTask)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.25 3.4h11.5v2.1H2.25z" />
+              <path d="M3.15 5.5v6.7c0 .55.4 1 1 1h7.7c.55 0 1-.45 1-1V5.5" />
+              <path d="M6.2 8.6h3.6" />
+            </svg>
+            归档
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            data-menu-delete
+            onClick={() => {
+              setItemMenu(null)
+              onDeleteTask(menuTask)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.2 4.5h9.6" />
+              <path d="M6.25 4.5V3.35h3.5V4.5" />
+              <path d="M4.55 4.5l.7 8.15h5.5l.7-8.15" />
+            </svg>
+            删除
+          </button>
+        </div>
       ) : null}
 
-      <div className="sidebar-spacer" />
-
-      <div className="sidebar-note">
-        <div className="local-status">
-          <span className="local-dot" />
-          本机 PI 会话 · Main bot + 组织 Chief
+      {itemMenu && menuBot ? (
+        <div
+          className="session-menu"
+          role="menu"
+          aria-label="成员操作"
+          data-member-menu
+          data-member-menu-id={itemMenu.id}
+          ref={menuRef}
+          style={{ left: itemMenu.left, top: itemMenu.top }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-move
+            onClick={() => {
+              setItemMenu(null)
+              onMoveMember(menuBot)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.5 8h9.4" />
+              <path d="M9 5.1 12.2 8 9 10.9" />
+            </svg>
+            移动到其他团队
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-copy
+            onClick={() => {
+              setItemMenu(null)
+              onCopyMember(menuBot)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="5.4" y="5.4" width="8" height="8" rx="1.2" />
+              <path d="M10.6 5.4V3.6c0-.66-.54-1.2-1.2-1.2H3.6c-.66 0-1.2.54-1.2 1.2v5.8c0 .66.54 1.2 1.2 1.2h1.8" />
+            </svg>
+            复制到其他团队
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            data-menu-delete-member
+            onClick={() => {
+              setItemMenu(null)
+              onDeleteMember(menuBot)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.2 4.5h9.6" />
+              <path d="M6.25 4.5V3.35h3.5V4.5" />
+              <path d="M4.55 4.5l.7 8.15h5.5l.7-8.15" />
+            </svg>
+            删除成员
+          </button>
         </div>
-        <p>Main bot 管理组织与 bot；所有写操作都需要你在确认面板确认。派发与归档尚未开放。</p>
-      </div>
-
-      <div className="sidebar-footer">
-        <span>Raya v{version}</span>
-        <span>Main bot 版</span>
-      </div>
+      ) : null}
     </aside>
   )
 }

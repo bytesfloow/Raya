@@ -1,15 +1,36 @@
 /**
  * 主进程 <-> utilityProcess(runtime) 的消息协议。
  *
- * 本轮升级为多会话 + 组织管理：
- * - chat-*：Main bot 与各组织 Chief 的会话控制；
- * - org-*：组织快照、当前组织、待确认变更的确认 / 拒绝。
+ * 本轮升级为多会话 + 团队管理：
+ * - chat-*：Main bot 与各团队 Chief 的会话控制；
+ * - org-*：团队快照、当前团队、待确认变更的确认 / 拒绝。
  * 消息只使用可结构化克隆的普通对象，不依赖 PI SDK 或 Electron 类型。
  */
-import type { ChatSessionState } from './chat'
-import type { OrganizationSnapshot } from './organization'
+import type { ChatSessionState, TaskConversationView } from './chat'
+import type {
+  ArchiveDetail,
+  ArchiveView,
+  OrganizationSnapshot,
+  ProposalPayload,
+  ProposalView,
+  StartTaskInput,
+  TaskView
+} from './organization'
+import type {
+  ListWorkspaceInput,
+  ReadWorkspaceFileInput,
+  WorkspaceFileResult,
+  WorkspaceListResult
+} from './workspace'
+import type {
+  ModelBlockInfo,
+  ModelCatalogView,
+  ModelSettingsOperation,
+  ModelSettingsView
+} from './model-settings'
+import type { AppAdminView, DeleteAppResult } from './apps'
 
-export const RUNTIME_PROTOCOL_VERSION = 3
+export const RUNTIME_PROTOCOL_VERSION = 7
 
 export interface PingRequest {
   type: 'ping'
@@ -89,6 +110,117 @@ export interface OrgRejectProposalRequest {
   proposalId: string
 }
 
+/** 界面纸面确认框发起的提案：校验与生效逻辑同 Main bot 的确认卡片。 */
+export interface OrgProposeUiRequest {
+  type: 'org-propose-ui'
+  requestId: string
+  payload: ProposalPayload
+}
+
+export interface TaskStartRequest {
+  type: 'task-start'
+  requestId: string
+  input: StartTaskInput
+}
+
+export interface TaskArchiveRequest {
+  type: 'task-archive'
+  requestId: string
+  taskId: string
+}
+
+export interface TaskDeleteRequest {
+  type: 'task-delete'
+  requestId: string
+  taskId: string
+}
+
+export interface TaskGetArchiveRequest {
+  type: 'task-get-archive'
+  requestId: string
+  archiveId: string
+}
+
+export interface TaskListWorkspaceRequest {
+  type: 'task-list-workspace'
+  requestId: string
+  input: ListWorkspaceInput
+}
+
+export interface TaskReadWorkspaceFileRequest {
+  type: 'task-read-workspace-file'
+  requestId: string
+  input: ReadWorkspaceFileInput
+}
+
+export interface TaskGetConversationRequest {
+  type: 'task-get-conversation'
+  requestId: string
+  organizationId: string
+  taskId: string
+}
+
+/** 设置页只读读取本机 PI 模型目录 / 当前设置，绝不返回密钥明文。 */
+export interface SettingsGetCatalogRequest {
+  type: 'settings-get-catalog'
+  requestId: string
+}
+
+export interface SettingsGetModelRequest {
+  type: 'settings-get-model'
+  requestId: string
+}
+
+/** UI 校验后立即生效；与 Main bot 确认后走同一个 ModelSettingsService.applyOperation。 */
+export interface SettingsApplyOperationRequest {
+  type: 'settings-apply-operation'
+  requestId: string
+  operation: ModelSettingsOperation
+}
+
+/** 取消预选 / 移除供应商前的只读拦截检查；不写任何状态。 */
+export interface SettingsCheckBlockRequest {
+  type: 'settings-check-block'
+  requestId: string
+  kind: 'uncheck' | 'remove'
+  providerId: string
+  modelId?: string
+}
+
+/** 设置页应用列表：官方 raya + 已绑定自定义应用。 */
+export interface AppsListRequest {
+  type: 'apps-list'
+  requestId: string
+}
+
+/** 设置页删除自定义应用；官方 raya 在服务层拒绝。 */
+export interface AppsDeleteRequest {
+  type: 'apps-delete'
+  requestId: string
+  appId: string
+}
+
+/** utilityProcess 中没有 safeStorage，密钥加解密由主进程代理。 */
+export interface SettingsEncryptRequest {
+  type: 'settings-encrypt'
+  requestId: string
+  text: string
+}
+
+export interface SettingsDecryptRequest {
+  type: 'settings-decrypt'
+  requestId: string
+  payload: string
+}
+
+export interface SettingsCryptoResponse {
+  type: 'settings-crypto-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  value?: string
+}
+
 export interface RuntimeCloseRequest {
   type: 'runtime-close'
   requestId: string
@@ -104,7 +236,22 @@ export type MainToRuntimeMessage =
   | OrgSetCurrentRequest
   | OrgConfirmProposalRequest
   | OrgRejectProposalRequest
+  | OrgProposeUiRequest
+  | TaskStartRequest
+  | TaskArchiveRequest
+  | TaskDeleteRequest
+  | TaskGetArchiveRequest
+  | TaskListWorkspaceRequest
+  | TaskReadWorkspaceFileRequest
+  | TaskGetConversationRequest
+  | SettingsGetCatalogRequest
+  | SettingsGetModelRequest
+  | SettingsApplyOperationRequest
+  | SettingsCheckBlockRequest
+  | AppsListRequest
+  | AppsDeleteRequest
   | RuntimeCloseRequest
+  | SettingsCryptoResponse
 
 /** 完整会话快照；runtime 在状态变化时主动推送。 */
 export interface ChatStateMessage {
@@ -128,7 +275,7 @@ export interface ChatAckMessage {
   state?: ChatSessionState
 }
 
-/** 组织快照推送（含待确认变更）。 */
+/** 团队快照推送（含待确认变更）。 */
 export interface OrgSnapshotMessage {
   type: 'org-snapshot'
   snapshot: OrganizationSnapshot
@@ -141,9 +288,45 @@ export interface OrgAckMessage {
   ok: boolean
   error?: string
   snapshot?: OrganizationSnapshot
+  proposal?: ProposalView
 }
 
 /** runtime 关闭所有会话后的应答。 */
+/** 对 task-* 请求的统一应答。 */
+export interface TaskAckMessage {
+  type: 'task-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  snapshot?: OrganizationSnapshot
+  task?: TaskView
+  archive?: ArchiveView
+  detail?: ArchiveDetail
+  workspaceList?: WorkspaceListResult
+  workspaceFile?: WorkspaceFileResult
+  taskConversation?: TaskConversationView
+}
+
+export interface SettingsAckMessage {
+  type: 'settings-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  catalog?: ModelCatalogView
+  settings?: ModelSettingsView
+  blocked?: ModelBlockInfo | null
+}
+
+/** 对 apps-* 请求的统一应答。 */
+export interface AppsAckMessage {
+  type: 'apps-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  apps?: AppAdminView[]
+  deleted?: DeleteAppResult
+}
+
 export interface RuntimeClosedMessage {
   type: 'runtime-closed'
   requestId: string
@@ -157,4 +340,9 @@ export type RuntimeToMainMessage =
   | ChatAckMessage
   | OrgSnapshotMessage
   | OrgAckMessage
+  | TaskAckMessage
+  | SettingsAckMessage
+  | AppsAckMessage
+  | SettingsEncryptRequest
+  | SettingsDecryptRequest
   | RuntimeClosedMessage

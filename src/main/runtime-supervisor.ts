@@ -1,10 +1,34 @@
 import { randomUUID } from 'node:crypto'
-import { utilityProcess, type UtilityProcess } from 'electron'
-import type { RuntimeHealth } from '../shared/ipc'
-import type { ChatEvent, ChatSessionState } from '../shared/chat'
-import type { OrganizationSnapshot } from '../shared/organization'
+import { safeStorage, utilityProcess, type UtilityProcess } from 'electron'
+import type {
+  RuntimeHealth,
+  TaskArchiveResult,
+  TaskStartResult
+} from '../shared/ipc'
+import type { ChatEvent, ChatSessionState, TaskConversationView } from '../shared/chat'
+import type {
+  ArchiveDetail,
+  OrganizationSnapshot,
+  ProposalPayload,
+  ProposalView,
+  StartTaskInput
+} from '../shared/organization'
+import type {
+  ListWorkspaceInput,
+  ReadWorkspaceFileInput,
+  WorkspaceFileResult,
+  WorkspaceListResult
+} from '../shared/workspace'
+import type {
+  ModelBlockInfo,
+  ModelCatalogView,
+  ModelSettingsOperation,
+  ModelSettingsView
+} from '../shared/model-settings'
+import type { AppAdminView } from '../shared/apps'
 import {
   RUNTIME_PROTOCOL_VERSION,
+  type AppsAckMessage,
   type ChatAckMessage,
   type ChatDeltaMessage,
   type ChatStateMessage,
@@ -13,7 +37,9 @@ import {
   type OrgSnapshotMessage,
   type PongResponse,
   type RuntimeReadyMessage,
-  type RuntimeToMainMessage
+  type RuntimeToMainMessage,
+  type SettingsAckMessage,
+  type TaskAckMessage
 } from '../shared/runtime-protocol'
 
 const READY_TIMEOUT_MS = 8_000
@@ -21,6 +47,8 @@ const PING_TIMEOUT_MS = 4_000
 const CHAT_REQUEST_TIMEOUT_MS = 30_000
 const CHAT_NEW_TIMEOUT_MS = 60_000
 const ORG_REQUEST_TIMEOUT_MS = 8_000
+const TASK_REQUEST_TIMEOUT_MS = 90_000
+const ARCHIVE_REQUEST_TIMEOUT_MS = 20_000
 const CLOSE_TIMEOUT_MS = 3_000
 
 interface PendingPing {
@@ -42,7 +70,7 @@ type OrgListener = (snapshot: OrganizationSnapshot) => void
 
 /**
  * 主进程侧的 runtime 看管器。
- * 负责拉起 utilityProcess、握手、健康检查、会话 / 组织命令转发与状态缓存。
+ * 负责拉起 utilityProcess、握手、健康检查、会话 / 团队命令转发与状态缓存。
  * agent 会话本身完全在 runtime 进程内，主进程不接触 PI SDK。
  */
 export class RuntimeSupervisor {
@@ -70,6 +98,7 @@ export class RuntimeSupervisor {
   constructor(
     private readonly runtimeEntryPath: string,
     private readonly workspaceDir: string,
+    private readonly appsDir: string,
     private readonly databasePath: string
   ) {}
 
@@ -115,6 +144,7 @@ export class RuntimeSupervisor {
         ...process.env,
         RAYA_RUNTIME: '1',
         RAYA_WORKSPACE_DIR: this.workspaceDir,
+        RAYA_APPS_DIR: this.appsDir,
         RAYA_DB_PATH: this.databasePath
       }
     })
@@ -286,15 +316,15 @@ export class RuntimeSupervisor {
   async getOrganizationSnapshot(): Promise<OrganizationSnapshot> {
     if (!this.child) {
       if (this.orgSnapshot) return cloneSnapshot(this.orgSnapshot)
-      throw new Error('后台运行时尚未就绪，暂时无法读取组织数据。')
+      throw new Error('后台运行时尚未就绪，暂时无法读取团队数据。')
     }
     try {
       const ack = await this.request<OrgAckMessage>(
         { type: 'org-get-snapshot', requestId: randomUUID() },
-        '读取组织数据',
+        '读取团队数据',
         5_000
       )
-      if (!ack.ok || !ack.snapshot) throw new Error(ack.error ?? '读取组织数据失败。')
+      if (!ack.ok || !ack.snapshot) throw new Error(ack.error ?? '读取团队数据失败。')
       this.applySnapshot(ack.snapshot)
       return cloneSnapshot(ack.snapshot)
     } catch (error) {
@@ -310,7 +340,7 @@ export class RuntimeSupervisor {
         requestId: randomUUID(),
         organizationId
       },
-      '切换当前组织'
+      '切换当前团队'
     )
   }
 
@@ -327,6 +357,168 @@ export class RuntimeSupervisor {
       { type: 'org-reject-proposal', requestId: randomUUID(), proposalId },
       '拒绝变更'
     )
+  }
+
+  async proposeUi(payload: ProposalPayload): Promise<ProposalView> {
+    const ack = await this.request<OrgAckMessage>(
+      { type: 'org-propose-ui', requestId: randomUUID(), payload },
+      '发起界面变更',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.proposal) throw new Error(ack.error ?? '发起界面变更失败。')
+    return ack.proposal
+  }
+
+  async getModelCatalog(): Promise<ModelCatalogView> {
+    const ack = await this.request<SettingsAckMessage>(
+      { type: 'settings-get-catalog', requestId: randomUUID() },
+      '读取模型目录',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.catalog) throw new Error(ack.error ?? '读取模型目录失败。')
+    return ack.catalog
+  }
+
+  async getModelSettings(): Promise<ModelSettingsView> {
+    const ack = await this.request<SettingsAckMessage>(
+      { type: 'settings-get-model', requestId: randomUUID() },
+      '读取模型设置',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.settings) throw new Error(ack.error ?? '读取模型设置失败。')
+    return ack.settings
+  }
+
+  async applyModelOperation(operation: ModelSettingsOperation): Promise<ModelSettingsView> {
+    const ack = await this.request<SettingsAckMessage>(
+      { type: 'settings-apply-operation', requestId: randomUUID(), operation },
+      '应用供应商与模型设置',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.settings) throw new Error(ack.error ?? '应用供应商与模型设置失败。')
+    return ack.settings
+  }
+
+  async checkModelBlock(
+    kind: 'uncheck' | 'remove',
+    providerId: string,
+    modelId?: string
+  ): Promise<ModelBlockInfo | null> {
+    const ack = await this.request<SettingsAckMessage>(
+      { type: 'settings-check-block', requestId: randomUUID(), kind, providerId, modelId },
+      '检查模型引用',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok) throw new Error(ack.error ?? '检查模型引用失败。')
+    return ack.blocked ?? null
+  }
+
+  async listApps(): Promise<AppAdminView[]> {
+    const ack = await this.request<AppsAckMessage>(
+      { type: 'apps-list', requestId: randomUUID() },
+      '列出应用',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.apps) throw new Error(ack.error ?? '列出应用失败。')
+    return ack.apps.map((app) => ({ ...app }))
+  }
+
+  async deleteApp(appId: string): Promise<AppAdminView[]> {
+    const ack = await this.request<AppsAckMessage>(
+      { type: 'apps-delete', requestId: randomUUID(), appId },
+      '删除应用',
+      ARCHIVE_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok) throw new Error(ack.error ?? '删除应用失败。')
+    if (!ack.apps) throw new Error('删除应用后没有返回最新应用列表。')
+    return ack.apps.map((app) => ({ ...app }))
+  }
+
+  async startUserTask(input: StartTaskInput): Promise<TaskStartResult> {
+    const ack = await this.request<TaskAckMessage>(
+      { type: 'task-start', requestId: randomUUID(), input },
+      '新开任务会话',
+      TASK_REQUEST_TIMEOUT_MS
+    )
+    if (ack.snapshot) this.applySnapshot(ack.snapshot)
+    if (!ack.ok || !ack.snapshot || !ack.task) {
+      throw new Error(ack.error ?? '新开任务会话失败。')
+    }
+    return { snapshot: cloneSnapshot(ack.snapshot), task: { ...ack.task } }
+  }
+
+  async archiveTask(taskId: string): Promise<TaskArchiveResult> {
+    const ack = await this.request<TaskAckMessage>(
+      { type: 'task-archive', requestId: randomUUID(), taskId },
+      '归档任务',
+      ARCHIVE_REQUEST_TIMEOUT_MS
+    )
+    if (ack.snapshot) this.applySnapshot(ack.snapshot)
+    if (!ack.ok || !ack.snapshot || !ack.archive) {
+      throw new Error(ack.error ?? '归档任务失败。')
+    }
+    return { snapshot: cloneSnapshot(ack.snapshot), archive: { ...ack.archive } }
+  }
+
+  async deleteTask(taskId: string): Promise<OrganizationSnapshot> {
+    const ack = await this.request<TaskAckMessage>(
+      { type: 'task-delete', requestId: randomUUID(), taskId },
+      '删除对话',
+      ARCHIVE_REQUEST_TIMEOUT_MS
+    )
+    if (ack.snapshot) this.applySnapshot(ack.snapshot)
+    if (!ack.ok || !ack.snapshot) {
+      throw new Error(ack.error ?? '删除对话失败。')
+    }
+    return cloneSnapshot(ack.snapshot)
+  }
+
+  async getArchive(archiveId: string): Promise<ArchiveDetail> {
+    const ack = await this.request<TaskAckMessage>(
+      { type: 'task-get-archive', requestId: randomUUID(), archiveId },
+      '读取归档正文',
+      8_000
+    )
+    if (!ack.ok || !ack.detail) throw new Error(ack.error ?? '读取归档正文失败。')
+    return { ...ack.detail }
+  }
+
+  async listWorkspace(input: ListWorkspaceInput): Promise<WorkspaceListResult> {
+    const ack = await this.request<TaskAckMessage>(
+      { type: 'task-list-workspace', requestId: randomUUID(), input },
+      '列出任务工作区',
+      8_000
+    )
+    if (!ack.ok || !ack.workspaceList) throw new Error(ack.error ?? '列出任务工作区失败。')
+    return { ...ack.workspaceList, entries: [...ack.workspaceList.entries] }
+  }
+
+  async readWorkspaceFile(input: ReadWorkspaceFileInput): Promise<WorkspaceFileResult> {
+    const ack = await this.request<TaskAckMessage>(
+      { type: 'task-read-workspace-file', requestId: randomUUID(), input },
+      '读取任务工作区文件',
+      8_000
+    )
+    if (!ack.ok || !ack.workspaceFile) throw new Error(ack.error ?? '读取任务工作区文件失败。')
+    return { ...ack.workspaceFile }
+  }
+
+  async getTaskConversation(
+    organizationId: string,
+    taskId: string
+  ): Promise<TaskConversationView> {
+    const ack = await this.request<TaskAckMessage>(
+      { type: 'task-get-conversation', requestId: randomUUID(), organizationId, taskId },
+      '读取任务会话',
+      8_000
+    )
+    if (!ack.ok || !ack.taskConversation) {
+      throw new Error(ack.error ?? '读取任务会话失败。')
+    }
+    return {
+      ...ack.taskConversation,
+      messages: ack.taskConversation.messages.map((message) => ({ ...message }))
+    }
   }
 
   /** 应用退出时先请求 runtime 释放会话和 SQLite，再终止进程。 */
@@ -364,6 +556,38 @@ export class RuntimeSupervisor {
     }
   }
 
+  /** 主进程用 Electron safeStorage 代理密钥加解密；错误信息不回传任何密钥内容。 */
+  private handleCryptoRequest(
+    requestId: string,
+    kind: 'encrypt' | 'decrypt',
+    value: string
+  ): void {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error('系统密钥加密不可用，无法保存密钥。')
+      }
+      const result =
+        kind === 'encrypt'
+          ? safeStorage.encryptString(value).toString('base64')
+          : safeStorage.decryptString(Buffer.from(value, 'base64'))
+      this.child?.postMessage({
+        type: 'settings-crypto-ack',
+        requestId,
+        ok: true,
+        value: result
+      } satisfies MainToRuntimeMessage)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error(`[raya:main] settings crypto ${kind} failed: ${detail}`)
+      this.child?.postMessage({
+        type: 'settings-crypto-ack',
+        requestId,
+        ok: false,
+        error: detail
+      } satisfies MainToRuntimeMessage)
+    }
+  }
+
   private handleRuntimeMessage(message: RuntimeToMainMessage): void {
     if (!message || typeof message !== 'object') return
 
@@ -388,6 +612,21 @@ export class RuntimeSupervisor {
         return
       case 'org-ack':
         this.resolveRequest(message.requestId, message)
+        return
+      case 'task-ack':
+        this.resolveRequest(message.requestId, message)
+        return
+      case 'settings-ack':
+        this.resolveRequest(message.requestId, message)
+        return
+      case 'apps-ack':
+        this.resolveRequest(message.requestId, message)
+        return
+      case 'settings-encrypt':
+        this.handleCryptoRequest(message.requestId, 'encrypt', message.text)
+        return
+      case 'settings-decrypt':
+        this.handleCryptoRequest(message.requestId, 'decrypt', message.payload)
         return
       case 'runtime-closed':
         this.resolveRequest(message.requestId, message)
@@ -419,7 +658,7 @@ export class RuntimeSupervisor {
     )
 
     void this.performPing()
-    // 主动取一次组织快照，避免错过 runtime 启动阶段发出的初始推送。
+    // 主动取一次团队快照，避免错过 runtime 启动阶段发出的初始推送。
     void this.getOrganizationSnapshot().catch((error: unknown) => {
       console.error('[raya:main] initial org snapshot failed', error)
     })
@@ -584,7 +823,7 @@ export class RuntimeSupervisor {
   private resolveRequest(requestId: string, value: unknown): void {
     const pending = this.pendingRequests.get(requestId)
     if (!pending) {
-      console.warn('[raya:main] ignoring unexpected runtime ack', requestId)
+      // runtime 对超时请求的迟到应答无需刷屏；这类应答不会改变任何状态。
       return
     }
     clearTimeout(pending.timer)
@@ -708,6 +947,7 @@ function cloneSnapshot(snapshot: OrganizationSnapshot): OrganizationSnapshot {
   return {
     ...snapshot,
     mainBot: { ...snapshot.mainBot },
+    appDevBot: { ...snapshot.appDevBot },
     organizations: snapshot.organizations.map((organization) => ({
       ...organization,
       bots: organization.bots.map((bot) => ({ ...bot })),
@@ -724,6 +964,9 @@ function cloneSnapshot(snapshot: OrganizationSnapshot): OrganizationSnapshot {
       changes: proposal.changes.map((change) => ({ ...change })),
       warnings: [...proposal.warnings]
     })),
+    tasks: snapshot.tasks.map((task) => ({ ...task })),
+    taskEvents: snapshot.taskEvents.map((event) => ({ ...event })),
+    archives: snapshot.archives.map((archive) => ({ ...archive })),
     storage: { ...snapshot.storage }
   }
 }

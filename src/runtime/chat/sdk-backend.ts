@@ -18,12 +18,12 @@ import type {
 } from './backend'
 
 const TOOL_STATUS_TEXT: Record<string, string> = {
-  raya_get_state: '正在读取组织与 bot 数据…',
-  raya_propose_create_bot: '正在准备「创建 Bot」确认…',
-  raya_propose_update_bot: '正在准备「修改 Bot」确认…',
-  raya_propose_delete_bot: '正在准备「删除 Bot」确认…',
-  raya_propose_create_organization: '正在准备「创建组织」确认…',
-  raya_propose_update_organization: '正在准备「修改组织」确认…'
+  run_raya_cli: '正在执行 Raya 应用命令…',
+  read_file: '正在读取文件…',
+  write_file: '正在写入文件…',
+  edit_file: '正在编辑文件…',
+  find_files: '正在搜索文件…',
+  read_image: '正在读取图片…'
 }
 
 export class SdkSessionBackend implements SessionBackend {
@@ -37,12 +37,13 @@ export class SdkSessionBackend implements SessionBackend {
     const loader = new sdk.DefaultResourceLoader({
       cwd: options.cwd,
       agentDir,
-      // 只加载 Raya 自己提供的系统提示词与自定义工具，不带入外部扩展、技能和上下文文件。
+      // 只加载 Raya 自己提供的系统提示词和常驻工具；不启用 codemode / tool_search。
       noExtensions: true,
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
       noContextFiles: true,
+      extensionFactories: [],
       systemPromptOverride: () => options.systemPrompt,
       appendSystemPromptOverride: () => []
     })
@@ -50,13 +51,33 @@ export class SdkSessionBackend implements SessionBackend {
     const loadedAt = Date.now()
     console.log(`[raya:chat] resource loader ms=${loadedAt - startedAt}`)
 
+    let sessionManager
+    if (options.sessionFile) {
+      sessionManager = sdk.SessionManager.open(
+        options.sessionFile,
+        options.sessionDir ?? undefined,
+        options.cwd
+      )
+    } else if (options.persistSession) {
+      sessionManager = sdk.SessionManager.create(
+        options.cwd,
+        options.sessionDir ?? undefined
+      )
+    } else {
+      // 未开启 persistSession 时使用内存会话。Main / Chief / 任务会话在需要重启恢复时传入 persistSession。
+      sessionManager = sdk.SessionManager.inMemory(options.cwd)
+    }
+
     const createOptions: Parameters<typeof sdk.createAgentSession>[0] = {
       cwd: options.cwd,
       agentDir,
       resourceLoader: loader,
-      // 本轮不需要落盘会话记录；新对话 / 退出时直接释放。
-      sessionManager: sdk.SessionManager.inMemory(options.cwd)
+      sessionManager
     }
+
+    const rawOptions = createOptions as unknown as Record<string, unknown>
+    if (options.modelRuntime) rawOptions.modelRuntime = options.modelRuntime
+    if (options.model) rawOptions.model = options.model
 
     if (options.customTools && options.customTools.length > 0) {
       createOptions.customTools = options.customTools as ToolDefinition[]
@@ -70,7 +91,7 @@ export class SdkSessionBackend implements SessionBackend {
 
     const { session } = await sdk.createAgentSession(createOptions)
     console.log(
-      `[raya:chat] createAgentSession ms=${Date.now() - loadedAt} total=${Date.now() - startedAt} tools=${options.toolNames?.join(',') ?? 'none'}`
+      `[raya:chat] createAgentSession ms=${Date.now() - loadedAt} total=${Date.now() - startedAt} tools=${options.toolNames?.join(',') ?? 'none'} session=${session.sessionFile ?? 'memory'}`
     )
 
     return new SdkAgentSessionHandle(session, options.onEvent)
@@ -154,6 +175,10 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
     return model ? `${model.provider}/${model.id}` : null
   }
 
+  get sessionFile(): string | null {
+    return this.session.sessionFile ?? null
+  }
+
   async send(text: string): Promise<string | undefined> {
     // 只认本次 prompt 期间产生的 assistant message，避免拿上一轮的文本兜底。
     this.lastAssistantText = undefined
@@ -169,6 +194,10 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
 
   async cancel(): Promise<void> {
     await this.session.abort()
+  }
+
+  async setModel(model: unknown): Promise<void> {
+    await this.session.setModel(model as never)
   }
 
   async close(): Promise<void> {

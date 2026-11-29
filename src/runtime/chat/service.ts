@@ -1,7 +1,7 @@
 /**
  * 单个对话会话服务。
  *
- * 本轮同时承载 Main bot 与各组织 Chief：每个 conversationId 对应一个服务实例，
+ * 本轮同时承载 Main bot 与各团队 Chief：每个 conversationId 对应一个服务实例，
  * 各自拥有独立的 PI AgentSession、消息状态和生成队列。
  *
  * 职责：
@@ -20,6 +20,7 @@ import {
   type ChatMessage,
   type ChatSessionState
 } from '../../shared/chat'
+import type { TaskRecord } from '../../shared/organization'
 import type { AgentSessionHandle, SessionBackend, SessionBackendEvent } from './backend'
 import { describeSessionError, isAbortError } from './errors'
 
@@ -41,8 +42,33 @@ export interface ConversationServiceOptions {
   emit: (event: ChatEvent) => void
   customTools?: unknown[]
   toolNames?: string[]
+  /** 任务会话的初始消息（从 SQLite 恢复）。 */
+  initialMessages?: ChatMessage[]
+  /** 任务会话对应的任务记录。 */
+  task?: TaskRecord | null
+  /** 已有任务会话的 JSONL 文件；用于重启后恢复上下文。 */
+  sessionFile?: string | null
+  /** 任务会话 JSONL 目录。 */
+  sessionDir?: string | null
+  /** 是否为任务会话创建持久化 JSONL。 */
+  persistSession?: boolean
+  /** PI 会话文件生成后的回调，用于写回任务索引。 */
+  onSessionFile?: (sessionFile: string | null) => void
+  /** 消息落库回调；流式增量不触发，只在消息边界触发。 */
+  onMessage?: (message: ChatMessage) => void
+  /** 一次生成结束（完成 / 取消 / 失败），供任务状态收口。 */
+  onRunSettled?: (result: {
+    status: 'complete' | 'cancelled' | 'error'
+    finalText: string
+  }) => void
   /** 用户取消生成时释放待确认变更，避免工具一直挂起。 */
   onCancel?: () => void
+  /** 新对话或配置重置时清空已持久化的消息与会话文件索引。 */
+  onResetHistory?: () => void
+  /** 由 Raya 模型设置解析出的 PI Model；不传则沿用本机 PI 默认。 */
+  model?: unknown
+  /** 叠加 Raya 密钥后的 PI 模型运行时。 */
+  modelRuntime?: unknown
 }
 
 export class ConversationService {
@@ -56,7 +82,23 @@ export class ConversationService {
   private readonly emit: (event: ChatEvent) => void
   private readonly customTools?: unknown[]
   private readonly toolNames?: string[]
+  private readonly task: TaskRecord | null
+  private sessionFile: string | null | undefined
+  private readonly sessionDir?: string | null
+  private readonly persistSession: boolean
+  private readonly onSessionFile?: (sessionFile: string | null) => void
+  private readonly onMessage?: (message: ChatMessage) => void
+  private readonly onRunSettled?: (result: {
+    status: 'complete' | 'cancelled' | 'error'
+    finalText: string
+  }) => void
   private readonly onCancel?: () => void
+  private readonly onResetHistory?: () => void
+  private readonly model?: unknown
+  private readonly modelRuntime?: unknown
+  private readonly internalQueue: string[] = []
+  private draining = false
+  private initialMessages: ChatMessage[]
 
   private systemPrompt: string
   private session: AgentSessionHandle | null = null
@@ -78,7 +120,18 @@ export class ConversationService {
     this.emit = options.emit
     this.customTools = options.customTools
     this.toolNames = options.toolNames
+    this.task = options.task ?? null
+    this.sessionFile = options.sessionFile
+    this.sessionDir = options.sessionDir
+    this.persistSession = options.persistSession ?? false
+    this.onSessionFile = options.onSessionFile
+    this.onMessage = options.onMessage
+    this.onRunSettled = options.onRunSettled
     this.onCancel = options.onCancel
+    this.onResetHistory = options.onResetHistory
+    this.model = options.model
+    this.modelRuntime = options.modelRuntime
+    this.initialMessages = options.initialMessages ?? []
 
     this.state = {
       ...EMPTY_CHAT_STATE,
@@ -87,8 +140,15 @@ export class ConversationService {
       subjectName: this.subjectName,
       subjectTitle: this.subjectTitle,
       organizationId: this.organizationId,
+      taskId: this.task?.id ?? null,
+      dispatcherLabel: this.task?.dispatcherName ?? null,
+      dispatcherIsUser:
+        this.task === null ? null : this.task.dispatcherKind === 'user',
+      taskStatus: this.task?.status ?? null,
+      readOnlyReason:
+        this.task?.status === 'archived' ? '任务已归档，不能再继续发送消息。' : null,
       statusText: `${this.subjectName} 会话尚未开始`,
-      messages: []
+      messages: this.initialMessages.map((message) => ({ ...message }))
     }
   }
 
@@ -119,7 +179,12 @@ export class ConversationService {
           systemPrompt: this.systemPrompt,
           onEvent: (event) => this.handleBackendEvent(event),
           customTools: this.customTools,
-          toolNames: this.toolNames
+          toolNames: this.toolNames,
+          sessionFile: this.sessionFile,
+          sessionDir: this.sessionDir,
+          persistSession: this.persistSession,
+          model: this.model,
+          modelRuntime: this.modelRuntime
         })
 
         // 创建期间用户开始了新对话 / 关闭了应用：丢弃刚建好的会话。
@@ -129,6 +194,10 @@ export class ConversationService {
         }
 
         this.session = handle
+        if (handle.sessionFile) {
+          this.sessionFile = handle.sessionFile
+          this.onSessionFile?.(handle.sessionFile)
+        }
         this.patchState({
           sessionId: handle.id,
           phase: 'ready',
@@ -163,11 +232,23 @@ export class ConversationService {
     }
   }
 
+  /** 模型设置确认后切换已打开会话的模型；未创建的会话下次创建时自动使用新模型。 */
+  async applyModel(model: unknown, label: string): Promise<void> {
+    if (!this.session?.setModel) return
+    try {
+      await this.session.setModel(model)
+      this.patchState({ model: label })
+    } catch (error) {
+      console.error(`[raya:chat] apply model failed conversation=${this.conversationId}`, error)
+    }
+  }
+
   /** 启动一次生成，立即返回（真正的生成在后台进行，结果通过事件推送）。 */
   async startSend(text: string): Promise<void> {
     const trimmed = text.trim()
     if (!trimmed) throw new Error('消息不能为空。')
     if (this.closed) throw new Error(`${this.subjectName} 会话已关闭，请开启新对话。`)
+    if (this.state.readOnlyReason) throw new Error(this.state.readOnlyReason)
     if (this.pendingRun) {
       throw new Error(`${this.subjectName} 正在生成回复，请先等待或点击“停止生成”。`)
     }
@@ -202,6 +283,7 @@ export class ConversationService {
       error: null,
       messages: [...this.state.messages, userMessage, assistantMessage]
     })
+    this.onMessage?.(userMessage)
 
     console.log(`[raya:chat] conversation=${this.conversationId} user: ${trimmed}`)
     void this.runPrompt(trimmed)
@@ -250,7 +332,7 @@ export class ConversationService {
     }
   }
 
-  /** 角色提示词 / 组织成员变化后：释放旧会话，下次发送时用新提示词重建。 */
+  /** 角色提示词 / 团队成员变化后：释放旧会话，下次发送时用新提示词重建。 */
   async resetForConfigChange(systemPrompt: string, reason: string): Promise<void> {
     this.systemPrompt = systemPrompt
     if (this.pendingRun) {
@@ -265,6 +347,7 @@ export class ConversationService {
     this.closed = true
     this.epoch += 1
     this.pendingRun = null
+    this.internalQueue.length = 0
 
     const creating = this.creating
     if (creating) {
@@ -297,6 +380,7 @@ export class ConversationService {
     }
 
     this.pendingRun = null
+    this.internalQueue.length = 0
     const current = this.session
     this.session = null
     if (current) {
@@ -308,6 +392,17 @@ export class ConversationService {
           error
         )
       }
+    }
+
+    // 新对话 / 配置重置后必须新建 PI 会话文件，不能重开旧 JSONL。
+    this.sessionFile = null
+    try {
+      this.onResetHistory?.()
+    } catch (error) {
+      console.error(
+        `[raya:chat] onResetHistory failed conversation=${this.conversationId}`,
+        error
+      )
     }
 
     this.state = {
@@ -322,6 +417,114 @@ export class ConversationService {
       messages: []
     }
     this.emit({ type: 'state', state: this.getState() })
+  }
+
+  /**
+   * 把系统通知（例如执行者汇报）送进这个会话。
+   *
+   * 可见消息是一条 system 消息；模型上下文里是一条用户侧通知，触发一次正常生成。
+   * 若当前正在生成，通知排队，等当前轮结束后再处理，避免并发覆盖 pendingRun。
+   */
+  async injectInternalPrompt(promptText: string, noticeText: string): Promise<void> {
+    if (this.closed) return
+    try {
+      await this.ensureSession()
+    } catch {
+      return
+    }
+    if (this.closed) return
+
+    const notice: ChatMessage = {
+      id: `system-${randomUUID()}`,
+      role: 'system',
+      text: noticeText,
+      status: 'complete',
+      createdAt: new Date().toISOString()
+    }
+    this.state = {
+      ...this.state,
+      messages: [...this.state.messages, notice],
+      updatedAt: new Date().toISOString()
+    }
+    this.emit({ type: 'state', state: this.getState() })
+    this.onMessage?.(notice)
+
+    if (this.pendingRun) {
+      this.internalQueue.push(promptText)
+      return
+    }
+    this.startInternalRun(promptText)
+  }
+
+  /** 只追加一条可见系统消息，不触发模型生成（例如派发成功的回执）。 */
+  appendVisibleNotice(text: string): void {
+    const notice: ChatMessage = {
+      id: `system-${randomUUID()}`,
+      role: 'system',
+      text,
+      status: 'complete',
+      createdAt: new Date().toISOString()
+    }
+    this.state = {
+      ...this.state,
+      messages: [...this.state.messages, notice],
+      updatedAt: new Date().toISOString()
+    }
+    this.emit({ type: 'state', state: this.getState() })
+    this.onMessage?.(notice)
+  }
+
+  /** 同步任务状态到会话状态；归档后禁止继续发送。状态没变时不广播，避免预览刷新形成回环。 */
+  updateTaskState(task: TaskRecord): void {
+    const readOnlyReason =
+      task.status === 'archived' ? '任务已归档，不能再继续发送消息。' : null
+    if (
+      this.state.taskStatus === task.status &&
+      this.state.readOnlyReason === readOnlyReason
+    ) {
+      return
+    }
+    this.patchState({ taskStatus: task.status, readOnlyReason })
+  }
+
+  private startInternalRun(text: string): void {
+    if (this.closed) return
+    if (this.pendingRun) {
+      this.internalQueue.push(text)
+      return
+    }
+
+    const assistantId = `assistant-${randomUUID()}`
+    const assistantMessage: ChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      text: '',
+      status: 'streaming',
+      createdAt: new Date().toISOString()
+    }
+
+    this.pendingRun = { assistantId, buffer: '', cancelled: false }
+    this.patchState({
+      phase: 'streaming',
+      statusText: `${this.subjectName} 正在处理系统通知…`,
+      error: null,
+      messages: [...this.state.messages, assistantMessage]
+    })
+    void this.runPrompt(text)
+  }
+
+  private drainInternalQueue(): void {
+    if (this.draining) return
+    this.draining = true
+    try {
+      while (!this.closed && !this.pendingRun && this.internalQueue.length > 0) {
+        const next = this.internalQueue.shift()
+        if (!next) break
+        this.startInternalRun(next)
+      }
+    } finally {
+      this.draining = false
+    }
   }
 
   private async runPrompt(text: string): Promise<void> {
@@ -415,10 +618,18 @@ export class ConversationService {
       messages
     })
 
+    const finalMessage = messages[index]
+    this.onMessage?.(finalMessage)
+    this.onRunSettled?.({
+      status: status === 'cancelled' ? 'cancelled' : 'complete',
+      finalText: text
+    })
+
     console.log(`[raya:chat] assistant conversation=${this.conversationId} textLength=${text.length}`)
     if (text) {
       console.log(`[raya:chat] assistant: ${text}`)
     }
+    this.drainInternalQueue()
   }
 
   private failRun(message: string): void {
@@ -445,23 +656,28 @@ export class ConversationService {
       error: message,
       messages
     })
+    const failedAssistant = messages.find((item) => item.id === run.assistantId)
+    if (failedAssistant) this.onMessage?.(failedAssistant)
+    const systemMessage = messages[messages.length - 1]
+    if (systemMessage && systemMessage.role === 'system') this.onMessage?.(systemMessage)
+    this.onRunSettled?.({ status: 'error', finalText: message })
     console.error(`[raya:chat] generation failed conversation=${this.conversationId}: ${message}`)
+    this.drainInternalQueue()
   }
 
   private appendSystemMessage(text: string): void {
+    const message: ChatMessage = {
+      id: `system-${randomUUID()}`,
+      role: 'system',
+      text,
+      status: 'error',
+      createdAt: new Date().toISOString()
+    }
     this.state = {
       ...this.state,
-      messages: [
-        ...this.state.messages,
-        {
-          id: `system-${randomUUID()}`,
-          role: 'system',
-          text,
-          status: 'error',
-          createdAt: new Date().toISOString()
-        }
-      ]
+      messages: [...this.state.messages, message]
     }
+    this.onMessage?.(message)
   }
 
   private patchState(patch: Partial<ChatSessionState>): void {

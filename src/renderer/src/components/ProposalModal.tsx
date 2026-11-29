@@ -14,8 +14,18 @@ const KIND_LABEL: Record<ProposalView['kind'], string> = {
   create_bot: '创建 Bot',
   update_bot: '修改 Bot',
   delete_bot: '删除 Bot',
-  create_organization: '创建组织',
-  update_organization: '修改组织'
+  create_organization: '创建团队',
+  update_organization: '修改团队',
+  move_member: '移动成员',
+  copy_member: '复制成员',
+  delete_member: '删除成员',
+  copy_organization: '复制团队',
+  delete_organization: '删除团队',
+  model_settings: '模型设置',
+  grant_app: '开通应用',
+  revoke_app: '移除应用',
+  create_app: '新建应用',
+  update_app: '更新应用'
 }
 
 function formatValue(value: string | null | undefined): string {

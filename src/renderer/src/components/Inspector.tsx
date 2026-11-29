@@ -1,6 +1,12 @@
 import { useState, type JSX } from 'react'
 import type { AppInfo, RuntimeHealth } from '@shared/ipc'
-import type { OrganizationSnapshot, ProposalStatus } from '@shared/organization'
+import type {
+  ArchiveView,
+  OrganizationSnapshot,
+  ProposalStatus,
+  TaskStatus,
+  TaskView
+} from '@shared/organization'
 import { formatClock, RUNTIME_STATUS_TEXT } from '../lib/format'
 
 interface InspectorProps {
@@ -8,9 +14,22 @@ interface InspectorProps {
   appInfo: AppInfo | null
   snapshot: OrganizationSnapshot | null
   onCheckHealth: () => Promise<void>
+  onOpenTask: (task: TaskView) => void
+  onArchiveTask: (task: TaskView) => void
+  onViewArchive: (archive: ArchiveView) => void
+  archiveLoadingId: string | null
+  taskBusy: boolean
 }
 
 type CheckState = 'done' | 'pending' | 'error'
+
+const TASK_STATUS_TEXT: Record<TaskStatus, string> = {
+  dispatched: '已派发',
+  working: '执行中',
+  reported: '已汇报',
+  failed: '失败',
+  archived: '已归档'
+}
 
 const STATUS_TEXT: Record<ProposalStatus, string> = {
   pending: '待确认',
@@ -24,7 +43,12 @@ export function Inspector({
   health,
   appInfo,
   snapshot,
-  onCheckHealth
+  onCheckHealth,
+  onOpenTask,
+  onArchiveTask,
+  onViewArchive,
+  archiveLoadingId,
+  taskBusy
 }: InspectorProps): JSX.Element {
   const [checking, setChecking] = useState(false)
   const isReady = health.status === 'ready'
@@ -47,6 +71,13 @@ export function Inspector({
   const storageReady = snapshot?.storage.status === 'ready'
   const pendingCount = snapshot?.pendingProposals.length ?? 0
   const recent = snapshot?.recentProposals.slice(0, 3) ?? []
+  const currentOrganizationId = snapshot?.currentOrganizationId ?? null
+  const currentTasks =
+    snapshot?.tasks.filter((task) => task.organizationId === currentOrganizationId) ?? []
+  const currentArchives =
+    snapshot?.archives.filter((archive) => archive.organizationId === currentOrganizationId) ??
+    []
+  const archiveReminderCount = currentTasks.filter((task) => task.archiveReminder).length
 
   return (
     <aside className="inspector" aria-label="运行概览">
@@ -101,7 +132,7 @@ export function Inspector({
 
         <section className="inspector-panel">
           <div className="panel-heading">
-            <span>组织与会话</span>
+            <span>团队与会话</span>
             <span className="panel-tag">Main bot</span>
           </div>
           <ul className="checklist">
@@ -109,14 +140,14 @@ export function Inspector({
               <span className="check-icon" aria-hidden="true">
                 {snapshot ? '✓' : runtimeCheckState === 'error' ? '!' : '·'}
               </span>
-              <span>组织数据已加载</span>
-              <em>{snapshot ? `${snapshot.organizations.length} 个组织` : '等待中'}</em>
+              <span>团队数据已加载</span>
+              <em>{snapshot ? `${snapshot.organizations.length} 个团队` : '等待中'}</em>
             </li>
             <li data-state={snapshot ? 'done' : 'pending'}>
               <span className="check-icon" aria-hidden="true">
                 {snapshot ? '✓' : '·'}
               </span>
-              <span>当前组织</span>
+              <span>当前团队</span>
               <em>
                 {snapshot?.organizations.find((org) => org.id === snapshot.currentOrganizationId)
                   ?.name ?? '—'}
@@ -152,7 +183,7 @@ export function Inspector({
               <strong>{storageReady ? 'SQLite 已连接' : 'SQLite 状态未知'}</strong>
               <p>
                 {snapshot?.storage.message ??
-                  '组织、bot 与派发关系将在 runtime 启动后写入 SQLite。'}
+                  '团队与 bot 将在 runtime 启动后写入 SQLite。'}
               </p>
               {snapshot?.storage.databasePath ? (
                 <code className="storage-path">{snapshot.storage.databasePath}</code>
@@ -160,6 +191,115 @@ export function Inspector({
             </div>
           </div>
         </section>
+
+        <section className="inspector-panel task-panel" data-task-panel>
+          <div className="panel-heading">
+            <span>任务与归档</span>
+            <span className="panel-tag">dispatch</span>
+          </div>
+
+          <div className="task-summary">
+            <span>{currentTasks.length} 个任务</span>
+            <span className={archiveReminderCount > 0 ? 'task-reminder is-active' : 'task-reminder'}>
+              {archiveReminderCount > 0 ? `${archiveReminderCount} 个待归档提醒` : '暂无待归档提醒'}
+            </span>
+          </div>
+
+          {currentTasks.length === 0 ? (
+            <p className="task-empty">还没有任务。向 Chief 提出工作目标，或在角色席位点「新任务」。</p>
+          ) : (
+            <div className="task-list">
+              {currentTasks.slice(0, 7).map((task) => {
+                const archive = task.archiveId
+                  ? snapshot?.archives.find((item) => item.id === task.archiveId) ?? null
+                  : null
+                return (
+                  <div
+                    className={`task-row is-${task.status}`}
+                    key={task.id}
+                    data-task-id={task.id}
+                    data-task-status={task.status}
+                    data-task-dispatcher={task.dispatcherName}
+                    data-task-executor={task.executorName}
+                  >
+                    <div className="task-row-title">
+                      <span>{task.title}</span>
+                      <span className={`task-status is-${task.status}`}>
+                        {TASK_STATUS_TEXT[task.status]}
+                      </span>
+                    </div>
+                    <div className="task-row-meta">
+                      {task.dispatcherName} → {task.executorName} · {task.organizationName}
+                    </div>
+                    {task.archiveReminder ? (
+                      <div className="task-row-reminder">已汇报，等待派发者决定是否归档</div>
+                    ) : null}
+                    <div className="task-row-actions">
+                      {task.canOpen ? (
+                        <button type="button" onClick={() => onOpenTask(task)}>
+                          打开任务
+                        </button>
+                      ) : (
+                        <span className="task-row-locked">
+                          由「{task.dispatcherName}」开启，用户不可进入
+                        </span>
+                      )}
+                      {task.canArchiveByUser ? (
+                        <button
+                          type="button"
+                          onClick={() => onArchiveTask(task)}
+                          disabled={taskBusy}
+                          data-action="archive-task"
+                        >
+                          归档
+                        </button>
+                      ) : task.status !== 'archived' ? (
+                        <span className="task-row-locked">归档由派发者决定</span>
+                      ) : null}
+                      {archive ? (
+                        <button
+                          type="button"
+                          onClick={() => onViewArchive(archive)}
+                          disabled={archiveLoadingId === archive.id}
+                          data-action="view-archive"
+                        >
+                          {archiveLoadingId === archive.id ? '读取中…' : '查看归档'}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+
+        {currentArchives.length > 0 ? (
+          <section className="inspector-panel archive-panel" data-archive-panel>
+            <div className="panel-heading">
+              <span>归档索引</span>
+              <span className="panel-tag">markdown</span>
+            </div>
+            <div className="archive-index-list">
+              {currentArchives.slice(0, 5).map((archive) => (
+                <button
+                  type="button"
+                  key={archive.id}
+                  data-archive-id={archive.id}
+                  data-archive-task-id={archive.taskId}
+                  onClick={() => onViewArchive(archive)}
+                  disabled={archiveLoadingId === archive.id}
+                >
+                  <span className="archive-index-title">{archive.title}</span>
+                  <span className="archive-index-meta">
+                    {archive.dispatcherName} → {archive.executorName} ·{' '}
+                    {archive.createdAt.slice(0, 19).replace('T', ' ')}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {recent.length > 0 ? (
           <section className="inspector-panel">

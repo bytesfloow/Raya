@@ -6,26 +6,46 @@
  * 并把结果返回给模型。
  */
 import { randomUUID } from 'node:crypto'
+import { MAIN_CONVERSATION_ID } from '../../shared/chat'
 import type {
   BotRecord,
+  CopyMemberInput,
+  CopyOrganizationInput,
   CreateBotInput,
   CreateOrganizationInput,
   DeleteBotInput,
+  DeleteMemberInput,
+  DeleteOrganizationInput,
+  MoveMemberInput,
   NewBotDraft,
   ProposalChange,
   ProposalKind,
+  ProposalPayload,
   ProposalView,
+  SystemNotice,
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../../shared/organization'
-import type { OrganizationRepository } from '../../persistence'
+import type { OrganizationRepository, ProposalRecord } from '../../persistence'
+import {
+  APP_DEV_BOT_ID,
+  type AppBindingInput,
+  type GrantAppInput,
+  type RevokeAppInput
+} from '../../shared/apps'
+import type { ModelSettingsInput } from '../../shared/model-settings'
+import type { ModelSettingsService } from '../settings/model-settings'
+import { manifestHashOf, normalizeManifest, type CustomAppService } from '../apps/custom'
 
-export type ProposalPayload =
-  | { kind: 'create_bot'; input: CreateBotInput }
-  | { kind: 'update_bot'; input: UpdateBotInput }
-  | { kind: 'delete_bot'; input: DeleteBotInput }
-  | { kind: 'create_organization'; input: CreateOrganizationInput }
-  | { kind: 'update_organization'; input: UpdateOrganizationInput }
+export type { ProposalPayload } from '../../shared/organization'
+
+/** 界面纸面确认框使用的提案会话标识；不出现在 Main bot 对话时间线里。 */
+export const UI_PROPOSAL_CONVERSATION_ID = '__ui_confirm__'
+
+export interface AppliedProposal {
+  affectedOrganizationIds: string[]
+  notices: SystemNotice[]
+}
 
 export interface ProposalOutcome {
   status: 'applied' | 'rejected' | 'failed' | 'cancelled'
@@ -37,10 +57,29 @@ export interface ProposalOutcome {
 interface PendingProposal {
   view: ProposalView
   payload: ProposalPayload
-  resolve: (outcome: ProposalOutcome) => void
+  resolve: ((outcome: ProposalOutcome) => void) | null
   settled: boolean
+  restored: boolean
   detachAbort: (() => void) | null
 }
+
+const PROPOSAL_KINDS = new Set<ProposalPayload['kind']>([
+  'create_bot',
+  'update_bot',
+  'delete_bot',
+  'create_organization',
+  'update_organization',
+  'move_member',
+  'copy_member',
+  'delete_member',
+  'copy_organization',
+  'delete_organization',
+  'model_settings',
+  'grant_app',
+  'revoke_app',
+  'create_app',
+  'update_app'
+])
 
 interface Preview {
   title: string
@@ -49,26 +88,72 @@ interface Preview {
   warnings: string[]
 }
 
-interface BotRefLike {
-  id: string
-  name: string
-}
-
 const KIND_LABEL: Record<ProposalKind, string> = {
   create_bot: '创建 Bot',
   update_bot: '修改 Bot',
   delete_bot: '删除 Bot',
-  create_organization: '创建组织',
-  update_organization: '修改组织'
+  create_organization: '创建团队',
+  update_organization: '修改团队',
+  move_member: '移动成员',
+  copy_member: '复制成员',
+  delete_member: '删除成员',
+  copy_organization: '复制团队',
+  delete_organization: '删除团队',
+  model_settings: '模型设置',
+  grant_app: '开通应用',
+  revoke_app: '移除应用',
+  create_app: '新建应用',
+  update_app: '更新应用'
 }
 
-const MAX_RECENT = 8
+/** 提案 JSON 落盘前的密钥清洗：只保留布尔状态需要的字段，不写任何明文。 */
+export function stripModelSettingKeys(input: ModelSettingsInput): ModelSettingsInput {
+  const safe: ModelSettingsInput = { ...input, apiKeys: undefined }
+  if (input.operations) {
+    safe.operations = input.operations.map((op) => {
+      if (op.kind === 'bind_provider') return { ...op, apiKey: undefined }
+      if (op.kind === 'save_key') return { ...op, apiKey: undefined }
+      return op
+    })
+  }
+  return safe
+}
 
 function cloneProposal(view: ProposalView): ProposalView {
   return {
     ...view,
     changes: view.changes.map((change) => ({ ...change })),
     warnings: [...view.warnings]
+  }
+}
+
+function parsePayload(json: string): ProposalPayload | null {
+  try {
+    const value = JSON.parse(json) as { kind?: unknown; input?: unknown }
+    if (!value || typeof value !== 'object') return null
+    if (typeof value.kind !== 'string' || !PROPOSAL_KINDS.has(value.kind as ProposalPayload['kind'])) {
+      return null
+    }
+    if (!value.input || typeof value.input !== 'object') return null
+    return value as ProposalPayload
+  } catch {
+    return null
+  }
+}
+
+function viewFromRecord(record: ProposalRecord): ProposalView {
+  return {
+    id: record.id,
+    conversationId: record.conversationId,
+    kind: record.kind,
+    title: record.title,
+    summary: record.summary,
+    changes: record.changes.map((change) => ({ ...change })),
+    warnings: [...record.warnings],
+    status: record.status,
+    createdAt: record.createdAt,
+    resolvedAt: record.resolvedAt,
+    resultText: record.resultText
   }
 }
 
@@ -84,33 +169,6 @@ function normalizeDraft(draft: NewBotDraft, label: string): NewBotDraft {
     title: draft.title?.trim() || undefined,
     responsibilities: requireText(draft.responsibilities, `${label}职责说明`)
   }
-}
-
-function resolveRef(
-  ref: string,
-  byId: Map<string, BotRefLike>,
-  byName: Map<string, BotRefLike>,
-  context: string
-): BotRefLike {
-  const trimmed = (ref ?? '').trim()
-  if (!trimmed) throw new Error(`${context}中的 bot 引用不能为空。`)
-  const bot = byId.get(trimmed) ?? byName.get(trimmed)
-  if (!bot) throw new Error(`${context}引用的 bot「${trimmed}」不在目标组织内。`)
-  return bot
-}
-
-function formatEdges(
-  edges: Array<{ from: string; to: string }>,
-  byId: Map<string, BotRefLike>,
-  byName: Map<string, BotRefLike>,
-  context: string
-): string[] {
-  return edges.map((edge) => {
-    const from = resolveRef(edge.from, byId, byName, context)
-    const to = resolveRef(edge.to, byId, byName, context)
-    if (from.id === to.id) throw new Error('派发关系的起点和终点不能是同一个 bot。')
-    return `${from.name} → ${to.name}`
-  })
 }
 
 function pushChange(
@@ -130,8 +188,15 @@ export class ProposalService {
   constructor(
     private readonly repo: OrganizationRepository,
     private readonly emitSnapshot: () => void,
-    private readonly onApplied: (payload: ProposalPayload, affectedOrganizationIds: string[]) => void
-  ) {}
+    private readonly onApplied: (
+      payload: ProposalPayload,
+      applied: AppliedProposal
+    ) => void | Promise<void>,
+    private readonly modelSettings?: ModelSettingsService,
+    private readonly customApps?: CustomAppService
+  ) {
+    this.restoreFromStore()
+  }
 
   getPendingViews(): ProposalView[] {
     return Array.from(this.pending.values()).map((entry) => cloneProposal(entry.view))
@@ -145,7 +210,34 @@ export class ProposalService {
     return this.pending.size > 0
   }
 
-  async propose(payload: ProposalPayload, signal?: AbortSignal): Promise<ProposalOutcome> {
+  async propose(
+    payload: ProposalPayload,
+    signal?: AbortSignal,
+    conversationId: string = MAIN_CONVERSATION_ID
+  ): Promise<ProposalOutcome> {
+    const entry = this.createPending(payload, conversationId)
+    return new Promise<ProposalOutcome>((resolve) => {
+      entry.resolve = resolve
+      if (signal) {
+        const onAbort = (): void => {
+          this.cancelOne(entry, '生成已取消，变更未生效。')
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        entry.detachAbort = () => signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) onAbort()
+      }
+    })
+  }
+
+  /**
+   * 界面纸面确认框入口：做同样的校验、生成同样的待确认变更，
+   * 但不等待确认结果；确认 / 取消仍走 confirm / reject。
+   */
+  proposeFromUi(payload: ProposalPayload): ProposalView {
+    return cloneProposal(this.createPending(payload, UI_PROPOSAL_CONVERSATION_ID).view)
+  }
+
+  private createPending(payload: ProposalPayload, conversationId: string): PendingProposal {
     if (this.pending.size > 0) {
       throw new Error('已有待确认的变更，请先在确认面板处理它，再发起新的变更。')
     }
@@ -153,6 +245,7 @@ export class ProposalService {
     const preview = this.buildPreview(payload)
     const view: ProposalView = {
       id: `proposal-${randomUUID()}`,
+      conversationId,
       kind: payload.kind,
       title: preview.title,
       summary: preview.summary,
@@ -163,33 +256,21 @@ export class ProposalService {
       resolvedAt: null,
       resultText: null
     }
-
-    const outcome = new Promise<ProposalOutcome>((resolve) => {
-      const entry: PendingProposal = {
-        view,
-        payload,
-        resolve,
-        settled: false,
-        detachAbort: null
-      }
-
-      this.pending.set(view.id, entry)
-      this.emitSnapshot()
-      console.log(
-        `[raya:org] proposal pending id=${view.id} kind=${view.kind} title=${view.title}`
-      )
-
-      if (signal) {
-        const onAbort = (): void => {
-          this.cancelOne(entry, '生成已取消，变更未生效。')
-        }
-        signal.addEventListener('abort', onAbort, { once: true })
-        entry.detachAbort = () => signal.removeEventListener('abort', onAbort)
-        if (signal.aborted) onAbort()
-      }
-    })
-
-    return outcome
+    const entry: PendingProposal = {
+      view,
+      payload,
+      resolve: null,
+      settled: false,
+      restored: false,
+      detachAbort: null
+    }
+    this.persist(entry.view, entry.payload)
+    this.pending.set(view.id, entry)
+    this.emitSnapshot()
+    console.log(
+      `[raya:org] proposal pending id=${view.id} kind=${view.kind} title=${view.title}`
+    )
+    return entry
   }
 
   async confirm(proposalId: string): Promise<ProposalView> {
@@ -203,16 +284,18 @@ export class ProposalService {
     view.resolvedAt = new Date().toISOString()
 
     try {
-      const applied = this.applyPayload(entry.payload)
+      // 确认时重新校验当前状态；过期或目标已不在则安全失败，绝不悄悄生效。
+      this.buildPreview(entry.payload)
+      const applied = await this.applyPayload(entry.payload)
       const resultText = applied.text
       view.status = 'applied'
       view.resultText = resultText
+      this.persistSafely(view, entry.payload)
       this.recent.unshift(view)
-      this.trimRecent()
       this.emitSnapshot()
       console.log(`[raya:org] proposal applied id=${view.id} kind=${view.kind}: ${resultText}`)
       try {
-        this.onApplied(entry.payload, applied.affectedOrganizationIds)
+        await this.onApplied(entry.payload, applied)
       } catch (error) {
         console.error('[raya:org] onApplied failed', error)
       }
@@ -227,8 +310,8 @@ export class ProposalService {
       const detail = error instanceof Error ? error.message : String(error)
       view.status = 'failed'
       view.resultText = `执行失败：${detail}`
+      this.persistSafely(view, entry.payload)
       this.recent.unshift(view)
-      this.trimRecent()
       this.emitSnapshot()
       console.error(`[raya:org] proposal failed id=${view.id}: ${detail}`)
       this.settle(entry, {
@@ -251,8 +334,8 @@ export class ProposalService {
     view.status = 'rejected'
     view.resolvedAt = new Date().toISOString()
     view.resultText = '用户拒绝，变更未生效。'
+    this.persistSafely(view, entry.payload)
     this.recent.unshift(view)
-    this.trimRecent()
     this.emitSnapshot()
     console.log(`[raya:org] proposal rejected id=${view.id} kind=${view.kind}`)
     this.settle(entry, {
@@ -282,8 +365,8 @@ export class ProposalService {
     entry.view.status = 'cancelled'
     entry.view.resolvedAt = new Date().toISOString()
     entry.view.resultText = reason
+    this.persistSafely(entry.view, entry.payload)
     this.recent.unshift(entry.view)
-    this.trimRecent()
     entry.detachAbort?.()
     entry.detachAbort = null
     this.settle(entry, {
@@ -296,16 +379,139 @@ export class ProposalService {
     console.log(`[raya:org] proposal cancelled id=${entry.view.id}: ${reason}`)
   }
 
+  /**
+   * 「新对话」或配置重置清掉该会话消息时，同步清除该会话全部确认卡片
+   * （含待确认与历史卡），避免重启后幽灵卡片出现。
+   */
+  clearForConversation(conversationId: string): void {
+    const pending = Array.from(this.pending.values()).filter(
+      (entry) => entry.view.conversationId === conversationId
+    )
+    for (const entry of pending) {
+      if (entry.settled || entry.view.status !== 'pending') {
+        this.pending.delete(entry.view.id)
+        continue
+      }
+      entry.detachAbort?.()
+      entry.detachAbort = null
+      this.pending.delete(entry.view.id)
+      entry.view.status = 'cancelled'
+      entry.view.resolvedAt = new Date().toISOString()
+      entry.view.resultText = '会话已重新开始，未处理的变更已清除。'
+      this.settle(entry, {
+        status: 'cancelled',
+        message: entry.view.resultText,
+        proposal: cloneProposal(entry.view),
+        isError: true
+      })
+    }
+    const kept = this.recent.filter((view) => view.conversationId !== conversationId)
+    this.recent.length = 0
+    this.recent.push(...kept)
+    this.repo.clearProposals(conversationId)
+    this.emitSnapshot()
+    console.log(`[raya:org] proposals cleared conversation=${conversationId}`)
+  }
+
   private settle(entry: PendingProposal, outcome: ProposalOutcome): void {
     if (entry.settled) return
     entry.settled = true
-    entry.resolve(outcome)
+    entry.resolve?.(outcome)
   }
 
-  private trimRecent(): void {
-    if (this.recent.length > MAX_RECENT) {
-      this.recent.length = MAX_RECENT
+  private persist(view: ProposalView, payload: ProposalPayload): void {
+    // 模型设置里的密钥只在内存中随载荷流转，写盘前必须剔除（含操作载荷里的 apiKey）。
+    const safePayload: ProposalPayload =
+      payload.kind === 'model_settings'
+        ? { ...payload, input: stripModelSettingKeys(payload.input) }
+        : payload
+    this.repo.upsertProposal({
+      id: view.id,
+      conversationId: view.conversationId,
+      kind: view.kind,
+      title: view.title,
+      summary: view.summary,
+      changes: view.changes,
+      warnings: view.warnings,
+      payloadJson: JSON.stringify(safePayload),
+      status: view.status,
+      createdAt: view.createdAt,
+      resolvedAt: view.resolvedAt,
+      resultText: view.resultText
+    })
+  }
+
+  private persistSafely(view: ProposalView, payload: ProposalPayload): void {
+    try {
+      this.persist(view, payload)
+    } catch (error) {
+      console.error(`[raya:org] persist proposal failed id=${view.id}`, error)
     }
+  }
+
+  /**
+   * 从 SQLite 恢复确认卡片。只重建 UI / 待确认状态，绝不自动 apply。
+   */
+  private restoreFromStore(): void {
+    let records: ProposalRecord[] = []
+    try {
+      records = this.repo.listProposals()
+    } catch (error) {
+      console.error('[raya:org] list proposals for restore failed', error)
+      return
+    }
+
+    const settled: ProposalView[] = []
+    for (const record of records) {
+      const view = viewFromRecord(record)
+      if (record.status !== 'pending') {
+        settled.push(view)
+        continue
+      }
+
+      const payload = parsePayload(record.payloadJson)
+      if (!payload) {
+        view.status = 'failed'
+        view.resolvedAt = view.resolvedAt ?? new Date().toISOString()
+        view.resultText = '恢复失败：变更数据已损坏，未执行任何修改。'
+        try {
+          this.repo.upsertProposal({
+            ...record,
+            status: view.status,
+            resolvedAt: view.resolvedAt,
+            resultText: view.resultText
+          })
+        } catch (error) {
+          console.error(`[raya:org] mark corrupt proposal failed id=${view.id}`, error)
+        }
+        settled.push(view)
+        console.error(`[raya:org] skipped corrupt pending proposal id=${view.id}`)
+        continue
+      }
+
+      this.pending.set(view.id, {
+        view,
+        payload,
+        resolve: null,
+        settled: true,
+        restored: true,
+        detachAbort: null
+      })
+      console.log(
+        `[raya:org] restored pending proposal id=${view.id} kind=${view.kind} title=${view.title}`
+      )
+    }
+
+    settled.sort((a, b) => {
+      const ta = new Date(a.resolvedAt ?? a.createdAt).getTime()
+      const tb = new Date(b.resolvedAt ?? b.createdAt).getTime()
+      return tb - ta
+    })
+    this.recent.length = 0
+    this.recent.push(...settled)
+    console.log(
+      `[raya:org] restored proposals pending=${this.pending.size} recent=${this.recent.length}`
+    )
   }
 
   private buildPreview(payload: ProposalPayload): Preview {
@@ -320,6 +526,156 @@ export class ProposalService {
         return this.previewCreateOrganization(payload.input)
       case 'update_organization':
         return this.previewUpdateOrganization(payload.input)
+      case 'move_member':
+        return this.previewMoveMember(payload.input)
+      case 'copy_member':
+        return this.previewCopyMember(payload.input)
+      case 'delete_member':
+        return this.previewDeleteMember(payload.input)
+      case 'copy_organization':
+        return this.previewCopyOrganization(payload.input)
+      case 'delete_organization':
+        return this.previewDeleteOrganization(payload.input)
+      case 'model_settings': {
+        if (!this.modelSettings) throw new Error('模型设置服务尚未初始化。')
+        return this.modelSettings.preview(payload.input)
+      }
+      case 'grant_app':
+        return this.previewGrantApp(payload.input)
+      case 'revoke_app':
+        return this.previewRevokeApp(payload.input)
+      case 'create_app':
+        return this.previewBindApp(payload.input, 'create_app')
+      case 'update_app':
+        return this.previewBindApp(payload.input, 'update_app')
+    }
+  }
+
+  private resolveAppRef(ref: string) {
+    const text = (ref ?? '').trim()
+    const app =
+      this.repo.getApp(text) ??
+      this.repo.getAppByCommand(text) ??
+      this.repo.listApps().find((item) => item.name === text) ??
+      null
+    if (!app) throw new Error(`找不到应用「${text}」。`)
+    return app
+  }
+
+  private resolveBotRef(ref: string) {
+    const text = (ref ?? '').trim()
+    const base = this.repo.getSnapshotBase()
+    const bot =
+      [
+        base.mainBot,
+        base.appDevBot,
+        ...base.unassignedBots,
+        ...base.organizations.flatMap((org) => org.bots)
+      ].find((item) => item.id === text || item.name === text) ?? null
+    if (!bot) throw new Error(`找不到 bot「${text}」。`)
+    return bot
+  }
+
+  private previewGrantApp(input: GrantAppInput): Preview {
+    const app = this.resolveAppRef(input.appId)
+    const bot = this.resolveBotRef(input.botId)
+    if (app.status !== 'active') throw new Error(`应用「${app.name}」已停用，不能开通。`)
+    const registration = this.repo
+      .listAppRegistrations(app.id)
+      .find((item) => item.botId === bot.id)
+    if (registration?.status === 'active') {
+      throw new Error(`「${bot.name}」已经开通了应用「${app.name}」。`)
+    }
+    return {
+      title: `开通应用：${app.name} → ${bot.name}`,
+      summary: `给「${bot.name}」开通应用「${app.name}」（命令 ${app.command}）。`,
+      changes: [
+        { label: '应用', before: null, after: `${app.name}（${app.command}）` },
+        { label: 'Bot', before: null, after: bot.name },
+        { label: '状态', before: '未开通', after: '已开通' }
+      ],
+      warnings: [
+        '确认后才会写入本地 SQLite；拒绝不会修改任何数据。',
+        '开通关系只作用于这个 bot，不会自动共享给同角色或其他 bot。'
+      ]
+    }
+  }
+
+  private previewRevokeApp(input: RevokeAppInput): Preview {
+    const app = this.resolveAppRef(input.appId)
+    const bot = this.resolveBotRef(input.botId)
+    const registration = this.repo
+      .listAppRegistrations(app.id)
+      .find((item) => item.botId === bot.id)
+    if (!registration || registration.status !== 'active') {
+      throw new Error(`「${bot.name}」当前没有开通应用「${app.name}」。`)
+    }
+    if (app.kind === 'official' && bot.isMain) {
+      throw new Error('Main bot 必须保留官方 raya 应用，不能移除。')
+    }
+    return {
+      title: `移除应用：${app.name} ← ${bot.name}`,
+      summary: `取消「${bot.name}」对应用「${app.name}」（命令 ${app.command}）的注册。`,
+      changes: [
+        { label: '应用', before: `${app.name}（${app.command}）`, after: '移除注册' },
+        { label: 'Bot', before: null, after: bot.name },
+        { label: '状态', before: '已开通', after: '未开通' }
+      ],
+      warnings: [
+        '确认后才会写入本地 SQLite；拒绝不会修改任何数据。',
+        '取消注册后，该 bot 的执行器会立即拒绝调用这个应用。'
+      ]
+    }
+  }
+
+  private requireCustomApps(): CustomAppService {
+    if (!this.customApps) throw new Error('受控应用服务尚未初始化，不能登记自定义应用。')
+    return this.customApps
+  }
+
+  private previewBindApp(input: AppBindingInput, mode: 'create_app' | 'update_app'): Preview {
+    this.requireCustomApps()
+    const appId = (input.appId ?? '').trim()
+    if (!appId) throw new Error('应用 id 不能为空。')
+    const existing = this.repo.getApp(appId)
+    if (mode === 'create_app' && existing) {
+      throw new Error(`应用「${appId}」已经登记；更新实现请使用 update_app。`)
+    }
+    if (mode === 'update_app') {
+      if (!existing) throw new Error(`要更新的应用「${appId}」尚未登记。`)
+      if (existing.kind !== 'custom') throw new Error('官方 raya 应用不能通过自定义应用入口更新。')
+    }
+    const manifest = normalizeManifest(appId, input.manifest)
+    if (manifestHashOf(manifest) !== input.manifestHash) {
+      throw new Error('应用清单快照与哈希不一致，请重新读取清单后再发起。')
+    }
+    const owner = this.repo.getAppByCommand(manifest.command)
+    if (owner && owner.id !== appId) {
+      throw new Error(`命令名「${manifest.command}」已被应用「${owner.name}」占用。`)
+    }
+    const action = mode === 'create_app' ? '新建应用' : '更新应用'
+    return {
+      title: `${action}：${manifest.name}`,
+      summary:
+        mode === 'create_app'
+          ? `把受控目录 ${appId} 中的 CLI 注册为应用「${manifest.name}」（命令 ${manifest.command}）。`
+          : `用受控目录 ${appId} 中的最新清单更新应用「${manifest.name}」的登记。`,
+      changes: [
+        { label: '操作', before: null, after: action },
+        { label: '应用 id', before: null, after: appId },
+        { label: '名称', before: existing?.name ?? null, after: manifest.name },
+        { label: '命令', before: existing?.command ?? null, after: manifest.command },
+        { label: '一句话用途', before: existing?.description ?? null, after: manifest.description },
+        { label: '入口', before: existing?.entry ?? null, after: `custom:${appId} / ${manifest.entry}` },
+        { label: '版本', before: existing?.version ?? null, after: manifest.version }
+      ],
+      warnings: [
+        '确认后才写入应用登记；拒绝不会修改任何数据。',
+        '不会自动给任何 bot 开通这个应用；需要由 Main bot 另行发起开通确认。',
+        mode === 'update_app'
+          ? '更新登记不会改变已有的开通关系，除非之后删除该应用。'
+          : '应用目录中的文件已经由「应用开发」bot 写好，确认只登记入口。'
+      ]
     }
   }
 
@@ -328,9 +684,9 @@ export class ProposalService {
     const organizationId =
       input.organizationId === undefined ? this.repo.getCurrentOrganizationId() : input.organizationId
     const organization = organizationId ? this.repo.getOrganization(organizationId) : null
-    if (organizationId && !organization) throw new Error('指定的组织不存在。')
+    if (organizationId && !organization) throw new Error('指定的团队不存在。')
     if (organization && organization.bots.some((bot) => bot.name === name)) {
-      throw new Error(`组织内已存在同名 bot：「${name}」。`)
+      throw new Error(`团队内已存在同名 bot：「${name}」。`)
     }
 
     const changes: ProposalChange[] = [
@@ -346,7 +702,7 @@ export class ProposalService {
         after: requireText(input.responsibilities, '职责说明')
       },
       {
-        label: '所属组织',
+        label: '所属团队',
         before: null,
         after: organization ? organization.name : '未分配'
       }
@@ -356,7 +712,7 @@ export class ProposalService {
       title: `创建 Bot：${name}`,
       summary: organization
         ? `在「${organization.name}」中创建一个新 bot。`
-        : '创建一个不属于任何组织的 bot（后续可用作新组织的 Chief 或成员）。',
+        : '创建一个不属于任何团队的 bot（后续可用作新团队的 Chief 或成员）。',
       changes,
       warnings: [
         '确认后会写入本地 SQLite；bot 会立即出现在列表中。',
@@ -368,7 +724,10 @@ export class ProposalService {
   private previewUpdateBot(input: UpdateBotInput): Preview {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要修改的 bot 不存在。')
-    if (bot.isMain) throw new Error('Main bot 是系统内置角色，不能通过组织管理工具修改。')
+    if (bot.isMain) throw new Error('Main bot 是系统内置角色，不能通过团队管理工具修改。')
+    if (bot.id === APP_DEV_BOT_ID) {
+      throw new Error('「应用开发」是系统内置 bot，不能通过团队管理工具修改。')
+    }
 
     const nextName = input.name === undefined ? bot.name : requireText(input.name, 'bot 名称')
     const nextTitle =
@@ -386,24 +745,24 @@ export class ProposalService {
 
     if (input.organizationId !== undefined && input.organizationId !== bot.organizationId) {
       if (bot.isChief) {
-        throw new Error('Chief 不能直接更换所属组织，请先通过「修改组织」调整 Chief。')
+        throw new Error('Chief 不能直接更换所属团队，请先通过「修改团队」调整 Chief。')
       }
       if (input.organizationId === null) {
         nextOrganizationId = null
-        pushChange(changes, '所属组织', this.organizationName(bot.organizationId), '未分配')
+        pushChange(changes, '所属团队', this.organizationName(bot.organizationId), '未分配')
       } else {
         if (bot.organizationId !== null) {
           throw new Error(
-            `「${bot.name}」已属于其他组织。本阶段不支持跨组织移动 bot，请先在原组织中移除。`
+            `「${bot.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先在原团队中移除。`
           )
         }
         const target = this.repo.getOrganization(input.organizationId)
-        if (!target) throw new Error('目标组织不存在。')
+        if (!target) throw new Error('目标团队不存在。')
         if (target.bots.some((item) => item.name === nextName)) {
-          throw new Error(`目标组织内已存在同名 bot：「${nextName}」。`)
+          throw new Error(`目标团队内已存在同名 bot：「${nextName}」。`)
         }
         nextOrganizationId = target.id
-        pushChange(changes, '所属组织', '未分配', target.name)
+        pushChange(changes, '所属团队', '未分配', target.name)
       }
     }
 
@@ -412,13 +771,13 @@ export class ProposalService {
     if (nextOrganizationId && nextName !== bot.name) {
       const target = this.repo.getOrganization(nextOrganizationId)
       if (target?.bots.some((item) => item.id !== bot.id && item.name === nextName)) {
-        throw new Error(`组织内已存在同名 bot：「${nextName}」。`)
+        throw new Error(`团队内已存在同名 bot：「${nextName}」。`)
       }
     }
 
     const warnings: string[] = ['确认后才会写入本地 SQLite，拒绝不会修改任何数据。']
     if (bot.isChief && (nextName !== bot.name || nextResponsibilities !== bot.responsibilities)) {
-      warnings.push('这是组织 Chief；确认后该组织 Chief 的现有会话会重置，下次进入时使用新配置。')
+      warnings.push('这是团队 Chief；确认后该团队 Chief 的现有会话会重置，下次进入时使用新配置。')
     }
 
     return {
@@ -433,22 +792,17 @@ export class ProposalService {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要删除的 bot 不存在。')
     if (bot.isMain) throw new Error('不能删除 Main bot。')
+    if (bot.id === APP_DEV_BOT_ID) throw new Error('不能删除「应用开发」系统 bot。')
     if (bot.isChief) {
       throw new Error(
-        `「${bot.name}」是所属组织的 Chief，不能直接删除。请先修改该组织的 Chief，再删除这个 bot。`
+        `「${bot.name}」是所属团队的 Chief，不能直接删除。请先修改该团队的 Chief，再删除这个 bot。`
       )
     }
 
-    let edgeCount = 0
     let organizationName = '未分配'
     if (bot.organizationId) {
       const organization = this.repo.getOrganization(bot.organizationId)
-      if (organization) {
-        organizationName = organization.name
-        edgeCount = organization.edges.filter(
-          (edge) => edge.fromBotId === bot.id || edge.toBotId === bot.id
-        ).length
-      }
+      if (organization) organizationName = organization.name
     }
 
     return {
@@ -456,53 +810,44 @@ export class ProposalService {
       summary: `从「${organizationName}」删除 bot「${bot.name}」。`,
       changes: [
         { label: '删除 Bot', before: `${bot.name}（${bot.title}）`, after: '删除' },
-        { label: '所属组织', before: organizationName, after: '—' },
-        {
-          label: '关联派发关系',
-          before: `${edgeCount} 条`,
-          after: '一并删除'
-        }
+        { label: '所属团队', before: organizationName, after: '—' }
       ],
       warnings: [
-        '删除后不可恢复；该 bot 的派发关系会一并删除。',
+        '删除后不可恢复。',
         input.reason ? `Main bot 给出的原因：${input.reason}` : 'Main bot 未提供删除原因。'
       ]
     }
   }
 
   private previewCreateOrganization(input: CreateOrganizationInput): Preview {
-    const name = requireText(input.name, '组织名称')
+    const name = requireText(input.name, '团队名称')
     const existing = this.repo.listOrganizations().find((org) => org.name === name)
-    if (existing) throw new Error(`已存在同名组织：「${name}」。`)
+    if (existing) throw new Error(`已存在同名团队：「${name}」。`)
+
+    if ((input.dispatchEdges ?? []).length > 0) {
+      throw new Error('已不再支持配置成员之间的派发边。团队内只有 Chief 可以向其他成员派发。')
+    }
 
     const hasExistingChief = Boolean(input.existingChiefBotId)
     const hasNewChief = Boolean(input.newChief)
     if (hasExistingChief === hasNewChief) {
-      throw new Error('创建组织时必须且只能指定一种 Chief：已有 bot 或新建 bot。')
-    }
-
-    const byId = new Map<string, BotRefLike>()
-    const byName = new Map<string, BotRefLike>()
-    const addCandidate = (bot: BotRefLike): void => {
-      byId.set(bot.id, bot)
-      byName.set(bot.name, bot)
+      throw new Error('创建团队时必须且只能指定一种 Chief：已有 bot 或新建 bot。')
     }
 
     let chiefLabel: string
     if (input.existingChiefBotId) {
       const chief = this.repo.getBot(input.existingChiefBotId)
       if (!chief) throw new Error('指定的 Chief bot 不存在。')
-      if (chief.isMain) throw new Error('Main bot 不能作为组织 Chief。')
+      if (chief.isMain) throw new Error('Main bot 不能作为团队 Chief。')
+      if (chief.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能作为团队 Chief。')
       if (chief.organizationId !== null) {
         throw new Error(
-          `「${chief.name}」已属于其他组织。本阶段不支持跨组织移动 bot，请先把它从原组织移除。`
+          `「${chief.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
         )
       }
-      addCandidate(chief)
       chiefLabel = `${chief.name}（已有未分配 bot）`
     } else {
       const draft = normalizeDraft(input.newChief!, 'Chief ')
-      addCandidate({ id: 'new:chief', name: draft.name })
       chiefLabel = `${draft.name}（新建）`
     }
 
@@ -510,36 +855,33 @@ export class ProposalService {
     const memberNames = new Set<string>([chiefLabel.replace(/（.*?）$/, '')])
     for (const rawDraft of input.newMembers ?? []) {
       const draft = normalizeDraft(rawDraft, '成员')
-      if (memberNames.has(draft.name)) throw new Error(`组织内 bot 名称重复：「${draft.name}」。`)
+      if (memberNames.has(draft.name)) throw new Error(`团队内 bot 名称重复：「${draft.name}」。`)
       memberNames.add(draft.name)
-      addCandidate({ id: `new:member:${draft.name}`, name: draft.name })
       memberLabels.push(`${draft.name}（新建）`)
     }
 
     for (const memberId of Array.from(new Set(input.existingMemberBotIds ?? []))) {
       const member = this.repo.getBot(memberId)
       if (!member) throw new Error('指定的成员 bot 不存在。')
-      if (member.isMain) throw new Error('Main bot 不能作为组织成员。')
+      if (member.isMain) throw new Error('Main bot 不能作为团队成员。')
+      if (member.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能作为团队成员。')
       if (member.organizationId !== null) {
         throw new Error(
-          `「${member.name}」已属于其他组织。本阶段不支持跨组织移动 bot，请先把它从原组织移除。`
+          `「${member.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
         )
       }
-      if (memberNames.has(member.name)) throw new Error(`组织内 bot 名称重复：「${member.name}」。`)
+      if (memberNames.has(member.name)) throw new Error(`团队内 bot 名称重复：「${member.name}」。`)
       memberNames.add(member.name)
-      addCandidate(member)
       memberLabels.push(`${member.name}（已有未分配 bot）`)
     }
 
-    const edgeLabels = formatEdges(input.dispatchEdges ?? [], byId, byName, '派发关系')
-
     return {
-      title: `创建组织：${name}`,
-      summary: `创建一个新组织，并指定 Chief、成员与派发关系。`,
+      title: `创建团队：${name}`,
+      summary: `创建一个新团队，并指定 Chief 与成员。`,
       changes: [
-        { label: '组织名称', before: null, after: name },
+        { label: '团队名称', before: null, after: name },
         {
-          label: '组织说明',
+          label: '团队说明',
           before: null,
           after: input.description?.trim() || '（未填写）'
         },
@@ -548,63 +890,59 @@ export class ProposalService {
           label: '其他成员',
           before: null,
           after: memberLabels.length > 0 ? memberLabels.join('、') : '（仅 Chief）'
-        },
-        {
-          label: '派发关系',
-          before: null,
-          after:
-            edgeLabels.length > 0
-              ? edgeLabels.join('；')
-              : '未设置（Chief 仍可按规则向任意成员派发）'
         }
       ],
       warnings: [
-        '确认后会创建组织并写入本地 SQLite，所有新 bot 会同时落库。',
-        '组织之间不能互相派发；派发关系只在本组织内生效。',
-        '一个 bot 同一时间只能属于一个组织。'
+        '确认后会创建团队并写入本地 SQLite，所有新 bot 会同时落库。',
+        '团队之间不能互相派发。团队内只有 Chief 可以向其他成员派发，不再配置成员派发边。',
+        '一个 bot 同一时间只能属于一个团队。'
       ]
     }
   }
 
   private previewUpdateOrganization(input: UpdateOrganizationInput): Preview {
+    if ((input.addDispatchEdges ?? []).length > 0 || (input.removeDispatchEdges ?? []).length > 0) {
+      throw new Error('已不再支持配置成员之间的派发边。团队内只有 Chief 可以向其他成员派发。')
+    }
     const organization = this.repo.getOrganization(input.organizationId)
-    if (!organization) throw new Error('要修改的组织不存在。')
+    if (!organization) throw new Error('要修改的团队不存在。')
 
     const currentChief = organization.bots.find((bot) => bot.isChief)
-    if (!currentChief) throw new Error('组织缺少 Chief，数据不完整。')
+    if (!currentChief) throw new Error('团队缺少 Chief，数据不完整。')
 
     const nextName =
-      input.name === undefined ? organization.name : requireText(input.name, '组织名称')
+      input.name === undefined ? organization.name : requireText(input.name, '团队名称')
     const nextDescription =
       input.description === undefined ? organization.description : input.description.trim()
     if (nextName !== organization.name) {
       const duplicate = this.repo
         .listOrganizations()
         .some((org) => org.id !== organization.id && org.name === nextName)
-      if (duplicate) throw new Error(`已存在同名组织：「${nextName}」。`)
+      if (duplicate) throw new Error(`已存在同名团队：「${nextName}」。`)
     }
 
     let nextChief = currentChief
     if (input.chiefBotId !== undefined && input.chiefBotId !== currentChief.id) {
       const candidate = organization.bots.find((bot) => bot.id === input.chiefBotId)
-      if (!candidate) throw new Error('新的 Chief 必须是当前组织的成员。')
+      if (!candidate) throw new Error('新的 Chief 必须是当前团队的成员。')
       nextChief = candidate
     }
 
     const addMembers = Array.from(new Set(input.addMemberBotIds ?? [])).map((id) => {
       const bot = this.repo.getBot(id)
-      if (!bot) throw new Error('要加入组织的 bot 不存在。')
-      if (bot.isMain) throw new Error('Main bot 不能加入组织。')
+      if (!bot) throw new Error('要加入团队的 bot 不存在。')
+      if (bot.isMain) throw new Error('Main bot 不能加入团队。')
+      if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能加入团队。')
       if (bot.organizationId !== null) {
-        throw new Error(`「${bot.name}」已属于其他组织，本阶段不支持从其他组织移入。`)
+        throw new Error(`「${bot.name}」已属于其他团队，本阶段不支持从其他团队移入。`)
       }
       return bot
     })
 
     const removeMembers = Array.from(new Set(input.removeMemberBotIds ?? [])).map((id) => {
       const bot = organization.bots.find((item) => item.id === id)
-      if (!bot) throw new Error('要移出组织的 bot 不属于这个组织。')
-      if (bot.id === nextChief.id) throw new Error('不能把 Chief 移出组织，请先更换 Chief。')
+      if (!bot) throw new Error('要移出团队的 bot 不属于这个团队。')
+      if (bot.id === nextChief.id) throw new Error('不能把 Chief 移出团队，请先更换 Chief。')
       return bot
     })
 
@@ -614,14 +952,14 @@ export class ProposalService {
     for (const bot of organization.bots) {
       if (removedIds.has(bot.id)) continue
       if (finalNames.has(bot.name)) {
-        throw new Error(`组织内 bot 名称重复：「${bot.name}」。`)
+        throw new Error(`团队内 bot 名称重复：「${bot.name}」。`)
       }
       finalNames.add(bot.name)
       finalBots.set(bot.id, bot)
     }
     for (const bot of addMembers) {
       if (finalNames.has(bot.name)) {
-        throw new Error(`组织内 bot 名称重复：「${bot.name}」。`)
+        throw new Error(`团队内 bot 名称重复：「${bot.name}」。`)
       }
       finalNames.add(bot.name)
       finalBots.set(bot.id, bot)
@@ -631,49 +969,9 @@ export class ProposalService {
     }
     finalBots.set(nextChief.id, { ...nextChief, isChief: true })
 
-    const finalById = new Map<string, BotRefLike>(
-      Array.from(finalBots.values()).map((bot) => [bot.id, { id: bot.id, name: bot.name }])
-    )
-    const finalByName = new Map<string, BotRefLike>(
-      Array.from(finalBots.values()).map((bot) => [bot.name, { id: bot.id, name: bot.name }])
-    )
-
-    const addEdgeLabels = formatEdges(
-      input.addDispatchEdges ?? [],
-      finalById,
-      finalByName,
-      '新增派发关系'
-    )
-    for (const edge of input.addDispatchEdges ?? []) {
-      const from = resolveRef(edge.from, finalById, finalByName, '新增派发关系')
-      const to = resolveRef(edge.to, finalById, finalByName, '新增派发关系')
-      if (
-        organization.edges.some(
-          (item) => item.fromBotId === from.id && item.toBotId === to.id
-        )
-      ) {
-        throw new Error(`派发关系「${from.name} → ${to.name}」已经存在。`)
-      }
-    }
-
-    const removeEdgeLabels = formatEdges(
-      input.removeDispatchEdges ?? [],
-      finalById,
-      finalByName,
-      '删除派发关系'
-    )
-    for (const edge of input.removeDispatchEdges ?? []) {
-      const from = resolveRef(edge.from, finalById, finalByName, '删除派发关系')
-      const to = resolveRef(edge.to, finalById, finalByName, '删除派发关系')
-      const exists = organization.edges.some(
-        (item) => item.fromBotId === from.id && item.toBotId === to.id
-      )
-      if (!exists) throw new Error(`要删除的派发关系「${from.name} → ${to.name}」不存在。`)
-    }
-
     const changes: ProposalChange[] = []
-    pushChange(changes, '组织名称', organization.name, nextName)
-    pushChange(changes, '组织说明', organization.description, nextDescription || '（空）')
+    pushChange(changes, '团队名称', organization.name, nextName)
+    pushChange(changes, '团队说明', organization.description, nextDescription || '（空）')
     if (nextChief.id !== currentChief.id) {
       changes.push({
         label: 'Chief',
@@ -695,46 +993,190 @@ export class ProposalService {
         after: '未分配'
       })
     }
-    if (addEdgeLabels.length > 0) {
-      changes.push({ label: '新增派发关系', before: null, after: addEdgeLabels.join('；') })
-    }
-    if (removeEdgeLabels.length > 0) {
-      changes.push({ label: '删除派发关系', before: removeEdgeLabels.join('；'), after: '—' })
-    }
 
     if (changes.length === 0) throw new Error('没有检测到需要修改的内容。')
 
     const warnings: string[] = ['确认后才会写入本地 SQLite，拒绝不会修改任何数据。']
     if (nextChief.id !== currentChief.id) {
-      warnings.push('更换 Chief 后，该组织 Chief 的现有会话会重置；旧 Chief 会作为普通成员保留。')
-    }
-    if (removeMembers.length > 0) {
-      warnings.push('移出成员会同时删除该 bot 相关的派发关系。')
+      warnings.push('更换 Chief 后，该团队 Chief 的现有会话会重置；旧 Chief 会作为普通成员保留。')
     }
 
     return {
-      title: `修改组织：${organization.name}`,
+      title: `修改团队：${organization.name}`,
       summary: `调整「${organization.name}」的配置。`,
       changes,
       warnings
     }
   }
 
-  private organizationName(organizationId: string | null): string {
-    if (!organizationId) return '未分配'
-    return this.repo.getOrganization(organizationId)?.name ?? '未知组织'
+  private previewMoveMember(input: MoveMemberInput): Preview {
+    const bot = this.repo.getBot(input.botId)
+    if (!bot) throw new Error('要移动的成员不存在。')
+    if (bot.isMain || bot.isChief) {
+      throw new Error(`「${bot.name}」是 Main bot 或 Chief，不能单独移动；只能复制或删除整个团队。`)
+    }
+    if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能移动。')
+    if (!bot.organizationId) throw new Error(`「${bot.name}」还没有所属团队，不能移动。`)
+    if (bot.organizationId === input.toOrganizationId) throw new Error('目标团队不能是当前团队。')
+    const from = this.repo.getOrganization(bot.organizationId)
+    const target = this.repo.getOrganization(input.toOrganizationId)
+    if (!from || !target) throw new Error('原团队或目标团队不存在。')
+    this.assertNoUnarchivedTasks(bot, '移动')
+    if (target.bots.some((item) => item.name === bot.name)) {
+      throw new Error(`目标团队「${target.name}」已有同名成员「${bot.name}」，请先改名。`)
+    }
+
+    return {
+      title: `移动成员：${bot.name}`,
+      summary: `将「${bot.name}」从「${from.name}」移至「${target.name}」。`,
+      changes: [
+        { label: '成员', before: null, after: bot.name },
+        { label: '原团队', before: from.name, after: '—' },
+        { label: '目标团队', before: null, after: target.name }
+      ],
+      warnings: [
+        '历史归档留在原团队，目标团队只会多一名成员。',
+        '确认后才会写入本地 SQLite，拒绝不会修改任何数据。'
+      ]
+    }
   }
 
-  private applyPayload(payload: ProposalPayload): {
-    text: string
-    affectedOrganizationIds: string[]
-  } {
+  private previewCopyMember(input: CopyMemberInput): Preview {
+    const bot = this.repo.getBot(input.botId)
+    if (!bot) throw new Error('要复制的成员不存在。')
+    if (bot.isMain || bot.isChief) {
+      throw new Error(`「${bot.name}」是 Main bot 或 Chief，不能单独复制；只能复制整个团队。`)
+    }
+    if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能复制。')
+    const target = this.repo.getOrganization(input.toOrganizationId)
+    if (!target) throw new Error('目标团队不存在。')
+    const name = requireText(input.name, '新成员名称')
+    const duplicate = target.bots.some((item) => item.name === name)
+    const warnings = [
+      '会在目标团队生成一名新成员，不带走任务。',
+      '只复制角色资料，不会复制会话或任务。'
+    ]
+    if (duplicate) warnings.unshift(`「${target.name}」里已有同名成员「${name}」，可以改名后再复制。`)
+
+    return {
+      title: `复制成员：${bot.name}`,
+      summary: `将「${bot.name}」复制到「${target.name}」。`,
+      changes: [
+        { label: '原成员', before: null, after: bot.name },
+        { label: '新成员名称', before: null, after: name },
+        { label: '目标团队', before: null, after: target.name }
+      ],
+      warnings
+    }
+  }
+
+  private previewDeleteMember(input: DeleteMemberInput): Preview {
+    const bot = this.repo.getBot(input.botId)
+    if (!bot) throw new Error('要删除的成员不存在。')
+    if (bot.isMain || bot.isChief) {
+      throw new Error(`「${bot.name}」是 Main bot 或 Chief，不能单独删除；只能删除整个团队。`)
+    }
+    if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能删除。')
+    this.assertNoUnarchivedTasks(bot, '删除')
+    const organizationName = this.organizationName(bot.organizationId)
+
+    return {
+      title: `删除成员：${bot.name}`,
+      summary: `从「${organizationName}」删除成员「${bot.name}」。`,
+      changes: [
+        { label: '删除成员', before: `${bot.name}（${bot.title}）`, after: '删除' },
+        { label: '所属团队', before: organizationName, after: '—' }
+      ],
+      warnings: [
+        '删除后无法恢复。历史归档会保留，名册里不再出现该成员。',
+        input.reason ? `Main bot 给出的原因：${input.reason}` : '确认后才会写入本地 SQLite，拒绝不会修改任何数据。'
+      ]
+    }
+  }
+
+  private previewCopyOrganization(input: CopyOrganizationInput): Preview {
+    const source = this.repo.getOrganization(input.organizationId)
+    if (!source) throw new Error('要复制的团队不存在。')
+    const name = requireText(input.name, '新团队名称')
+    if (this.repo.listOrganizations().some((org) => org.name === name)) {
+      throw new Error(`已存在同名团队：「${name}」。请换一个名称。`)
+    }
+    const chief = source.bots.find((bot) => bot.isChief)
+    const members = source.bots.filter((bot) => !bot.isChief)
+    return {
+      title: `复制团队：${source.name}`,
+      summary: `复制「${source.name}」的编制，新建团队「${name}」。`,
+      changes: [
+        { label: '新团队名称', before: null, after: name },
+        { label: 'Chief', before: null, after: chief?.name ?? '未识别' },
+        {
+          label: '成员',
+          before: null,
+          after: members.length > 0 ? members.map((bot) => bot.name).join('、') : '（仅 Chief）'
+        }
+      ],
+      warnings: ['会新建一个团队，并把 Chief 和全部成员复制成一套新班子。对话、任务和工作区不会带走。']
+    }
+  }
+
+  private previewDeleteOrganization(input: DeleteOrganizationInput): Preview {
+    const organization = this.repo.getOrganization(input.organizationId)
+    if (!organization) throw new Error('要删除的团队不存在。')
+    const names = organization.bots.map((bot) => bot.name).join('、')
+    const tasks = this.repo.listTasks().filter((task) => task.organizationId === organization.id)
+    const chatCount = tasks.filter((task) => task.dispatcherKind === 'user').length
+    return {
+      title: `删除团队：${organization.name}`,
+      summary: `解散「${organization.name}」，成员、对话、任务和工作区一起去掉。`,
+      changes: [
+        { label: '成员名单', before: null, after: names },
+        {
+          label: '会话与任务',
+          before: null,
+          after: `${chatCount} 轮直达会话、${tasks.length} 项任务`
+        },
+        { label: '工作区', before: null, after: '一并移除' }
+      ],
+      warnings: [
+        '删除后无法恢复。若还想留下某个成员，请先移动或复制出去。',
+        '确认后才会写入本地 SQLite，拒绝不会修改任何数据。'
+      ]
+    }
+  }
+
+  private assertNoUnarchivedTasks(bot: BotRecord, action: string): void {
+    const tasks = this.repo.listTasks().filter(
+      (task) => task.executorBotId === bot.id && task.status !== 'archived'
+    )
+    if (tasks.length === 0) return
+    const working = tasks.filter(
+      (task) => task.status === 'dispatched' || task.status === 'working'
+    ).length
+    const reported = tasks.filter((task) => task.status === 'reported').length
+    const failed = tasks.filter((task) => task.status === 'failed').length
+    const parts = [
+      working ? `${working} 项进行中` : '',
+      reported ? `${reported} 项已汇报未归档` : '',
+      failed ? `${failed} 项失败未归档` : ''
+    ].filter(Boolean)
+    throw new Error(
+      `现在不能${action}「${bot.name}」：还有 ${tasks.length} 项未归档任务（${parts.join('，')}）。请先处理或归档这些任务，再${action}这位成员。`
+    )
+  }
+
+  private organizationName(organizationId: string | null): string {
+    if (!organizationId) return '未分配'
+    return this.repo.getOrganization(organizationId)?.name ?? '未知团队'
+  }
+
+  private async applyPayload(payload: ProposalPayload): Promise<AppliedProposal & { text: string }> {
     switch (payload.kind) {
       case 'create_bot': {
         const bot = this.repo.createBot(payload.input)
         return {
-          text: `已创建 bot「${bot.name}」（${bot.title}），所属组织：${this.organizationName(bot.organizationId)}。`,
-          affectedOrganizationIds: bot.organizationId ? [bot.organizationId] : []
+          text: `已创建 bot「${bot.name}」（${bot.title}），所属团队：${this.organizationName(bot.organizationId)}。`,
+          affectedOrganizationIds: bot.organizationId ? [bot.organizationId] : [],
+          notices: []
         }
       }
       case 'update_bot': {
@@ -744,8 +1186,9 @@ export class ProposalService {
           (id): id is string => Boolean(id)
         )
         return {
-          text: `已更新 bot「${bot.name}」：${bot.title}；所属组织：${this.organizationName(bot.organizationId)}。`,
-          affectedOrganizationIds: Array.from(new Set(affected))
+          text: `已更新 bot「${bot.name}」：${bot.title}；所属团队：${this.organizationName(bot.organizationId)}。`,
+          affectedOrganizationIds: Array.from(new Set(affected)),
+          notices: []
         }
       }
       case 'delete_bot': {
@@ -754,23 +1197,176 @@ export class ProposalService {
         this.repo.deleteBot(payload.input)
         return {
           text: `已删除 bot「${name}」。`,
-          affectedOrganizationIds: bot?.organizationId ? [bot.organizationId] : []
+          affectedOrganizationIds: bot?.organizationId ? [bot.organizationId] : [],
+          notices: []
         }
       }
       case 'create_organization': {
         const organization = this.repo.createOrganization(payload.input)
         const chief = organization.bots.find((bot) => bot.isChief)
         return {
-          text: `已创建组织「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个，派发关系 ${organization.edges.length} 条。`,
-          affectedOrganizationIds: []
+          text: `已创建团队「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个。`,
+          affectedOrganizationIds: [],
+          notices: []
         }
       }
       case 'update_organization': {
         const organization = this.repo.updateOrganization(payload.input)
         const chief = organization.bots.find((bot) => bot.isChief)
         return {
-          text: `已更新组织「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个，派发关系 ${organization.edges.length} 条。`,
-          affectedOrganizationIds: [organization.id]
+          text: `已更新团队「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个。`,
+          affectedOrganizationIds: [organization.id],
+          notices: []
+        }
+      }
+      case 'move_member': {
+        const bot = this.repo.getBot(payload.input.botId)
+        if (!bot || !bot.organizationId) throw new Error('要移动的成员已不存在。')
+        const fromId = bot.organizationId
+        const fromName = this.organizationName(fromId)
+        const to = this.repo.getOrganization(payload.input.toOrganizationId)
+        if (!to) throw new Error('目标团队已不存在。')
+        const name = bot.name
+        this.repo.moveMember(payload.input)
+        return {
+          text: `已将「${fromName}」的 ${name} 移至「${to.name}」。`,
+          affectedOrganizationIds: [fromId, to.id],
+          notices: [
+            {
+              conversationId: `chief:${fromId}`,
+              text: `${name} 已从本团队移至「${to.name}」。`
+            },
+            {
+              conversationId: `chief:${to.id}`,
+              text: `${name} 已从「${fromName}」移入本团队。`
+            },
+            {
+              conversationId: MAIN_CONVERSATION_ID,
+              text: `已将「${fromName}」的 ${name} 移至「${to.name}」。`
+            }
+          ]
+        }
+      }
+      case 'copy_member': {
+        const bot = this.repo.getBot(payload.input.botId)
+        if (!bot) throw new Error('要复制的成员已不存在。')
+        const created = this.repo.copyMember(payload.input)
+        return {
+          text: `已将「${bot.name}」复制到「${this.organizationName(created.organizationId)}」，新成员名为「${created.name}」。`,
+          affectedOrganizationIds: created.organizationId ? [created.organizationId] : [],
+          notices: []
+        }
+      }
+      case 'delete_member': {
+        const bot = this.repo.getBot(payload.input.botId)
+        if (!bot) throw new Error('要删除的成员已不存在。')
+        const name = bot.name
+        const organizationId = bot.organizationId
+        const organizationName = this.organizationName(organizationId)
+        this.repo.deleteMember(payload.input)
+        return {
+          text: `已从「${organizationName}」删除成员 ${name}。`,
+          affectedOrganizationIds: organizationId ? [organizationId] : [],
+          notices: [
+            {
+              conversationId: `chief:${organizationId ?? ''}`,
+              text: `${name} 已从本团队删除。`
+            },
+            {
+              conversationId: MAIN_CONVERSATION_ID,
+              text: `已从「${organizationName}」删除成员 ${name}。`
+            }
+          ]
+        }
+      }
+      case 'copy_organization': {
+        const source = this.repo.getOrganization(payload.input.organizationId)
+        if (!source) throw new Error('要复制的团队已不存在。')
+        const created = this.repo.copyOrganization(payload.input)
+        return {
+          text: `已复制团队「${source.name}」，新团队名为「${created.name}」。`,
+          affectedOrganizationIds: [],
+          notices: [
+            {
+              conversationId: MAIN_CONVERSATION_ID,
+              text: `已复制团队「${source.name}」，新团队名为「${created.name}」。`
+            }
+          ]
+        }
+      }
+      case 'delete_organization': {
+        const organization = this.repo.getOrganization(payload.input.organizationId)
+        if (!organization) throw new Error('要删除的团队已不存在。')
+        const name = organization.name
+        this.repo.deleteOrganization(payload.input)
+        return {
+          text: `已删除团队「${name}」，成员、对话、任务和工作区均已移除。`,
+          affectedOrganizationIds: [],
+          notices: [
+            {
+              conversationId: MAIN_CONVERSATION_ID,
+              text: `已删除团队「${name}」，成员、对话、任务和工作区均已移除。`
+            }
+          ]
+        }
+      }
+      case 'model_settings': {
+        if (!this.modelSettings) throw new Error('模型设置服务尚未初始化。')
+        const text = await this.modelSettings.apply(payload.input)
+        return { text, affectedOrganizationIds: [], notices: [] }
+      }
+      case 'grant_app': {
+        const app = this.resolveAppRef(payload.input.appId)
+        const bot = this.resolveBotRef(payload.input.botId)
+        this.repo.grantApp(app.id, bot.id, 'proposal')
+        return {
+          text: `已给「${bot.name}」开通应用「${app.name}」（${app.command}）。`,
+          affectedOrganizationIds: [],
+          notices: []
+        }
+      }
+      case 'revoke_app': {
+        const app = this.resolveAppRef(payload.input.appId)
+        const bot = this.resolveBotRef(payload.input.botId)
+        this.repo.revokeApp(app.id, bot.id, 'proposal')
+        return {
+          text: `已取消「${bot.name}」对应用「${app.name}」（${app.command}）的注册。`,
+          affectedOrganizationIds: [],
+          notices: []
+        }
+      }
+      case 'create_app':
+      case 'update_app': {
+        const customApps = this.requireCustomApps()
+        const validated = await customApps.assertUnchanged(payload.input)
+        const existing = this.repo.getApp(validated.appId)
+        if (payload.kind === 'create_app' && existing) {
+          throw new Error(`应用「${validated.appId}」已经登记，请改用更新。`)
+        }
+        if (payload.kind === 'update_app') {
+          if (!existing) throw new Error(`要更新的应用「${validated.appId}」尚未登记。`)
+          if (existing.kind !== 'custom') throw new Error('官方 raya 应用不能更新。')
+        }
+        const owner = this.repo.getAppByCommand(validated.manifest.command)
+        if (owner && owner.id !== validated.appId) {
+          throw new Error(`命令名「${validated.manifest.command}」已被应用「${owner.name}」占用。`)
+        }
+        const app = this.repo.upsertApp({
+          id: validated.appId,
+          command: validated.manifest.command,
+          name: validated.manifest.name,
+          description: validated.manifest.description,
+          kind: 'custom',
+          entry: `custom:${validated.appId}`,
+          version: validated.manifest.version
+        })
+        return {
+          text:
+            payload.kind === 'create_app'
+              ? `已登记自定义应用「${app.name}」（${app.command}）。没有自动给任何 bot 开通。`
+              : `已更新自定义应用「${app.name}」（${app.command}）的登记；已有开通关系保持不变。`,
+          affectedOrganizationIds: [],
+          notices: []
         }
       }
     }

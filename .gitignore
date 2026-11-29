@@ -10,3 +10,21 @@ release/
 .DS_Store
 Thumbs.db
 .raya-dev.pid
+
+# Secrets and local runtime data
+.env
+.env.*
+*.pem
+*.p12
+**/raya-model-keys.json
+**/auth.json
+**/*.db
+
+# Later acceptance dumps; keep the three folders already in the initial commit
+_accept/*
+!_accept/skeleton/
+!_accept/skeleton/**
+!_accept/chief-session/
+!_accept/chief-session/**
+!_accept/main-bot/
+!_accept/main-bot/**
