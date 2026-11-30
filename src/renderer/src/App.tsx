@@ -11,8 +11,18 @@ import type {
   TaskView
 } from '@shared/organization'
 import type { TaskConversationView } from '@shared/chat'
-import { chiefConversationId, taskConversationId } from '@shared/chat'
-import { APP_DEV_BOT_INITIALS, APP_DEV_CONVERSATION_ID } from '@shared/apps'
+import {
+  activeOrganizationOf,
+  activeTaskOf,
+  chatSubject,
+  conversationMeta,
+  fallbackView,
+  visibleProposals as collectVisibleProposals,
+  visibleTasks as tasksInOrganization,
+  type ActiveView,
+  type DraftDirectView
+} from './lib/organization-view'
+import { AppToasts, type AppToastScope } from './components/AppToasts'
 import { ArchiveView as ArchiveReading } from './components/ArchiveView'
 import { ChatPanel } from './components/ChatPanel'
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal'
@@ -32,27 +42,7 @@ import type {
   ModelSettingsView
 } from '@shared/model-settings'
 
-/**
- * 未正式创建的用户–成员对话窗口。
- * 只存在于界面内存：点成员时打开，真正发出第一条消息时才写入正式会话。
- */
-export interface DraftDirectView {
-  kind: 'draft'
-  /** 本次打开窗口的本地标识，仅用于 React key，不写进数据库。 */
-  draftId: string
-  organizationId: string
-  botId: string
-  botName: string
-  botTitle: string
-  botInitials: string
-}
-
-export type ActiveView =
-  | { kind: 'main' }
-  | { kind: 'app_dev' }
-  | { kind: 'chief'; organizationId: string }
-  | { kind: 'task'; taskId: string }
-  | DraftDirectView
+export type { ActiveView, DraftDirectView } from './lib/organization-view'
 
 function humanizeIpcError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
@@ -69,7 +59,6 @@ export default function App(): JSX.Element {
   const [actionError, setActionError] = useState<string | null>(null)
   const [proposalBusy, setProposalBusy] = useState(false)
   const [proposalError, setProposalError] = useState<string | null>(null)
-  const [, setTaskBusy] = useState(false)
   const [taskError, setTaskError] = useState<string | null>(null)
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskView | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
@@ -159,39 +148,23 @@ export default function App(): JSX.Element {
     if (snapshot.organizations.length > 0) setMainFromEmpty(false)
     const current = activeViewRef.current
     if (!current) {
-      if (snapshot.currentOrganizationId) {
-        setActiveView({ kind: 'chief', organizationId: snapshot.currentOrganizationId })
-      } else {
-        setActiveView({ kind: 'main' })
-      }
+      setActiveView(fallbackView(snapshot))
       return
     }
     if (
       current.kind === 'chief' &&
       !snapshot.organizations.some((org) => org.id === current.organizationId)
     ) {
-      if (snapshot.currentOrganizationId) {
-        setActiveView({ kind: 'chief', organizationId: snapshot.currentOrganizationId })
-      } else {
-        setActiveView({ kind: 'main' })
-      }
+      setActiveView(fallbackView(snapshot))
     }
     if (current.kind === 'task' && !snapshot.tasks.some((task) => task.id === current.taskId)) {
-      if (snapshot.currentOrganizationId) {
-        setActiveView({ kind: 'chief', organizationId: snapshot.currentOrganizationId })
-      } else {
-        setActiveView({ kind: 'main' })
-      }
+      setActiveView(fallbackView(snapshot))
     }
     if (
       current.kind === 'draft' &&
       !snapshot.organizations.some((org) => org.id === current.organizationId)
     ) {
-      if (snapshot.currentOrganizationId) {
-        setActiveView({ kind: 'chief', organizationId: snapshot.currentOrganizationId })
-      } else {
-        setActiveView({ kind: 'main' })
-      }
+      setActiveView(fallbackView(snapshot))
     }
   }, [snapshot])
 
@@ -339,9 +312,7 @@ export default function App(): JSX.Element {
     setKeyDrafts({})
     setSettingsError(null)
     const back = settingsReturnView.current
-    setActiveView(
-      back ?? (snapshot?.currentOrganizationId ? { kind: 'chief', organizationId: snapshot.currentOrganizationId } : { kind: 'main' })
-    )
+    setActiveView(back ?? fallbackView(snapshot))
   }, [snapshot])
 
   const handleOpenSettings = useCallback((): void => {
@@ -444,59 +415,23 @@ export default function App(): JSX.Element {
     handleSelectMain()
   }, [handleSelectMain])
 
-  const currentOrganization = useMemo(() => {
-    if (!snapshot?.currentOrganizationId) return null
-    return snapshot.organizations.find((org) => org.id === snapshot.currentOrganizationId) ?? null
-  }, [snapshot])
+  const activeTask = useMemo(
+    (): TaskView | null => activeTaskOf(snapshot, activeView),
+    [snapshot, activeView]
+  )
 
-  const activeTask = useMemo((): TaskView | null => {
-    if (!snapshot || activeView?.kind !== 'task') return null
-    return snapshot.tasks.find((task) => task.id === activeView.taskId) ?? null
-  }, [snapshot, activeView])
-
-  const activeOrganization = useMemo(() => {
-    if (!snapshot) return currentOrganization
-    if (activeView?.kind === 'chief') {
-      return snapshot.organizations.find((org) => org.id === activeView.organizationId) ?? null
-    }
-    if (activeView?.kind === 'draft') {
-      return snapshot.organizations.find((org) => org.id === activeView.organizationId) ?? null
-    }
-    if (activeView?.kind === 'task' && activeTask) {
-      return snapshot.organizations.find((org) => org.id === activeTask.organizationId) ?? null
-    }
-    return currentOrganization
-  }, [snapshot, activeView, activeTask, currentOrganization])
+  const activeOrganization = useMemo(
+    () => activeOrganizationOf(snapshot, activeView, activeTask),
+    [snapshot, activeView, activeTask]
+  )
 
   const activeChief = activeOrganization?.bots.find((bot) => bot.isChief) ?? null
   const taskExecutor = activeTask
-    ? activeOrganization?.bots.find((bot) => bot.id === activeTask.executorBotId) ?? null
+    ? (activeOrganization?.bots.find((bot) => bot.id === activeTask.executorBotId) ?? null)
     : null
-  const conversationId =
-    activeView?.kind === 'draft'
-      ? `draft:${activeView.draftId}`
-      : activeView?.kind === 'main'
-        ? 'main'
-        : activeView?.kind === 'app_dev'
-          ? APP_DEV_CONVERSATION_ID
-          : activeView?.kind === 'chief'
-            ? chiefConversationId(activeView.organizationId)
-            : activeView?.kind === 'task'
-              ? taskConversationId(activeView.taskId)
-              : null
 
   const draftView = activeView?.kind === 'draft' ? activeView : null
-  // 草稿窗口沿用任务会话的标题与空状态文案，但内部仍是本地草稿，不是正式任务。
-  const chatKind: 'main' | 'app_dev' | 'chief' | 'task' =
-    activeView?.kind === 'draft'
-      ? 'task'
-      : activeView?.kind === 'app_dev'
-        ? 'app_dev'
-        : activeView?.kind === 'chief'
-          ? 'chief'
-          : activeView?.kind === 'task'
-            ? 'task'
-            : 'main'
+  const { conversationId, kind: chatKind } = conversationMeta(activeView)
 
   const noTeams = snapshot !== null && snapshot.organizations.length === 0
   const showNoTeams = noTeams && !mainFromEmpty
@@ -511,22 +446,17 @@ export default function App(): JSX.Element {
       (activeView.kind === 'chief' && activeOrganization && activeChief) ||
       (activeView.kind === 'task' && activeTask))
 
-  const visibleTasks = useMemo(() => {
-    if (!snapshot || !activeOrganization) return []
-    return snapshot.tasks.filter((task) => task.organizationId === activeOrganization.id)
-  }, [snapshot, activeOrganization])
+  const subject =
+    showWorkspace && activeView && snapshot
+      ? chatSubject(activeView, snapshot, activeChief, taskExecutor)
+      : null
 
-  const visibleProposals = useMemo(() => {
-    if (!snapshot) return []
-    const seen = new Set<string>()
-    const list: ProposalView[] = []
-    for (const proposal of [...snapshot.pendingProposals, ...snapshot.recentProposals]) {
-      if (seen.has(proposal.id)) continue
-      seen.add(proposal.id)
-      list.push(proposal)
-    }
-    return list
-  }, [snapshot])
+  const visibleTasks = useMemo(
+    () => tasksInOrganization(snapshot, activeOrganization),
+    [snapshot, activeOrganization]
+  )
+
+  const visibleProposals = useMemo(() => collectVisibleProposals(snapshot), [snapshot])
 
   const openArchive = useCallback(async (archiveId: string, kicker = '归档'): Promise<void> => {
     setArchiveLoading(archiveId)
@@ -567,7 +497,6 @@ export default function App(): JSX.Element {
 
   const handleStartTask = useCallback(
     async (input: StartTaskInput): Promise<TaskStartResult | null> => {
-      setTaskBusy(true)
       setTaskError(null)
       try {
         const result = await window.raya.tasks.start(input)
@@ -579,7 +508,6 @@ export default function App(): JSX.Element {
         setTaskError(humanizeIpcError(error))
         return null
       } finally {
-        setTaskBusy(false)
         startingDirectRef.current = false
       }
     },
@@ -657,7 +585,6 @@ export default function App(): JSX.Element {
         )
         return
       }
-      setTaskBusy(true)
       try {
         const result: TaskArchiveResult = await window.raya.tasks.archive(task.id)
         setSnapshot(result.snapshot)
@@ -666,16 +593,10 @@ export default function App(): JSX.Element {
           await openArchive(result.archive.id)
         } else if (activeViewRef.current?.kind === 'task' && activeViewRef.current.taskId === task.id) {
           setArchiveDetail(null)
-          setActiveView(
-            result.snapshot.currentOrganizationId
-              ? { kind: 'chief', organizationId: result.snapshot.currentOrganizationId }
-              : { kind: 'main' }
-          )
+          setActiveView(fallbackView(result.snapshot))
         }
       } catch (error) {
         setTaskError(`归档失败：${humanizeIpcError(error)}`)
-      } finally {
-        setTaskBusy(false)
       }
     },
     [openArchive]
@@ -700,11 +621,7 @@ export default function App(): JSX.Element {
       setArchiveNotice(null)
       setDeleteNotice(`对话「${task.title}」已删除。`)
       if (activeViewRef.current?.kind === 'task' && activeViewRef.current.taskId === task.id) {
-        setActiveView(
-          next.currentOrganizationId
-            ? { kind: 'chief', organizationId: next.currentOrganizationId }
-            : { kind: 'main' }
-        )
+        setActiveView(fallbackView(next))
       }
     } catch (error) {
       setDeleteError(humanizeIpcError(error))
@@ -730,6 +647,18 @@ export default function App(): JSX.Element {
     },
     [activeOrganization]
   )
+
+  const handleDismissToast = useCallback((scope: AppToastScope): void => {
+    if (scope === 'taskConversation') setTaskConversationError(null)
+    else if (scope === 'archiveError') setArchiveError(null)
+    else if (scope === 'archiveNotice') setArchiveNotice(null)
+    else if (scope === 'deleteNotice') setDeleteNotice(null)
+    else {
+      setActionError(null)
+      setProposalError(null)
+      setTaskError(null)
+    }
+  }, [])
 
   return (
     <div
@@ -826,59 +755,17 @@ export default function App(): JSX.Element {
             onBack={() => setArchiveDetail(null)}
           />
         </div>
-      ) : showWorkspace ? (
+      ) : showWorkspace && subject ? (
         <ChatPanel
           key={conversationId}
           conversationId={conversationId}
           kind={chatKind}
-          subjectName={
-            draftView
-              ? draftView.botName
-              : activeView.kind === 'main'
-                ? snapshot.mainBot.name
-                : activeView.kind === 'app_dev'
-                  ? snapshot.appDevBot.name
-                  : activeView.kind === 'chief'
-                    ? activeChief!.name
-                    : activeTask!.executorName
-          }
-          subjectTitle={
-            draftView
-              ? draftView.botTitle
-              : activeView.kind === 'main'
-                ? snapshot.mainBot.title
-                : activeView.kind === 'app_dev'
-                  ? snapshot.appDevBot.title
-                  : activeView.kind === 'chief'
-                    ? activeChief!.title
-                    : taskExecutor?.title ?? '任务执行者'
-          }
-          subjectInitials={
-            draftView
-              ? draftView.botInitials
-              : activeView.kind === 'main'
-                ? snapshot.mainBot.initials
-                : activeView.kind === 'app_dev'
-                  ? APP_DEV_BOT_INITIALS
-                  : activeView.kind === 'chief'
-                    ? activeChief!.initials
-                    : taskExecutor?.initials ?? activeTask!.executorName.slice(0, 2)
-          }
-          organizationId={
-            draftView
-              ? draftView.organizationId
-              : activeView.kind === 'chief'
-                ? activeView.organizationId
-                : activeView.kind === 'task'
-                  ? activeTask!.organizationId
-                  : null
-          }
-          organizationName={
-            activeView.kind === 'main' || activeView.kind === 'app_dev'
-              ? null
-              : (activeOrganization?.name ?? '未知团队')
-          }
-          chiefBotId={activeView.kind === 'chief' ? activeChief!.id : null}
+          subjectName={subject.name}
+          subjectTitle={subject.title}
+          subjectInitials={subject.initials}
+          organizationId={subject.organizationId}
+          organizationName={subject.organizationName}
+          chiefBotId={subject.chiefBotId}
           task={activeTask}
           tasks={visibleTasks}
           taskEvents={snapshot.taskEvents}
@@ -1007,57 +894,16 @@ export default function App(): JSX.Element {
         />
       ) : null}
 
-      {taskConversationError ? (
-        <div className="app-toast is-error" role="status">
-          {taskConversationError}
-          <button type="button" onClick={() => setTaskConversationError(null)}>
-            关闭
-          </button>
-        </div>
-      ) : null}
-
-      {archiveError ? (
-        <div className="app-toast is-error" role="status">
-          {archiveError}
-          <button type="button" onClick={() => setArchiveError(null)}>
-            关闭
-          </button>
-        </div>
-      ) : null}
-
-      {archiveNotice ? (
-        <div className="app-toast" role="status">
-          {archiveNotice}
-          <button type="button" onClick={() => setArchiveNotice(null)}>
-            关闭
-          </button>
-        </div>
-      ) : null}
-
-      {deleteNotice ? (
-        <div className="app-toast" role="status">
-          {deleteNotice}
-          <button type="button" onClick={() => setDeleteNotice(null)}>
-            关闭
-          </button>
-        </div>
-      ) : null}
-
-      {(actionError || taskError) && !pendingDeleteTask ? (
-        <div className="app-toast is-error" role="status">
-          {taskError ?? actionError}
-          <button
-            type="button"
-            onClick={() => {
-              setActionError(null)
-              setProposalError(null)
-              setTaskError(null)
-            }}
-          >
-            关闭
-          </button>
-        </div>
-      ) : null}
+      <AppToasts
+        taskConversationError={taskConversationError}
+        archiveError={archiveError}
+        archiveNotice={archiveNotice}
+        deleteNotice={deleteNotice}
+        actionError={actionError}
+        taskError={taskError}
+        pendingDeleteTask={pendingDeleteTask !== null}
+        onDismiss={handleDismissToast}
+      />
     </div>
   )
 }
