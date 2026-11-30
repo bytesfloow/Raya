@@ -140,12 +140,14 @@ async function main(): Promise<void> {
         count: number
       }
     ).count
+    const botCount = (probe.prepare('SELECT COUNT(*) AS count FROM bots').get() as { count: number }).count
+    const nonOfficialRegistrationCount = (
+      probe
+        .prepare("SELECT COUNT(*) AS count FROM app_registrations WHERE status = 'active' AND app_id <> ?")
+        .get(OFFICIAL_RAYA_APP_ID) as { count: number }
+    ).count
     probe.close()
-    record(
-      'migration-user-version-8',
-      version === 8,
-      `user_version=${version}`
-    )
+    record('migration-user-version', version >= 9, `user_version=${version}`)
     record(
       'apps-tables',
       tables.includes('apps') && tables.includes('app_registrations'),
@@ -158,8 +160,8 @@ async function main(): Promise<void> {
     )
     record(
       'registrations-per-bot',
-      registrationCount === snapshot.organizations.flatMap((org) => org.bots).length + 1 + product.bots.length,
-      `activeRegistrations=${registrationCount}`
+      registrationCount === botCount && nonOfficialRegistrationCount === 0,
+      `activeRegistrations=${registrationCount} bots=${botCount} nonOfficialRegistrations=${nonOfficialRegistrationCount}`
     )
 
     const mainBot = snapshot.mainBot
