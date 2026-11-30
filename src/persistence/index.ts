@@ -1,17 +1,13 @@
 /**
  * Raya 持久化层：使用 Electron 自带 Node 的 `node:sqlite`（DatabaseSync）。
  *
- * 数据模型（见 shared/organization.ts）：
- * - organizations：团队（表名沿用，以免破坏已有数据库）；
- * - bots：bot，主键 + organization_id + is_chief + is_main；
- * - conversations / conversation_messages：Main bot 与 Chief 的会话索引和对话消息（user_version=4）。
- *   任务会话消息仍写在 task_messages，以免破坏已有任务持久化。
- * - proposals：Main bot 确认卡片（待确认与历史卡）随会话持久化（user_version=5）。
- *   从库恢复时只重建 UI 状态，绝不自动应用提议。
+ * 一个 SQLite 文件保存全部本地状态：团队与 bot、任务及其消息与事件、归档、
+ * 会话与确认卡片、应用注册表。文件里的 `user_version` 必须等于 `SCHEMA_VERSION`，
+ * 否则仓库拒绝打开该文件。确认卡片从库恢复时只重建 UI 状态，绝不自动应用提议。
  *
- * 「每个团队有且仅有一个 Chief」由 `bots(organization_id) WHERE is_chief = 1`
- * 的唯一索引保证；「Main bot 不属于任何团队」由 CHECK 约束保证；
- * 「一个 bot 只能属于一个团队」由 organization_id 单列天然保证。
+ * 「每个团队有且仅有一个 Chief」由 `bots(organization_id) WHERE is_chief = 1` 的唯一索引保证；
+ * 「Main bot 不属于任何团队」由 CHECK 约束保证；「一个 bot 只能属于一个团队」由
+ * organization_id 单列天然保证。
  */
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
@@ -57,6 +53,8 @@ import type {
 } from '../shared/organization'
 
 const DRIVER = 'node:sqlite' as const
+export const SCHEMA_VERSION = 1
+
 const DEFAULT_CURRENT_ORG_KEY = 'current_organization_id'
 
 const DEFAULT_ORG_ID = 'org-minimal'
@@ -557,6 +555,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       this.db.exec('PRAGMA journal_mode = WAL;')
       this.db.exec('PRAGMA busy_timeout = 5000;')
       this.migrate()
+      this.seedOfficialApp()
       this.seedIfNeeded()
       this.syncDefaultAppRegistrations()
       this.openResult = {
@@ -1691,213 +1690,134 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
   private migrate(): void {
     const db = this.requireDb()
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS app_state (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS organizations (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        description TEXT NOT NULL DEFAULT '',
-        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_single_default
-        ON organizations(is_default) WHERE is_default = 1;
-
-      CREATE TABLE IF NOT EXISTS bots (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        initials TEXT NOT NULL,
-        title TEXT NOT NULL DEFAULT '',
-        responsibilities TEXT NOT NULL DEFAULT '',
-        organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
-        is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
-        is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        CHECK (is_main = 0 OR (organization_id IS NULL AND is_chief = 0))
-      );
-
-      CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_single_main ON bots(is_main) WHERE is_main = 1;
-
-      CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_one_chief_per_org
-        ON bots(organization_id) WHERE is_chief = 1;
-
-      CREATE TABLE IF NOT EXISTS tasks (
-        id TEXT PRIMARY KEY,
-        organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-        dispatcher_kind TEXT NOT NULL CHECK (dispatcher_kind IN ('user', 'bot')),
-        dispatcher_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-        dispatcher_name TEXT NOT NULL,
-        executor_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-        executor_name TEXT NOT NULL,
-        title TEXT NOT NULL,
-        instructions TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'dispatched'
-          CHECK (status IN ('dispatched', 'working', 'reported', 'archived', 'failed')),
-        conversation_id TEXT NOT NULL UNIQUE,
-        session_file TEXT,
-        archive_id TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        reported_at TEXT,
-        archived_at TEXT,
-        CHECK (dispatcher_kind = 'user' OR dispatcher_bot_id IS NOT NULL)
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_tasks_org_created ON tasks(organization_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS ix_tasks_dispatcher ON tasks(dispatcher_bot_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS task_messages (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-        role TEXT NOT NULL,
-        text TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_task_messages_task ON task_messages(task_id, created_at ASC);
-
-      CREATE TABLE IF NOT EXISTS task_events (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-        organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL,
-        message TEXT NOT NULL,
-        dispatcher_conversation_id TEXT NOT NULL,
-        dispatcher_name TEXT NOT NULL,
-        executor_name TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_task_events_created ON task_events(created_at DESC);
-      CREATE INDEX IF NOT EXISTS ix_task_events_dispatcher
-        ON task_events(dispatcher_conversation_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS archives (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
-        organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL DEFAULT '',
-        file_path TEXT NOT NULL,
-        archived_by_user INTEGER NOT NULL DEFAULT 0 CHECK (archived_by_user IN (0, 1)),
-        archived_by_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_archives_created ON archives(created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS conversations (
-        id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL CHECK (kind IN ('main', 'app_dev', 'chief', 'task')),
-        organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
-        session_file TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        CHECK (
-          (kind IN ('main', 'app_dev') AND organization_id IS NULL)
-          OR (kind IN ('chief', 'task') AND organization_id IS NOT NULL)
-        )
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_conversations_org ON conversations(organization_id, updated_at DESC);
-
-      CREATE TABLE IF NOT EXISTS conversation_messages (
-        id TEXT PRIMARY KEY,
-        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-        role TEXT NOT NULL,
-        text TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv
-        ON conversation_messages(conversation_id, created_at ASC);
-
-      CREATE TABLE IF NOT EXISTS proposals (
-        id TEXT PRIMARY KEY,
-        conversation_id TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN (
-          'create_bot', 'update_bot', 'delete_bot',
-          'create_organization', 'update_organization',
-          'move_member', 'copy_member', 'delete_member',
-          'copy_organization', 'delete_organization', 'model_settings',
-          'grant_app', 'revoke_app', 'create_app', 'update_app'
-        )),
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        changes_json TEXT NOT NULL,
-        warnings_json TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN (
-          'pending', 'applied', 'rejected', 'failed', 'cancelled'
-        )),
-        created_at TEXT NOT NULL,
-        resolved_at TEXT,
-        result_text TEXT
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_proposals_conv
-        ON proposals(conversation_id, created_at ASC);
-
-      CREATE TABLE IF NOT EXISTS apps (
-        id TEXT PRIMARY KEY,
-        command TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL,
-        description TEXT NOT NULL DEFAULT '',
-        kind TEXT NOT NULL CHECK (kind IN ('official', 'custom')),
-        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
-        entry TEXT NOT NULL,
-        version TEXT NOT NULL DEFAULT '1',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS app_registrations (
-        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
-        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
-        granted_at TEXT NOT NULL,
-        granted_by TEXT NOT NULL,
-        revoked_at TEXT,
-        revoked_by TEXT,
-        PRIMARY KEY (app_id, bot_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_app_registrations_bot
-        ON app_registrations(bot_id, status);
-    `)
-
-    this.migrateConversationPersistence()
-    this.migrateProposalPersistence()
-    this.migrateModelSettingsKind()
-    this.migrateAppRegistry()
-    this.migrateAppDevConversation()
-    this.migrateAppBindingProposals()
-    this.seedOfficialApp()
-  }
-
-  /** 为系统「应用开发」会话增加 app_dev 类型；保留既有会话与消息。 */
-  private migrateAppDevConversation(): void {
-    const db = this.requireDb()
     const version = Number(
       (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version ?? 0
     )
-    if (version >= 9) return
-    db.exec('PRAGMA foreign_keys = OFF;')
+    if (version === SCHEMA_VERSION) return
+
+    const tableCount = db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+      )
+      .get() as { count: number }
+    if (version !== 0 || tableCount.count > 0) {
+      throw new Error(
+        `数据库结构不匹配：${this.databasePath} 的 user_version 为 ${version}，本程序要求 ${SCHEMA_VERSION}。请删除该数据库文件后重启。`
+      )
+    }
+
+    this.createSchema()
+  }
+
+  private createSchema(): void {
+    const db = this.requireDb()
+    db.exec('BEGIN IMMEDIATE;')
     try {
       db.exec(`
-        BEGIN IMMEDIATE;
-        DROP TABLE IF EXISTS conversations_next;
-        CREATE TABLE conversations_next (
+        CREATE TABLE IF NOT EXISTS app_state (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS organizations (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_single_default
+          ON organizations(is_default) WHERE is_default = 1;
+
+        CREATE TABLE IF NOT EXISTS bots (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          initials TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          responsibilities TEXT NOT NULL DEFAULT '',
+          organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
+          is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
+          is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          CHECK (is_main = 0 OR (organization_id IS NULL AND is_chief = 0))
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_single_main ON bots(is_main) WHERE is_main = 1;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_one_chief_per_org
+          ON bots(organization_id) WHERE is_chief = 1;
+
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+          dispatcher_kind TEXT NOT NULL CHECK (dispatcher_kind IN ('user', 'bot')),
+          dispatcher_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+          dispatcher_name TEXT NOT NULL,
+          executor_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+          executor_name TEXT NOT NULL,
+          title TEXT NOT NULL,
+          instructions TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'dispatched'
+            CHECK (status IN ('dispatched', 'working', 'reported', 'archived', 'failed')),
+          conversation_id TEXT NOT NULL UNIQUE,
+          session_file TEXT,
+          archive_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          reported_at TEXT,
+          archived_at TEXT,
+          CHECK (dispatcher_kind = 'user' OR dispatcher_bot_id IS NOT NULL)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_tasks_org_created ON tasks(organization_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS ix_tasks_dispatcher ON tasks(dispatcher_bot_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS task_messages (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          role TEXT NOT NULL,
+          text TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_task_messages_task ON task_messages(task_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS task_events (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          message TEXT NOT NULL,
+          dispatcher_conversation_id TEXT NOT NULL,
+          dispatcher_name TEXT NOT NULL,
+          executor_name TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_task_events_created ON task_events(created_at DESC);
+        CREATE INDEX IF NOT EXISTS ix_task_events_dispatcher
+          ON task_events(dispatcher_conversation_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS archives (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          file_path TEXT NOT NULL,
+          archived_by_user INTEGER NOT NULL DEFAULT 0 CHECK (archived_by_user IN (0, 1)),
+          archived_by_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_archives_created ON archives(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS conversations (
           id TEXT PRIMARY KEY,
           kind TEXT NOT NULL CHECK (kind IN ('main', 'app_dev', 'chief', 'task')),
           organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
@@ -1909,14 +1829,76 @@ class SqliteOrganizationRepository implements OrganizationRepository {
             OR (kind IN ('chief', 'task') AND organization_id IS NOT NULL)
           )
         );
-        INSERT OR REPLACE INTO conversations_next SELECT * FROM conversations;
-        DROP TABLE conversations;
-        ALTER TABLE conversations_next RENAME TO conversations;
-        CREATE INDEX IF NOT EXISTS ix_conversations_org
-          ON conversations(organization_id, updated_at DESC);
-        PRAGMA user_version = 9;
-        COMMIT;
+
+        CREATE INDEX IF NOT EXISTS ix_conversations_org ON conversations(organization_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS conversation_messages (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+          role TEXT NOT NULL,
+          text TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv
+          ON conversation_messages(conversation_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS proposals (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN (
+            'create_bot', 'update_bot', 'delete_bot',
+            'create_organization', 'update_organization',
+            'move_member', 'copy_member', 'delete_member',
+            'copy_organization', 'delete_organization', 'model_settings',
+            'grant_app', 'revoke_app', 'create_app', 'update_app'
+          )),
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          changes_json TEXT NOT NULL,
+          warnings_json TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN (
+            'pending', 'applied', 'rejected', 'failed', 'cancelled'
+          )),
+          created_at TEXT NOT NULL,
+          resolved_at TEXT,
+          result_text TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_proposals_conv
+          ON proposals(conversation_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS apps (
+          id TEXT PRIMARY KEY,
+          command TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL CHECK (kind IN ('official', 'custom')),
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+          entry TEXT NOT NULL,
+          version TEXT NOT NULL DEFAULT '1',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_registrations (
+          app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+          bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+          status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+          granted_at TEXT NOT NULL,
+          granted_by TEXT NOT NULL,
+          revoked_at TEXT,
+          revoked_by TEXT,
+          PRIMARY KEY (app_id, bot_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_app_registrations_bot
+          ON app_registrations(bot_id, status);
       `)
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
+      db.exec('COMMIT;')
     } catch (error) {
       try {
         db.exec('ROLLBACK;')
@@ -1924,124 +1906,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
         // 保留原始错误。
       }
       throw error
-    } finally {
-      db.exec('PRAGMA foreign_keys = ON;')
     }
-  }
-
-  /** 确认卡片增加 create_app / update_app；重建表并保留全部历史卡片。 */
-  private migrateAppBindingProposals(): void {
-    const db = this.requireDb()
-    const version = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version ?? 0
-    )
-    if (version >= 10) return
-    this.rebuildProposalsTable(10)
-  }
-
-  /** 确认卡片枚举增加 model_settings；重建表并把既有卡片原样复制过来。 */
-  private migrateModelSettingsKind(): void {
-    const version = Number(
-      (this.requireDb().prepare('PRAGMA user_version').get() as { user_version: number }).user_version ?? 0
-    )
-    if (version >= 7) return
-    this.rebuildProposalsTable()
-  }
-
-  /** 为 Main bot / Chief 增加会话与消息表，不改动已有 task_messages。 */
-  private migrateConversationPersistence(): void {
-    const db = this.requireDb()
-    const versionRow = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    const version = Number(versionRow.user_version ?? 0)
-    if (version >= 4) return
-    db.exec('PRAGMA user_version = 4;')
-  }
-
-  /**
-   * 确认卡片持久化，并为成员 / 团队管理扩展 kind 枚举。
-   * SQLite 不能 ALTER CHECK，重建 proposals 表并原样复制既有卡片。
-   */
-  private migrateProposalPersistence(): void {
-    const db = this.requireDb()
-    const versionRow = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    const version = Number(versionRow.user_version ?? 0)
-    if (version >= 5) return
-    db.exec('PRAGMA user_version = 5;')
-    this.rebuildProposalsTable()
-  }
-
-  private rebuildProposalsTable(targetVersion = 7): void {
-    const db = this.requireDb()
-    db.exec(`
-      DROP TABLE IF EXISTS proposals_next;
-      CREATE TABLE proposals_next (
-        id TEXT PRIMARY KEY,
-        conversation_id TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN (
-          'create_bot', 'update_bot', 'delete_bot',
-          'create_organization', 'update_organization',
-          'move_member', 'copy_member', 'delete_member',
-          'copy_organization', 'delete_organization', 'model_settings',
-          'grant_app', 'revoke_app', 'create_app', 'update_app'
-        )),
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        changes_json TEXT NOT NULL,
-        warnings_json TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN (
-          'pending', 'applied', 'rejected', 'failed', 'cancelled'
-        )),
-        created_at TEXT NOT NULL,
-        resolved_at TEXT,
-        result_text TEXT
-      );
-      INSERT OR REPLACE INTO proposals_next SELECT * FROM proposals;
-      DROP TABLE proposals;
-      ALTER TABLE proposals_next RENAME TO proposals;
-      CREATE INDEX IF NOT EXISTS ix_proposals_conv
-        ON proposals(conversation_id, created_at ASC);
-      PRAGMA user_version = ${targetVersion};
-    `)
-  }
-
-  /**
-   * 应用注册表迁移（user_version=8）：为既有库补上 grant_app / revoke_app
-   * 确认类型，并保证官方 raya 应用存在。注册关系在 seed 后按 bot 补齐。
-   */
-  private migrateAppRegistry(): void {
-    const db = this.requireDb()
-    const version = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version ?? 0
-    )
-    if (version >= 8) return
-    this.rebuildProposalsTable(8)
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS apps (
-        id TEXT PRIMARY KEY,
-        command TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL,
-        description TEXT NOT NULL DEFAULT '',
-        kind TEXT NOT NULL CHECK (kind IN ('official', 'custom')),
-        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
-        entry TEXT NOT NULL,
-        version TEXT NOT NULL DEFAULT '1',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS app_registrations (
-        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
-        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
-        granted_at TEXT NOT NULL,
-        granted_by TEXT NOT NULL,
-        revoked_at TEXT,
-        revoked_by TEXT,
-        PRIMARY KEY (app_id, bot_id)
-      );
-      CREATE INDEX IF NOT EXISTS ix_app_registrations_bot
-        ON app_registrations(bot_id, status);
-    `)
   }
 
   /** 官方 raya 是内置系统应用：存在即更新元数据，不允许删除。 */

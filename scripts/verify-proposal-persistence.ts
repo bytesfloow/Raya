@@ -1,18 +1,17 @@
 /**
  * 确认卡片持久化的服务路径验证：
- * - 空库迁移到 user_version=5，proposals 表存在
+ * - 空库建立当前结构，proposals / conversations / conversation_messages 存在
  * - 待确认卡写入后重开库仍在，且不会自动 apply
  * - 重启后确认会真正生效；重启后取消不会生效
  * - 再重启后历史卡仍在，不能再次生效
  * - 新对话（clearConversationMessages / clearForConversation）会清掉该会话卡片
  * - 目标已不存在时确认会安全失败并给出中文提示
- * - 既有会话消息不被这次迁移破坏
  */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 
 interface CheckResult {
@@ -53,7 +52,6 @@ function createService(repo: ReturnType<typeof createOrganizationRepository>) {
 async function main(): Promise<void> {
   const workDir = await mkdtemp(join(tmpdir(), 'raya-proposal-persist-'))
   const dbPath = join(workDir, 'raya.db')
-  const legacyPath = join(workDir, 'legacy-v4.db')
 
   try {
     await withRepo(dbPath, async (repo) => {
@@ -65,8 +63,8 @@ async function main(): Promise<void> {
       probe.close()
       const tableNames = tables.map((row) => row.name)
       record(
-        'migrate-user-version-5',
-        Number(versionRow.user_version) === 5,
+        'schema-version',
+        Number(versionRow.user_version) === SCHEMA_VERSION,
         `user_version=${versionRow.user_version}`
       )
       record(
@@ -247,41 +245,6 @@ async function main(): Promise<void> {
         `cards=${afterCards.length} messages=${afterMessages.length} pending=${pending.length} recent=${recent.length}`
       )
     })
-
-    // v4 升级到 v5：保留会话消息，并补上 proposals 表。
-    const legacy = new DatabaseSync(legacyPath)
-    legacy.exec('PRAGMA user_version = 4;')
-    legacy.close()
-    const seed = createOrganizationRepository(legacyPath)
-    await seed.open()
-    seed.upsertConversation({ id: 'main', kind: 'main', organizationId: null })
-    seed.upsertConversationMessage('main', {
-      id: 'msg-legacy',
-      role: 'user',
-      text: 'LEGACY-MAIN-MESSAGE',
-      status: 'complete',
-      createdAt: new Date().toISOString()
-    })
-    await seed.close()
-
-    const upgraded = createOrganizationRepository(legacyPath)
-    await upgraded.open()
-    const upgradedDb = new DatabaseSync(legacyPath, { readOnly: true })
-    const upgradedVersion = upgradedDb.prepare('PRAGMA user_version').get() as { user_version: number }
-    const hasProposals = upgradedDb
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='proposals'")
-      .get() as { name: string } | undefined
-    upgradedDb.close()
-    const legacyMessages = upgraded.listConversationMessages('main')
-    record(
-      'upgrade-v4-to-v5-keeps-messages',
-      Number(upgradedVersion.user_version) === 5 &&
-        Boolean(hasProposals) &&
-        legacyMessages.length === 1 &&
-        legacyMessages[0]?.text === 'LEGACY-MAIN-MESSAGE',
-      `user_version=${upgradedVersion.user_version} messages=${legacyMessages[0]?.text ?? 'none'}`
-    )
-    await upgraded.close()
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }

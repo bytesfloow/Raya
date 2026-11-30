@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { chiefConversationId } from '../src/shared/chat'
 import { OFFICIAL_RAYA_APP_ID } from '../src/shared/apps'
-import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { taskWorkspaceDir } from '../src/runtime/workspace/paths.ts'
@@ -147,7 +147,7 @@ async function main(): Promise<void> {
         .get(OFFICIAL_RAYA_APP_ID) as { count: number }
     ).count
     probe.close()
-    record('migration-user-version', version >= 9, `user_version=${version}`)
+    record('schema-version', version === SCHEMA_VERSION, `user_version=${version}`)
     record(
       'apps-tables',
       tables.includes('apps') && tables.includes('app_registrations'),

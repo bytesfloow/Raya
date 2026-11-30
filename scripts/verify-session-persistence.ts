@@ -1,15 +1,15 @@
 /**
  * 会话/消息持久化的服务路径验证：
- * - 空库迁移到当前 user_version（现为 5）
+ * - 空库建立当前结构，user_version 等于 SCHEMA_VERSION
  * - Main / Chief 消息写入、重开库后顺序与发送者仍在
  * - 新对话清空消息并丢掉旧 session_file
- * - 既有任务消息、任务状态、归档索引不被这次迁移破坏
+ * - 任务消息、任务状态、归档索引不被会话持久化影响
  */
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence/index.ts'
 
 interface CheckResult {
   name: string
@@ -43,8 +43,8 @@ try {
   probe.close()
 
   record(
-    'migrate-user-version-4',
-    Number(versionRow.user_version) === 5,
+    'schema-version',
+    Number(versionRow.user_version) === SCHEMA_VERSION,
     `user_version=${versionRow.user_version}`
   )
   const tableNames = tables.map((row) => row.name)
@@ -123,7 +123,7 @@ try {
     `mainCount=${beforeCloseMain.length}`
   )
 
-  // 任务消息走原表，确认不被新迁移破坏。
+  // 任务消息走原表，确认与会话持久化互不干扰。
   const task = repo.createTask({
     organizationId: defaultOrg.id,
     parentTaskId: null,
@@ -213,118 +213,6 @@ try {
 
   await repo2.close()
 
-  // 模拟从 v3 库升级：先建一个只有旧表的库，再交给仓库迁移。
-  const legacyDir = await mkdtemp(join(tmpdir(), 'raya-legacy-v3-'))
-  const legacyPath = join(legacyDir, 'raya.db')
-  const legacy = new DatabaseSync(legacyPath)
-  legacy.exec(`
-    PRAGMA user_version = 3;
-    CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE organizations (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      description TEXT NOT NULL DEFAULT '',
-      is_default INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE TABLE bots (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      initials TEXT NOT NULL,
-      title TEXT NOT NULL DEFAULT '',
-      responsibilities TEXT NOT NULL DEFAULT '',
-      organization_id TEXT,
-      is_chief INTEGER NOT NULL DEFAULT 0,
-      is_main INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE TABLE tasks (
-      id TEXT PRIMARY KEY,
-      organization_id TEXT NOT NULL,
-      parent_task_id TEXT,
-      dispatcher_kind TEXT NOT NULL,
-      dispatcher_bot_id TEXT,
-      dispatcher_name TEXT NOT NULL,
-      executor_bot_id TEXT,
-      executor_name TEXT NOT NULL,
-      title TEXT NOT NULL,
-      instructions TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'dispatched',
-      conversation_id TEXT NOT NULL UNIQUE,
-      session_file TEXT,
-      archive_id TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      reported_at TEXT,
-      archived_at TEXT
-    );
-    CREATE TABLE task_messages (
-      id TEXT PRIMARY KEY,
-      task_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      text TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE task_events (
-      id TEXT PRIMARY KEY,
-      task_id TEXT NOT NULL,
-      organization_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      message TEXT NOT NULL,
-      dispatcher_conversation_id TEXT NOT NULL,
-      dispatcher_name TEXT NOT NULL,
-      executor_name TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE archives (
-      id TEXT PRIMARY KEY,
-      task_id TEXT NOT NULL UNIQUE,
-      organization_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      summary TEXT NOT NULL DEFAULT '',
-      file_path TEXT NOT NULL,
-      archived_by_user INTEGER NOT NULL DEFAULT 0,
-      archived_by_bot_id TEXT,
-      created_at TEXT NOT NULL
-    );
-    INSERT INTO organizations VALUES ('org-minimal','最小团队','',1,'2026-11-27T00:00:00.000Z','2026-11-27T00:00:00.000Z');
-    INSERT INTO bots VALUES ('bot-main','Main bot','MB','系统管理','管理 Raya 的团队',NULL,0,1,'2026-11-27T00:00:00.000Z','2026-11-27T00:00:00.000Z');
-    INSERT INTO tasks VALUES (
-      'task-legacy','org-minimal',NULL,'user',NULL,'用户','bot-dev','开发','旧任务','旧说明','reported',
-      'task:task-legacy',NULL,NULL,'2026-11-27T00:00:00.000Z','2026-11-27T00:00:00.000Z','2026-11-27T00:00:01.000Z',NULL
-    );
-    INSERT INTO task_messages VALUES (
-      'msg-legacy','task-legacy','user','旧任务用户消息','complete','2026-11-27T00:00:00.000Z'
-    );
-  `)
-  // bots unique indexes expected by the app may be missing; migration only adds new tables + version.
-  // The repository also creates missing tables via IF NOT EXISTS and may seed Main if missing.
-  // Add required bot for executor optionally. Keep as-is.
-  legacy.close()
-
-  const legacyRepo = createOrganizationRepository(legacyPath)
-  await legacyRepo.open()
-  const legacyDb = new DatabaseSync(legacyPath, { readOnly: true })
-  const legacyVersion = legacyDb.prepare('PRAGMA user_version').get() as { user_version: number }
-  const hasConversations = Boolean(
-    legacyDb.prepare("SELECT name FROM sqlite_master WHERE name='conversations'").get()
-  )
-  legacyDb.close()
-  const legacyTaskMessages = legacyRepo.listTaskMessages('task-legacy')
-  const legacyTask = legacyRepo.getTask('task-legacy')
-  record(
-    'upgrade-v3-to-v4-keeps-tasks',
-    Number(legacyVersion.user_version) === 5 &&
-      hasConversations &&
-      legacyTask?.status === 'reported' &&
-      legacyTaskMessages[0]?.text === '旧任务用户消息',
-    `user_version=${legacyVersion.user_version} status=${legacyTask?.status} msg=${legacyTaskMessages[0]?.text ?? 'none'}`
-  )
-  await legacyRepo.close()
-  await rm(legacyDir, { recursive: true, force: true })
 } catch (error) {
   record('unexpected-error', false, error instanceof Error ? error.message : String(error))
 } finally {

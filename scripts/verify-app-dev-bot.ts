@@ -22,7 +22,7 @@ import {
   OFFICIAL_RAYA_APP_ID,
   type AppAdminView
 } from '../src/shared/apps'
-import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
@@ -184,92 +184,6 @@ async function runMarkerCount(appId: string): Promise<number> {
   }
 }
 
-/** 构造一个 user_version=8 的旧库，验证新增 app_dev / create_app 迁移不清空会话与卡片。 */
-async function verifyLegacyMigration(): Promise<void> {
-  const legacyPath = join(WORK_DIR, 'legacy-v8.db')
-  const db = new DatabaseSync(legacyPath)
-  db.exec(`
-    CREATE TABLE conversations (
-      id TEXT PRIMARY KEY,
-      kind TEXT NOT NULL CHECK (kind IN ('main', 'chief', 'task')),
-      organization_id TEXT,
-      session_file TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      CHECK (
-        (kind = 'main' AND organization_id IS NULL)
-        OR (kind IN ('chief', 'task') AND organization_id IS NOT NULL)
-      )
-    );
-    CREATE TABLE conversation_messages (
-      id TEXT PRIMARY KEY,
-      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-      role TEXT NOT NULL,
-      text TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE proposals (
-      id TEXT PRIMARY KEY,
-      conversation_id TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK (kind IN (
-        'create_bot', 'update_bot', 'delete_bot',
-        'create_organization', 'update_organization',
-        'move_member', 'copy_member', 'delete_member',
-        'copy_organization', 'delete_organization', 'model_settings',
-        'grant_app', 'revoke_app'
-      )),
-      title TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      changes_json TEXT NOT NULL,
-      warnings_json TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('pending', 'applied', 'rejected', 'failed', 'cancelled')),
-      created_at TEXT NOT NULL,
-      resolved_at TEXT,
-      result_text TEXT
-    );
-    INSERT INTO conversations (id, kind, organization_id, session_file, created_at, updated_at)
-      VALUES ('main', 'main', NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
-    INSERT INTO conversation_messages (id, conversation_id, role, text, status, created_at)
-      VALUES ('legacy-msg', 'main', 'user', '迁移前的历史消息', 'complete', '2026-01-01T00:00:01.000Z');
-    INSERT INTO proposals
-      (id, conversation_id, kind, title, summary, changes_json, warnings_json, payload_json, status, created_at, resolved_at, result_text)
-      VALUES ('legacy-proposal', 'main', 'grant_app', '旧卡片', '旧确认卡片', '[]', '[]', '{}', 'rejected',
-        '2026-01-01T00:00:02.000Z', '2026-01-01T00:00:03.000Z', '用户拒绝');
-    PRAGMA user_version = 8;
-  `)
-  db.close()
-  const legacyRepo = createOrganizationRepository(legacyPath)
-  await legacyRepo.open()
-  try {
-    const migratedMessages = legacyRepo.listConversationMessages('main')
-    const migratedProposals = legacyRepo.listProposals('main')
-    const migratedVersion = (() => {
-      const probe = new DatabaseSync(legacyPath, { readOnly: true })
-      const value = (probe.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-      probe.close()
-      return value
-    })()
-    legacyRepo.upsertConversation({ id: 'app-dev', kind: 'app_dev', organizationId: null })
-    const appDevConversation = legacyRepo.getConversation('app-dev')
-    record(
-      'legacy-v8-incremental-migration',
-      migratedVersion === 10 &&
-        migratedMessages.length === 1 &&
-        migratedMessages[0]?.text === '迁移前的历史消息' &&
-        migratedProposals.length === 1 &&
-        migratedProposals[0]?.id === 'legacy-proposal' &&
-        appDevConversation?.kind === 'app_dev' &&
-        legacyRepo.getSnapshotBase().appDevBot.id === APP_DEV_BOT_ID,
-      `version=${migratedVersion} messages=${migratedMessages.length} proposals=${migratedProposals.length} appDevConversation=${appDevConversation?.kind}`,
-      { migratedVersion, migratedMessages, migratedProposals, appDevConversation }
-    )
-  } finally {
-    await legacyRepo.close()
-  }
-}
-
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(ACCEPT_DIR, { recursive: true })
@@ -277,8 +191,6 @@ async function main(): Promise<void> {
   await mkdir(WORKSPACE_ROOT, { recursive: true })
   await mkdir(APPS_ROOT, { recursive: true })
   await writeFile(RUN_LOG_PATH, '', 'utf8')
-
-  await verifyLegacyMigration()
 
   // 故意在父进程里放入可识别的伪密钥，验证子进程环境变量清洗。
   process.env.OPENAI_API_KEY = 'fixture-secret-value-one'
@@ -323,7 +235,7 @@ async function main(): Promise<void> {
     const worker = minimal.bots.find((bot) => !bot.isChief)
     if (!chief || !worker) throw new Error('种子成员缺失。')
 
-    /* ------------------------- 数据库迁移与系统 bot ------------------------- */
+    /* ------------------------- 库结构与系统 bot ------------------------- */
     const probe = new DatabaseSync(DB_PATH, { readOnly: true })
     const version = (probe.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
     const appDevRow = probe
@@ -342,9 +254,9 @@ async function main(): Promise<void> {
         | undefined
     )?.sql
     probe.close()
-    record('migration-user-version-10', version === 10, `user_version=${version}`, { version })
+    record('schema-version', version === SCHEMA_VERSION, `user_version=${version}`, { version })
     record(
-      'migration-incremental-app-dev-kind',
+      'conversation-and-proposal-kinds',
       Boolean(conversationKinds?.includes('app_dev')) && Boolean(proposalKinds?.includes('create_app')),
       'conversations 支持 app_dev，proposals 支持 create_app/update_app',
       { conversationKinds, proposalKinds }
