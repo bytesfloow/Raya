@@ -1,12 +1,14 @@
 /** 重新生成 B 组夹具证据（Node 直接捕获 stdout，避免 PowerShell 编码问题）。 */
 import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
-const dir = 'C:/Users/zhl/Desktop/Raya/_accept/providers-models'
+const root = process.cwd()
+const dir = join(root, 'tmp', 'providers-models')
 const fixtures = `${dir}/isolated`
 const cdp = (command, ...args) =>
   execFileSync(process.execPath, ['scripts/providers-models-cdp.mjs', command, ...args], {
-    cwd: 'C:/Users/zhl/Desktop/Raya',
+    cwd: root,
     encoding: 'utf8',
     maxBuffer: 4 * 1024 * 1024
   })

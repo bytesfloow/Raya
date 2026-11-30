@@ -2,15 +2,15 @@
  * 「应用开发」系统 bot 与自定义应用服务路径验收。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
- * - 使用项目内 _accept/app-dev-bot/runtime-tmp 下的隔离 SQLite、workspace 与 apps 目录；
+ * - 使用项目内 tmp/verify-app-dev-bot/runtime-tmp 下的隔离 SQLite、workspace 与 apps 目录；
  * - 直接调用生产相同的 repo / ProposalService / ConversationManager / CLI / 运行器；
  * - 覆盖系统 bot、会话路径、角色裁剪、确认卡片、自测、开通 / 撤销、更新与删除、
  *   运行器入口约束与环境变量清洗。
  *
  * 运行：
  *   npx esbuild scripts/verify-app-dev-bot.ts --bundle --platform=node --format=esm \
- *     --outfile=_accept/app-dev-bot/verify-app-dev-bot.mjs
- *   node _accept/app-dev-bot/verify-app-dev-bot.mjs
+ *     --outfile=tmp/verify-app-dev-bot/verify-app-dev-bot.mjs
+ *   node tmp/verify-app-dev-bot/verify-app-dev-bot.mjs
  */
 import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { appendFileSync } from 'node:fs'
@@ -34,13 +34,13 @@ import type { RayaCliIdentity, RayaCliServices } from '../src/runtime/apps/types
 import type { BotRecord } from '../src/shared/organization.ts'
 import type { ProposalView } from '../src/shared/organization.ts'
 
-const ACCEPT_DIR = join(process.cwd(), '_accept', 'app-dev-bot')
-const WORK_DIR = join(ACCEPT_DIR, 'runtime-tmp')
+const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-app-dev-bot')
+const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
 const APPS_ROOT = join(WORK_DIR, 'apps')
-const EVIDENCE_PATH = join(ACCEPT_DIR, 'evidence.json')
-const RUN_LOG_PATH = join(ACCEPT_DIR, 'verify-run.log')
+const EVIDENCE_PATH = join(OUTPUT_DIR, 'evidence.json')
+const RUN_LOG_PATH = join(OUTPUT_DIR, 'verify-run.log')
 
 interface Check {
   name: string
@@ -186,7 +186,7 @@ async function runMarkerCount(appId: string): Promise<number> {
 
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
-  await mkdir(ACCEPT_DIR, { recursive: true })
+  await mkdir(OUTPUT_DIR, { recursive: true })
   await mkdir(WORK_DIR, { recursive: true })
   await mkdir(WORKSPACE_ROOT, { recursive: true })
   await mkdir(APPS_ROOT, { recursive: true })

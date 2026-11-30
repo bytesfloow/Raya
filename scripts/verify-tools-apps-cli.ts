@@ -9,8 +9,8 @@
  *
  * 运行：
  *   npx esbuild scripts/verify-tools-apps-cli.ts --bundle --platform=node --format=esm \
- *     --outfile=_accept/tools-apps-cli/verify-tools-apps-cli.mjs
- *   node _accept/tools-apps-cli/verify-tools-apps-cli.mjs
+ *     --outfile=tmp/verify-tools-apps-cli/verify-tools-apps-cli.mjs
+ *   node tmp/verify-tools-apps-cli/verify-tools-apps-cli.mjs
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -35,8 +35,8 @@ import type { AppCatalogEntry } from '../src/shared/apps'
 import type { BotRecord, OrganizationView } from '../src/shared/organization'
 import type { RayaCliIdentity, RayaCliServices } from '../src/runtime/apps/types.ts'
 
-const ACCEPT_DIR = join(process.cwd(), '_accept', 'tools-apps-cli')
-const WORK_DIR = join(ACCEPT_DIR, 'runtime-tmp')
+const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-tools-apps-cli')
+const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
 
@@ -85,7 +85,7 @@ async function callCli(
 
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
-  await mkdir(ACCEPT_DIR, { recursive: true })
+  await mkdir(OUTPUT_DIR, { recursive: true })
   await mkdir(WORK_DIR, { recursive: true })
   await mkdir(WORKSPACE_ROOT, { recursive: true })
 
@@ -196,7 +196,7 @@ async function main(): Promise<void> {
         .join(',')} worker=${workerCatalog.map((a) => a.command).join(',')}`
     )
     await writeFile(
-      join(ACCEPT_DIR, 'catalog.json'),
+      join(OUTPUT_DIR, 'catalog.json'),
       JSON.stringify({ main: mainCatalog, chief: chiefCatalog, worker: workerCatalog }, null, 2),
       'utf8'
     )
@@ -266,7 +266,7 @@ async function main(): Promise<void> {
       `main=${mainTop.join(',')} chief=${chiefTop.join(',')} worker=${workerTop.join(',')}`
     )
     await writeFile(
-      join(ACCEPT_DIR, 'help.json'),
+      join(OUTPUT_DIR, 'help.json'),
       JSON.stringify(
         {
           main: helpMain.payload,
@@ -352,7 +352,7 @@ async function main(): Promise<void> {
       if (result.exitCode !== 3) roleOk = false
     }
     record('role-denials', roleOk, JSON.stringify(Object.fromEntries(Object.entries(roleResults).map(([k, v]: any) => [k, v.exitCode]))))
-    await writeFile(join(ACCEPT_DIR, 'role-denials.json'), JSON.stringify(roleResults, null, 2), 'utf8')
+    await writeFile(join(OUTPUT_DIR, 'role-denials.json'), JSON.stringify(roleResults, null, 2), 'utf8')
 
     /* ------------------------- 未注册命令与身份伪造 ------------------------- */
     const unknown = await callCli(services, mainIdentity, ['not-registered'])
@@ -389,7 +389,7 @@ async function main(): Promise<void> {
       `as=${forgedAs.exitCode} role=${forgedRole.exitCode} botId=${forgedBotId.exitCode} schema=${Object.keys(tool.parameters.properties).join(',')}`
     )
     await writeFile(
-      join(ACCEPT_DIR, 'rejections.json'),
+      join(OUTPUT_DIR, 'rejections.json'),
       JSON.stringify(
         {
           unknown: unknown.payload,
@@ -449,7 +449,7 @@ async function main(): Promise<void> {
         .unassignedBots.length} bot=${createdBot?.id ?? 'none'}`
     )
     await writeFile(
-      join(ACCEPT_DIR, 'proposal-confirm.json'),
+      join(OUTPUT_DIR, 'proposal-confirm.json'),
       JSON.stringify(
         {
           pending: { id: pendingProposal.id, kind: pendingProposal.kind, status: pendingStored?.status },
@@ -534,7 +534,7 @@ async function main(): Promise<void> {
       `write=${writeResult.details.ok} read=${readResult.details.ok} edit=${editResult.details.ok} find=${findResult.details.count} image=${imageResult.details.ok} outsideRejected=${outsideRead.isError}`
     )
     await writeFile(
-      join(ACCEPT_DIR, 'resident-tools.json'),
+      join(OUTPUT_DIR, 'resident-tools.json'),
       JSON.stringify(
         {
           names: residentNames,
@@ -617,7 +617,7 @@ async function main(): Promise<void> {
       wiringOk && wiring.main.promptHasEchoApp === false && wiring.chief.promptHasEchoApp === false,
       `main=${wiring.main.toolNames.join(',')} chief=${wiring.chief.toolNames.join(',')} task=${wiring.task.toolNames.join(',')}`
     )
-    await writeFile(join(ACCEPT_DIR, 'runtime-tools.json'), JSON.stringify(wiring, null, 2), 'utf8')
+    await writeFile(join(OUTPUT_DIR, 'runtime-tools.json'), JSON.stringify(wiring, null, 2), 'utf8')
 
     /* ------------------------- 迁移后的业务 CLI（团队 / 应用 / 任务 / 工作区） ------------------------- */
     const cliServices: RayaCliServices = { repo, proposals, tasks: manager }
@@ -769,7 +769,7 @@ async function main(): Promise<void> {
     )
 
     await writeFile(
-      join(ACCEPT_DIR, 'business-cli.json'),
+      join(OUTPUT_DIR, 'business-cli.json'),
       JSON.stringify(
         {
           teamCreate: teamResult,
@@ -809,7 +809,7 @@ async function main(): Promise<void> {
       `teams=${after.organizations.map((org) => org.name).join(',')} productBots=${afterProduct?.bots.length ?? 0} minimalBots=${afterMinimal?.bots.length ?? 0}`
     )
     await writeFile(
-      join(ACCEPT_DIR, 'existing-teams.json'),
+      join(OUTPUT_DIR, 'existing-teams.json'),
       JSON.stringify(
         {
           teams: after.organizations.map((org) => ({
@@ -831,7 +831,7 @@ async function main(): Promise<void> {
 
     const passed = checks.every((check) => check.ok)
     await writeFile(
-      join(ACCEPT_DIR, 'verification.json'),
+      join(OUTPUT_DIR, 'verification.json'),
       JSON.stringify(
         {
           verdict: passed ? 'pass' : 'fail',

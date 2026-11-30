@@ -2,7 +2,8 @@
  * 设置页 / 模型配置验收辅助：通过 CDP 驱动 renderer 并读取结构化状态。
  * 用法: node scripts/settings-model-cdp.mjs <command> [arg] [arg2]
  */
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 const port = Number(process.env.RAYA_CDP_PORT ?? 9222)
 const command = process.argv[2] ?? 'state'
@@ -10,7 +11,12 @@ const arg = process.argv[3]
 const arg2 = process.argv[4]
 const fixturePath =
   process.env.RAYA_ACCEPT_PROPOSE_PATH ??
-  'C:/Users/zhl/Desktop/Raya/_accept/settings-model/accept-propose.json'
+  join(process.cwd(), 'tmp', 'settings-model', 'accept-propose.json')
+
+async function writeFixture(payload) {
+  await mkdir(dirname(fixturePath), { recursive: true })
+  await writeFile(fixturePath, JSON.stringify(payload), 'utf8')
+}
 
 const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json())
 const page = targets.find((t) => t.type === 'page' && /localhost|127\.0\.0\.1/.test(t.url))
@@ -129,7 +135,7 @@ const commands = {
   async fixture() {
     const raw = arg.startsWith('@') ? await readFile(arg.slice(1), 'utf8') : arg
     const payload = JSON.parse(raw)
-    await writeFile(fixturePath, JSON.stringify(payload), 'utf8')
+    await writeFixture(payload)
     await waitFor(`document.querySelector('[data-proposal-status="pending"]')`, 12000)
     return commands.state()
   },

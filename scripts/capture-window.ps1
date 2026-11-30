@@ -1,5 +1,5 @@
 param(
-  [string]$OutFile = "_accept/skeleton/01-raya-window.png",
+  [string]$OutFile = "tmp/01-raya-window.png",
   [int]$CropX = -1,
   [int]$CropY = -1,
   [int]$CropWidth = 0,
