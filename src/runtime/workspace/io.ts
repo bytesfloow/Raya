@@ -4,10 +4,10 @@
  */
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { resolveWorkspacePath, WorkspaceAccessError } from './paths'
+import { resolveWorkspacePath } from './paths'
 
-export const MAX_READ_BYTES = 1024 * 1024
-export const MAX_LIST_ENTRIES = 500
+const MAX_READ_BYTES = 1024 * 1024
+const MAX_LIST_ENTRIES = 500
 
 export type WorkspaceEntryKind = 'directory' | 'symlink' | 'file'
 
@@ -48,12 +48,12 @@ export class WorkspaceIoError extends Error {
   }
 }
 
-export function relativeToWorkspace(workspaceDir: string, absolutePath: string): string {
+function relativeToWorkspace(workspaceDir: string, absolutePath: string): string {
   const relative = path.relative(workspaceDir, absolutePath)
   return relative || '.'
 }
 
-export function formatSize(bytes: number): string {
+function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} 字节`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -151,10 +151,4 @@ export async function readWorkspaceTextFile(
     offset,
     returnedLines: selected.length
   }
-}
-
-export function isWorkspaceAccessError(
-  error: unknown
-): error is WorkspaceAccessError | WorkspaceIoError {
-  return error instanceof WorkspaceAccessError || error instanceof WorkspaceIoError
 }

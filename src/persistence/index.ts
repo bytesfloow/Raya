@@ -558,7 +558,7 @@ function describeSqliteError(error: unknown): string {
   return message
 }
 
-export class SqliteOrganizationRepository implements OrganizationRepository {
+class SqliteOrganizationRepository implements OrganizationRepository {
   readonly driver = DRIVER
   readonly databasePath: string
 

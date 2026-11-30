@@ -138,17 +138,6 @@ export type ChatEvent =
   | { type: 'state'; state: ChatSessionState }
   | { type: 'delta'; conversationId: string; messageId: string; delta: string }
 
-export const CHAT_PHASE_LABEL: Record<ChatPhase, string> = {
-  idle: '未开始',
-  starting: '建立会话中',
-  ready: '已就绪',
-  streaming: '生成中',
-  cancelling: '取消中',
-  cancelled: '已取消',
-  error: '出错',
-  closed: '已关闭'
-}
-
 export const MAIN_CONVERSATION_ID = 'main'
 
 export function chiefConversationId(organizationId: string): string {

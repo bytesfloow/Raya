@@ -394,10 +394,3 @@ export async function runCliApp(
   const parsed = parseOptions(command, commandArgs)
   return command.run(context, parsed)
 }
-
-/** 从 tool 调用栈里带出的可选信号；CLI 不读取 stdin，也不做交互。 */
-export function ensureNotAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) {
-    throw new RayaCliError('cancelled', '命令已取消，数据未修改。', CLI_EXIT.notApplied)
-  }
-}

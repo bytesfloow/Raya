@@ -248,11 +248,6 @@ export interface DeleteBotInput {
   reason?: string
 }
 
-export interface BotRef {
-  /** bot id 或团队内唯一的名称。 */
-  ref: string
-}
-
 export interface CreateOrganizationInput {
   name: string
   description?: string

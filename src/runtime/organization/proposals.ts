@@ -19,7 +19,6 @@ import type {
   MoveMemberInput,
   NewBotDraft,
   ProposalChange,
-  ProposalKind,
   ProposalPayload,
   ProposalView,
   SystemNotice,
@@ -88,26 +87,8 @@ interface Preview {
   warnings: string[]
 }
 
-const KIND_LABEL: Record<ProposalKind, string> = {
-  create_bot: '创建 Bot',
-  update_bot: '修改 Bot',
-  delete_bot: '删除 Bot',
-  create_organization: '创建团队',
-  update_organization: '修改团队',
-  move_member: '移动成员',
-  copy_member: '复制成员',
-  delete_member: '删除成员',
-  copy_organization: '复制团队',
-  delete_organization: '删除团队',
-  model_settings: '模型设置',
-  grant_app: '开通应用',
-  revoke_app: '移除应用',
-  create_app: '新建应用',
-  update_app: '更新应用'
-}
-
 /** 提案 JSON 落盘前的密钥清洗：只保留布尔状态需要的字段，不写任何明文。 */
-export function stripModelSettingKeys(input: ModelSettingsInput): ModelSettingsInput {
+function stripModelSettingKeys(input: ModelSettingsInput): ModelSettingsInput {
   const safe: ModelSettingsInput = { ...input, apiKeys: undefined }
   if (input.operations) {
     safe.operations = input.operations.map((op) => {
@@ -1371,8 +1352,4 @@ export class ProposalService {
       }
     }
   }
-}
-
-export function proposalKindLabel(kind: ProposalKind): string {
-  return KIND_LABEL[kind]
 }
