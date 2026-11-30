@@ -15,15 +15,8 @@ import type { ChatKind, ChatMessage } from '../shared/chat'
 import {
   APP_COMMAND_PATTERN,
   APP_DEV_BOT_ID,
-  APP_DEV_BOT_INITIALS,
-  APP_DEV_BOT_NAME,
-  APP_DEV_BOT_RESPONSIBILITIES,
-  APP_DEV_BOT_TITLE,
   OFFICIAL_RAYA_APP_ID,
   OFFICIAL_RAYA_COMMAND,
-  OFFICIAL_RAYA_DESCRIPTION,
-  OFFICIAL_RAYA_ENTRY,
-  OFFICIAL_RAYA_NAME,
   type AppRecord,
   type AppRegistrationRecord,
   type CreateAppInput
@@ -39,11 +32,7 @@ import type {
   DeleteMemberInput,
   DeleteOrganizationInput,
   MoveMemberInput,
-  OrganizationRecord,
   OrganizationView,
-  ProposalChange,
-  ProposalKind,
-  ProposalStatus,
   TaskEventKind,
   TaskEventView,
   TaskRecord,
@@ -51,138 +40,46 @@ import type {
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
+import {
+  DEFAULT_CURRENT_ORG_KEY,
+  DRIVER,
+  describeSqliteError,
+  initialsForName,
+  nowIso,
+  optionalText,
+  requireDb,
+  requireText,
+  transaction
+} from './db'
+import {
+  rowToApp,
+  rowToAppRegistration,
+  rowToArchive,
+  rowToBot,
+  rowToConversation,
+  rowToOrganization,
+  rowToProposal,
+  rowToTask,
+  rowToTaskEvent
+} from './rows'
+import type {
+  AppRegistrationRow,
+  AppRow,
+  ArchiveRow,
+  BotRow,
+  ConversationRecord,
+  ConversationRow,
+  OrganizationRow,
+  ProposalRecord,
+  ProposalRow,
+  TaskEventRow,
+  TaskMessageRow,
+  TaskRow
+} from './rows'
+import { initializeDatabase } from './schema'
 
-const DRIVER = 'node:sqlite' as const
-export const SCHEMA_VERSION = 1
-
-const DEFAULT_CURRENT_ORG_KEY = 'current_organization_id'
-
-const DEFAULT_ORG_ID = 'org-minimal'
-const DEFAULT_ORG_NAME = '最小团队'
-const MAIN_BOT_ID = 'bot-main'
-
-interface BotRow {
-  id: string
-  name: string
-  initials: string
-  title: string
-  responsibilities: string
-  organization_id: string | null
-  is_chief: number
-  is_main: number
-  created_at: string
-  updated_at: string
-}
-
-interface OrganizationRow {
-  id: string
-  name: string
-  description: string
-  is_default: number
-  created_at: string
-  updated_at: string
-}
-
-interface TaskRow {
-  id: string
-  organization_id: string
-  parent_task_id: string | null
-  dispatcher_kind: 'user' | 'bot'
-  dispatcher_bot_id: string | null
-  dispatcher_name: string
-  executor_bot_id: string | null
-  executor_name: string
-  title: string
-  instructions: string
-  status: TaskStatus
-  conversation_id: string
-  session_file: string | null
-  archive_id: string | null
-  created_at: string
-  updated_at: string
-  reported_at: string | null
-  archived_at: string | null
-}
-
-interface TaskMessageRow {
-  id: string
-  task_id: string
-  role: ChatMessage['role']
-  text: string
-  status: ChatMessage['status']
-  created_at: string
-}
-
-interface TaskEventRow {
-  id: string
-  task_id: string
-  organization_id: string
-  kind: TaskEventKind
-  message: string
-  dispatcher_conversation_id: string
-  dispatcher_name: string
-  executor_name: string
-  created_at: string
-}
-
-interface ArchiveRow {
-  id: string
-  task_id: string
-  organization_id: string
-  title: string
-  summary: string
-  file_path: string
-  archived_by_user: number
-  archived_by_bot_id: string | null
-  created_at: string
-}
-
-interface ConversationRow {
-  id: string
-  kind: ChatKind
-  organization_id: string | null
-  session_file: string | null
-  created_at: string
-  updated_at: string
-}
-
-interface AppRow {
-  id: string
-  command: string
-  name: string
-  description: string
-  kind: AppRecord['kind']
-  status: AppRecord['status']
-  entry: string
-  version: string
-  created_at: string
-  updated_at: string
-}
-
-interface AppRegistrationRow {
-  app_id: string
-  bot_id: string
-  status: AppRegistrationRecord['status']
-  granted_at: string
-  granted_by: string
-  revoked_at: string | null
-  revoked_by: string | null
-}
-
-interface ProposalRow {
-  id: string
-  conversation_id: string
-  kind: ProposalKind
-  title: string
-  summary: string
-  changes_json: string
-  warnings_json: string
-  payload_json: string
-  status: ProposalStatus
-  created_at: string
-  resolved_at: string | null
-  result_text: string | null
-}
+export { SCHEMA_VERSION } from './schema'
+export type { ConversationRecord, ProposalRecord }
 
 export interface CreateTaskRecordInput {
   /** 可选：任务 id 由上层生成，便于与任务会话 id 对齐。 */
@@ -229,34 +126,10 @@ export interface CreateArchiveRecordInput {
   archivedByBotId: string | null
 }
 
-export interface ConversationRecord {
-  id: string
-  kind: ChatKind
-  organizationId: string | null
-  sessionFile: string | null
-  createdAt: string
-  updatedAt: string
-}
-
 export interface UpsertConversationInput {
   id: string
   kind: ChatKind
   organizationId: string | null
-}
-
-export interface ProposalRecord {
-  id: string
-  conversationId: string
-  kind: ProposalKind
-  title: string
-  summary: string
-  changes: ProposalChange[]
-  warnings: string[]
-  payloadJson: string
-  status: ProposalStatus
-  createdAt: string
-  resolvedAt: string | null
-  resultText: string | null
 }
 
 export interface PersistenceOpenResult {
@@ -349,187 +222,6 @@ export interface OrganizationRepository {
   revokeApp(appId: string, botId: string, revokedBy?: string): AppRegistrationRecord
 }
 
-function nowIso(): string {
-  return new Date().toISOString()
-}
-
-function requireText(value: string | undefined, field: string, maxLength = 120): string {
-  const text = (value ?? '').trim()
-  if (!text) throw new Error(`${field}不能为空。`)
-  if (text.length > maxLength) throw new Error(`${field}过长（最多 ${maxLength} 个字符）。`)
-  return text
-}
-
-function optionalText(value: string | undefined, field: string, maxLength = 2000): string {
-  const text = (value ?? '').trim()
-  if (text.length > maxLength) throw new Error(`${field}过长（最多 ${maxLength} 个字符）。`)
-  return text
-}
-
-export function initialsForName(name: string): string {
-  const trimmed = name.trim()
-  if (!trimmed) return '??'
-  const words = trimmed.match(/[A-Za-z0-9]+/g)
-  if (words && words.length > 0) {
-    return words
-      .map((word) => word[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase()
-  }
-  return trimmed.slice(0, 2)
-}
-
-function rowToBot(row: BotRow): BotRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    initials: row.initials,
-    title: row.title,
-    responsibilities: row.responsibilities,
-    organizationId: row.organization_id,
-    isChief: row.is_chief === 1,
-    isMain: row.is_main === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
-  }
-}
-
-function rowToOrganization(row: OrganizationRow): OrganizationRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    isDefault: row.is_default === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
-  }
-}
-
-function rowToTask(row: TaskRow): TaskRecord {
-  return {
-    id: row.id,
-    organizationId: row.organization_id,
-    parentTaskId: row.parent_task_id,
-    dispatcherKind: row.dispatcher_kind,
-    dispatcherBotId: row.dispatcher_bot_id,
-    dispatcherName: row.dispatcher_name,
-    executorBotId: row.executor_bot_id,
-    executorName: row.executor_name,
-    title: row.title,
-    instructions: row.instructions,
-    status: row.status,
-    conversationId: row.conversation_id,
-    sessionFile: row.session_file,
-    archiveId: row.archive_id,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    reportedAt: row.reported_at,
-    archivedAt: row.archived_at
-  }
-}
-
-function rowToTaskEvent(row: TaskEventRow): TaskEventView {
-  return {
-    id: row.id,
-    taskId: row.task_id,
-    organizationId: row.organization_id,
-    kind: row.kind,
-    message: row.message,
-    dispatcherConversationId: row.dispatcher_conversation_id,
-    dispatcherName: row.dispatcher_name,
-    executorName: row.executor_name,
-    createdAt: row.created_at
-  }
-}
-
-function rowToArchive(row: ArchiveRow): ArchiveRecord {
-  return {
-    id: row.id,
-    taskId: row.task_id,
-    organizationId: row.organization_id,
-    title: row.title,
-    summary: row.summary,
-    filePath: row.file_path,
-    archivedByUserId: row.archived_by_user === 1,
-    archivedByBotId: row.archived_by_bot_id,
-    createdAt: row.created_at
-  }
-}
-
-function parseJsonArray<T>(raw: string, _label: string): T[] {
-  try {
-    const value = JSON.parse(raw) as unknown
-    return Array.isArray(value) ? (value as T[]) : []
-  } catch {
-    return []
-  }
-}
-
-function rowToProposal(row: ProposalRow): ProposalRecord {
-  return {
-    id: row.id,
-    conversationId: row.conversation_id,
-    kind: row.kind,
-    title: row.title,
-    summary: row.summary,
-    changes: parseJsonArray<ProposalChange>(row.changes_json, '确认卡片变更列表'),
-    warnings: parseJsonArray<string>(row.warnings_json, '确认卡片提示'),
-    payloadJson: row.payload_json,
-    status: row.status,
-    createdAt: row.created_at,
-    resolvedAt: row.resolved_at,
-    resultText: row.result_text
-  }
-}
-
-function rowToApp(row: AppRow): AppRecord {
-  return {
-    id: row.id,
-    command: row.command,
-    name: row.name,
-    description: row.description,
-    kind: row.kind,
-    status: row.status,
-    entry: row.entry,
-    version: row.version,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
-  }
-}
-
-function rowToAppRegistration(row: AppRegistrationRow): AppRegistrationRecord {
-  return {
-    appId: row.app_id,
-    botId: row.bot_id,
-    status: row.status,
-    grantedAt: row.granted_at,
-    grantedBy: row.granted_by,
-    revokedAt: row.revoked_at,
-    revokedBy: row.revoked_by
-  }
-}
-
-function rowToConversation(row: ConversationRow): ConversationRecord {
-  return {
-    id: row.id,
-    kind: row.kind,
-    organizationId: row.organization_id,
-    sessionFile: row.session_file,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
-  }
-}
-
-function describeSqliteError(error: unknown): string {
-  if (!(error instanceof Error)) return String(error)
-  const message = error.message
-  if (message.includes('UNIQUE constraint failed: bots.organization_id')) {
-    return '一个团队只能有一个 Chief，本次变更与现有数据冲突。'
-  }
-  return message
-}
-
 class SqliteOrganizationRepository implements OrganizationRepository {
   readonly driver = DRIVER
   readonly databasePath: string
@@ -554,9 +246,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       this.db.exec('PRAGMA foreign_keys = ON;')
       this.db.exec('PRAGMA journal_mode = WAL;')
       this.db.exec('PRAGMA busy_timeout = 5000;')
-      this.migrate()
-      this.seedOfficialApp()
-      this.seedIfNeeded()
+      initializeDatabase(this.db, this.databasePath)
       this.syncDefaultAppRegistrations()
       this.openResult = {
         status: 'ready',
@@ -590,14 +280,14 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   getBot(botId: string): BotRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM bots WHERE id = ?')
       .get(botId) as BotRow | undefined
     return row ? rowToBot(row) : null
   }
 
   getOrganization(organizationId: string): OrganizationView | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM organizations WHERE id = ?')
       .get(organizationId) as OrganizationRow | undefined
     if (!row) return null
@@ -605,14 +295,14 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   listOrganizations(): OrganizationView[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare('SELECT * FROM organizations ORDER BY is_default DESC, created_at ASC')
       .all() as unknown as OrganizationRow[]
     return rows.map((row) => this.assembleOrganization(row))
   }
 
   getCurrentOrganizationId(): string | null {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const row = db
       .prepare('SELECT value FROM app_state WHERE key = ?')
       .get(DEFAULT_CURRENT_ORG_KEY) as { value: string } | undefined
@@ -632,7 +322,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   setCurrentOrganization(organizationId: string): void {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const org = db
       .prepare('SELECT id FROM organizations WHERE id = ?')
       .get(organizationId) as { id: string } | undefined
@@ -643,14 +333,14 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   getAppStateValue(key: string): string | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT value FROM app_state WHERE key = ?')
       .get(key) as { value: string } | undefined
     return row ? row.value : null
   }
 
   setAppStateValue(key: string, value: string): void {
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO app_state (key, value) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`
@@ -659,7 +349,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   getSnapshotBase(): SnapshotBase {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const mainRow = db
       .prepare('SELECT * FROM bots WHERE is_main = 1 LIMIT 1')
       .get() as BotRow | undefined
@@ -687,7 +377,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   createBot(input: CreateBotInput): BotRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const name = requireText(input.name, 'bot 名称', 40)
     const title = optionalText(input.title, '职位', 80) || '成员'
     const responsibilities = requireText(input.responsibilities, '职责说明', 1200)
@@ -716,7 +406,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   updateBot(input: UpdateBotInput): BotRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const current = this.requireBot(input.botId)
     if (current.isMain) {
       throw new Error('Main bot 是系统内置角色，不能通过团队管理工具修改。')
@@ -781,7 +471,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   deleteBot(input: DeleteBotInput): void {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const bot = this.requireBot(input.botId)
     if (bot.isMain) throw new Error('不能删除 Main bot。')
     if (bot.id === APP_DEV_BOT_ID) throw new Error('不能删除「应用开发」系统 bot。')
@@ -796,7 +486,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   createOrganization(input: CreateOrganizationInput): OrganizationView {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const name = requireText(input.name, '团队名称', 60)
     const description = optionalText(input.description, '团队说明', 800)
     this.ensureUniqueOrganizationName(name)
@@ -817,7 +507,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     const organizationId = `org-${randomUUID()}`
     const now = nowIso()
 
-    const created = this.transaction<OrganizationView>(() => {
+    const created = transaction<OrganizationView>(this.db, () => {
       db.prepare(
         `INSERT INTO organizations (id, name, description, is_default, created_at, updated_at)
          VALUES (?, ?, ?, 0, ?, ?)`
@@ -912,7 +602,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   updateOrganization(input: UpdateOrganizationInput): OrganizationView {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const organization = this.requireOrganization(input.organizationId)
     const orgBots = this.requireBotsForOrganization(organization.id)
     const byId = new Map(orgBots.map((bot) => [bot.id, bot]))
@@ -985,7 +675,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     }
 
     const now = nowIso()
-    return this.transaction<OrganizationView>(() => {
+    return transaction<OrganizationView>(this.db, () => {
       if (nextChief.id !== currentChief.id) {
         db.prepare(
           'UPDATE bots SET is_chief = 0, updated_at = ? WHERE id = ? AND organization_id = ?'
@@ -1017,7 +707,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   moveMember(input: MoveMemberInput): BotRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const bot = this.requireBot(input.botId)
     if (bot.isMain) throw new Error('Main bot 不能移动。')
     if (bot.isChief) throw new Error(`「${bot.name}」是 Chief，不能单独移动；请复制或删除整个团队。`)
@@ -1035,7 +725,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   copyMember(input: CopyMemberInput): BotRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const source = this.requireBot(input.botId)
     if (source.isMain) throw new Error('Main bot 不能复制。')
     if (source.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能复制。')
@@ -1066,7 +756,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   deleteMember(input: DeleteMemberInput): void {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const bot = this.requireBot(input.botId)
     if (bot.isMain) throw new Error('Main bot 不能删除。')
     if (bot.id === APP_DEV_BOT_ID) throw new Error('不能删除「应用开发」系统 bot。')
@@ -1077,7 +767,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   copyOrganization(input: CopyOrganizationInput): OrganizationView {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const source = this.requireOrganization(input.organizationId)
     const name = requireText(input.name, '团队名称', 60)
     this.ensureUniqueOrganizationName(name)
@@ -1086,7 +776,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     const members = source.bots.filter((bot) => !bot.isChief)
     const organizationId = `org-${randomUUID()}`
     const now = nowIso()
-    const created = this.transaction<OrganizationView>(() => {
+    const created = transaction<OrganizationView>(this.db, () => {
       db.prepare(
         `INSERT INTO organizations (id, name, description, is_default, created_at, updated_at)
          VALUES (?, ?, ?, 0, ?, ?)`
@@ -1117,7 +807,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   deleteOrganization(input: DeleteOrganizationInput): void {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const organization = this.requireOrganization(input.organizationId)
     db.prepare('DELETE FROM bots WHERE organization_id = ?').run(organization.id)
     // organizations 上的外键级联清掉任务、任务消息、事件、归档与会话。
@@ -1128,28 +818,28 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   /* --------------------------- 任务 / 消息 / 归档 --------------------------- */
 
   listTasks(): TaskRecord[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare('SELECT * FROM tasks ORDER BY created_at DESC')
       .all() as unknown as TaskRow[]
     return rows.map(rowToTask)
   }
 
   getTask(taskId: string): TaskRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM tasks WHERE id = ?')
       .get(taskId) as TaskRow | undefined
     return row ? rowToTask(row) : null
   }
 
   getTaskByConversation(conversationId: string): TaskRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM tasks WHERE conversation_id = ?')
       .get(conversationId) as TaskRow | undefined
     return row ? rowToTask(row) : null
   }
 
   createTask(input: CreateTaskRecordInput): TaskRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const organization = this.requireOrganization(input.organizationId)
     const executor = this.requireBot(input.executorBotId)
     if (executor.organizationId !== organization.id) {
@@ -1191,7 +881,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   updateTask(taskId: string, patch: TaskRecordPatch): TaskRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const current = this.requireTask(taskId)
     const fields: string[] = []
     const values: Array<string | null> = []
@@ -1219,7 +909,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   deleteTask(taskId: string): void {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const task = this.requireTask(taskId)
     // task_messages / task_events / archives 由外键级联删除；对话索引需要手动清理。
     db.prepare('DELETE FROM conversations WHERE id = ?').run(task.conversationId)
@@ -1228,7 +918,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   listTaskMessages(taskId: string): ChatMessage[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare('SELECT * FROM task_messages WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(taskId) as unknown as TaskMessageRow[]
     return rows.map((row) => ({
@@ -1241,7 +931,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   upsertTaskMessage(taskId: string, message: ChatMessage): void {
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO task_messages (id, task_id, role, text, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?)
@@ -1262,7 +952,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   addTaskEvent(input: CreateTaskEventInput): TaskEventView {
     const id = `task-event-${randomUUID()}`
     const createdAt = nowIso()
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO task_events
           (id, task_id, organization_id, kind, message, dispatcher_conversation_id,
@@ -1295,14 +985,14 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   listTaskEvents(limit = 80): TaskEventView[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare('SELECT * FROM task_events ORDER BY created_at DESC LIMIT ?')
       .all(Math.max(1, Math.min(limit, 500))) as unknown as TaskEventRow[]
     return rows.map(rowToTaskEvent).reverse()
   }
 
   createArchive(input: CreateArchiveRecordInput): ArchiveRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const task = this.requireTask(input.taskId)
     if (task.archiveId) throw new Error('该任务已经归档。')
     const id = `archive-${randomUUID()}`
@@ -1335,21 +1025,21 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   getArchive(archiveId: string): ArchiveRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM archives WHERE id = ?')
       .get(archiveId) as ArchiveRow | undefined
     return row ? rowToArchive(row) : null
   }
 
   listArchives(): ArchiveRecord[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare('SELECT * FROM archives ORDER BY created_at DESC')
       .all() as unknown as ArchiveRow[]
     return rows.map(rowToArchive)
   }
 
   upsertConversation(input: UpsertConversationInput): ConversationRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const now = nowIso()
     const existing = this.getConversation(input.id)
     if (existing) {
@@ -1371,14 +1061,14 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   getConversation(conversationId: string): ConversationRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM conversations WHERE id = ?')
       .get(conversationId) as ConversationRow | undefined
     return row ? rowToConversation(row) : null
   }
 
   setConversationSessionFile(conversationId: string, sessionFile: string | null): void {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const existing = this.getConversation(conversationId)
     if (!existing) throw new Error('会话不存在，无法写入会话文件路径。')
     db.prepare('UPDATE conversations SET session_file = ?, updated_at = ? WHERE id = ?').run(
@@ -1389,7 +1079,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   listConversationMessages(conversationId: string): ChatMessage[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare(
         `SELECT * FROM conversation_messages
          WHERE conversation_id = ?
@@ -1410,7 +1100,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     if (!this.getConversation(conversationId)) {
       throw new Error('会话不存在，无法写入消息。')
     }
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO conversation_messages (id, conversation_id, role, text, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?)
@@ -1429,7 +1119,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   clearConversationMessages(conversationId: string): void {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     db.prepare('DELETE FROM conversation_messages WHERE conversation_id = ?').run(conversationId)
     db.prepare('DELETE FROM proposals WHERE conversation_id = ?').run(conversationId)
     const existing = this.getConversation(conversationId)
@@ -1439,7 +1129,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   upsertProposal(record: ProposalRecord): void {
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO proposals (
            id, conversation_id, kind, title, summary,
@@ -1476,7 +1166,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   listProposals(conversationId?: string): ProposalRecord[] {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const rows = (
       conversationId
         ? db
@@ -1494,14 +1184,14 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   getProposal(id: string): ProposalRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM proposals WHERE id = ?')
       .get(id) as ProposalRow | undefined
     return row ? rowToProposal(row) : null
   }
 
   clearProposals(conversationId: string): void {
-    this.requireDb()
+    requireDb(this.db)
       .prepare('DELETE FROM proposals WHERE conversation_id = ?')
       .run(conversationId)
   }
@@ -1509,28 +1199,28 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   /* ------------------------------- 应用注册 ------------------------------- */
 
   listApps(): AppRecord[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare('SELECT * FROM apps ORDER BY kind DESC, command ASC')
       .all() as unknown as AppRow[]
     return rows.map(rowToApp)
   }
 
   getApp(appId: string): AppRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM apps WHERE id = ?')
       .get(appId) as AppRow | undefined
     return row ? rowToApp(row) : null
   }
 
   getAppByCommand(command: string): AppRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM apps WHERE command = ?')
       .get(command) as AppRow | undefined
     return row ? rowToApp(row) : null
   }
 
   upsertApp(input: CreateAppInput): AppRecord {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const command = (input.command ?? '').trim()
     if (!APP_COMMAND_PATTERN.test(command)) {
       throw new Error('应用命令名必须是 2–32 位小写字母、数字或短横线，且以字母开头。')
@@ -1582,17 +1272,17 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     const app = this.getApp(appId)
     if (!app) throw new Error('要删除的应用不存在。')
     if (app.kind === 'official') throw new Error('官方内置应用不可删除。')
-    this.transaction(() => {
+    transaction(this.db, () => {
       // 显式清空全部开通关系（含已撤销的历史行），再移除登记；
       // 外键级联只是兜底，不依赖它保证设置页删除语义。
-      this.requireDb().prepare('DELETE FROM app_registrations WHERE app_id = ?').run(appId)
-      this.requireDb().prepare('DELETE FROM apps WHERE id = ?').run(appId)
+      requireDb(this.db).prepare('DELETE FROM app_registrations WHERE app_id = ?').run(appId)
+      requireDb(this.db).prepare('DELETE FROM apps WHERE id = ?').run(appId)
     })
     this.touchRevision()
   }
 
   listAppRegistrations(appId?: string): AppRegistrationRecord[] {
-    const db = this.requireDb()
+    const db = requireDb(this.db)
     const rows = (
       appId
         ? db.prepare('SELECT * FROM app_registrations WHERE app_id = ? ORDER BY bot_id ASC').all(appId)
@@ -1602,7 +1292,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   listEnabledAppsForBot(botId: string): AppRecord[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare(
         `SELECT apps.* FROM apps
          JOIN app_registrations ON app_registrations.app_id = apps.id
@@ -1621,7 +1311,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     if (app.status !== 'active') throw new Error('该应用已停用，不能开通。')
     if (!this.getBot(botId)) throw new Error('要开通应用的 bot 不存在。')
     const now = nowIso()
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO app_registrations
            (app_id, bot_id, status, granted_at, granted_by, revoked_at, revoked_by)
@@ -1643,7 +1333,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     if (!this.getApp(appId)) throw new Error('要取消注册的应用不存在。')
     if (!this.getBot(botId)) throw new Error('要取消注册的 bot 不存在。')
     const now = nowIso()
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO app_registrations
            (app_id, bot_id, status, granted_at, granted_by, revoked_at, revoked_by)
@@ -1660,14 +1350,14 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   private getAppRegistration(appId: string, botId: string): AppRegistrationRecord | null {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare('SELECT * FROM app_registrations WHERE app_id = ? AND bot_id = ?')
       .get(appId, botId) as AppRegistrationRow | undefined
     return row ? rowToAppRegistration(row) : null
   }
 
   private ensureOfficialAppRegistration(botId: string): void {
-    this.requireDb()
+    requireDb(this.db)
       .prepare(
         `INSERT INTO app_registrations
            (app_id, bot_id, status, granted_at, granted_by, revoked_at, revoked_by)
@@ -1679,383 +1369,8 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   private syncDefaultAppRegistrations(): void {
-    const bots = this.requireDb().prepare('SELECT id FROM bots').all() as unknown as Array<{ id: string }>
+    const bots = requireDb(this.db).prepare('SELECT id FROM bots').all() as unknown as Array<{ id: string }>
     for (const bot of bots) this.ensureOfficialAppRegistration(bot.id)
-  }
-
-  private requireDb(): DatabaseSync {
-    if (!this.db) throw new Error('SQLite 尚未打开。')
-    return this.db
-  }
-
-  private migrate(): void {
-    const db = this.requireDb()
-    const version = Number(
-      (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version ?? 0
-    )
-    if (version === SCHEMA_VERSION) return
-
-    const tableCount = db
-      .prepare(
-        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-      )
-      .get() as { count: number }
-    if (version !== 0 || tableCount.count > 0) {
-      throw new Error(
-        `数据库结构不匹配：${this.databasePath} 的 user_version 为 ${version}，本程序要求 ${SCHEMA_VERSION}。请删除该数据库文件后重启。`
-      )
-    }
-
-    this.createSchema()
-  }
-
-  private createSchema(): void {
-    const db = this.requireDb()
-    db.exec('BEGIN IMMEDIATE;')
-    try {
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS app_state (
-          key TEXT PRIMARY KEY,
-          value TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS organizations (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          description TEXT NOT NULL DEFAULT '',
-          is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_single_default
-          ON organizations(is_default) WHERE is_default = 1;
-
-        CREATE TABLE IF NOT EXISTS bots (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          initials TEXT NOT NULL,
-          title TEXT NOT NULL DEFAULT '',
-          responsibilities TEXT NOT NULL DEFAULT '',
-          organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
-          is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
-          is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          CHECK (is_main = 0 OR (organization_id IS NULL AND is_chief = 0))
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_single_main ON bots(is_main) WHERE is_main = 1;
-
-        CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_one_chief_per_org
-          ON bots(organization_id) WHERE is_chief = 1;
-
-        CREATE TABLE IF NOT EXISTS tasks (
-          id TEXT PRIMARY KEY,
-          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-          parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-          dispatcher_kind TEXT NOT NULL CHECK (dispatcher_kind IN ('user', 'bot')),
-          dispatcher_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-          dispatcher_name TEXT NOT NULL,
-          executor_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-          executor_name TEXT NOT NULL,
-          title TEXT NOT NULL,
-          instructions TEXT NOT NULL DEFAULT '',
-          status TEXT NOT NULL DEFAULT 'dispatched'
-            CHECK (status IN ('dispatched', 'working', 'reported', 'archived', 'failed')),
-          conversation_id TEXT NOT NULL UNIQUE,
-          session_file TEXT,
-          archive_id TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          reported_at TEXT,
-          archived_at TEXT,
-          CHECK (dispatcher_kind = 'user' OR dispatcher_bot_id IS NOT NULL)
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_tasks_org_created ON tasks(organization_id, created_at DESC);
-        CREATE INDEX IF NOT EXISTS ix_tasks_dispatcher ON tasks(dispatcher_bot_id, created_at DESC);
-
-        CREATE TABLE IF NOT EXISTS task_messages (
-          id TEXT PRIMARY KEY,
-          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-          role TEXT NOT NULL,
-          text TEXT NOT NULL DEFAULT '',
-          status TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_task_messages_task ON task_messages(task_id, created_at ASC);
-
-        CREATE TABLE IF NOT EXISTS task_events (
-          id TEXT PRIMARY KEY,
-          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-          kind TEXT NOT NULL,
-          message TEXT NOT NULL,
-          dispatcher_conversation_id TEXT NOT NULL,
-          dispatcher_name TEXT NOT NULL,
-          executor_name TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_task_events_created ON task_events(created_at DESC);
-        CREATE INDEX IF NOT EXISTS ix_task_events_dispatcher
-          ON task_events(dispatcher_conversation_id, created_at DESC);
-
-        CREATE TABLE IF NOT EXISTS archives (
-          id TEXT PRIMARY KEY,
-          task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
-          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-          title TEXT NOT NULL,
-          summary TEXT NOT NULL DEFAULT '',
-          file_path TEXT NOT NULL,
-          archived_by_user INTEGER NOT NULL DEFAULT 0 CHECK (archived_by_user IN (0, 1)),
-          archived_by_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-          created_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_archives_created ON archives(created_at DESC);
-
-        CREATE TABLE IF NOT EXISTS conversations (
-          id TEXT PRIMARY KEY,
-          kind TEXT NOT NULL CHECK (kind IN ('main', 'app_dev', 'chief', 'task')),
-          organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
-          session_file TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          CHECK (
-            (kind IN ('main', 'app_dev') AND organization_id IS NULL)
-            OR (kind IN ('chief', 'task') AND organization_id IS NOT NULL)
-          )
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_conversations_org ON conversations(organization_id, updated_at DESC);
-
-        CREATE TABLE IF NOT EXISTS conversation_messages (
-          id TEXT PRIMARY KEY,
-          conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-          role TEXT NOT NULL,
-          text TEXT NOT NULL DEFAULT '',
-          status TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv
-          ON conversation_messages(conversation_id, created_at ASC);
-
-        CREATE TABLE IF NOT EXISTS proposals (
-          id TEXT PRIMARY KEY,
-          conversation_id TEXT NOT NULL,
-          kind TEXT NOT NULL CHECK (kind IN (
-            'create_bot', 'update_bot', 'delete_bot',
-            'create_organization', 'update_organization',
-            'move_member', 'copy_member', 'delete_member',
-            'copy_organization', 'delete_organization', 'model_settings',
-            'grant_app', 'revoke_app', 'create_app', 'update_app'
-          )),
-          title TEXT NOT NULL,
-          summary TEXT NOT NULL,
-          changes_json TEXT NOT NULL,
-          warnings_json TEXT NOT NULL,
-          payload_json TEXT NOT NULL,
-          status TEXT NOT NULL CHECK (status IN (
-            'pending', 'applied', 'rejected', 'failed', 'cancelled'
-          )),
-          created_at TEXT NOT NULL,
-          resolved_at TEXT,
-          result_text TEXT
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_proposals_conv
-          ON proposals(conversation_id, created_at ASC);
-
-        CREATE TABLE IF NOT EXISTS apps (
-          id TEXT PRIMARY KEY,
-          command TEXT NOT NULL UNIQUE,
-          name TEXT NOT NULL,
-          description TEXT NOT NULL DEFAULT '',
-          kind TEXT NOT NULL CHECK (kind IN ('official', 'custom')),
-          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
-          entry TEXT NOT NULL,
-          version TEXT NOT NULL DEFAULT '1',
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS app_registrations (
-          app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
-          bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-          status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
-          granted_at TEXT NOT NULL,
-          granted_by TEXT NOT NULL,
-          revoked_at TEXT,
-          revoked_by TEXT,
-          PRIMARY KEY (app_id, bot_id)
-        );
-
-        CREATE INDEX IF NOT EXISTS ix_app_registrations_bot
-          ON app_registrations(bot_id, status);
-      `)
-      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
-      db.exec('COMMIT;')
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK;')
-      } catch {
-        // 保留原始错误。
-      }
-      throw error
-    }
-  }
-
-  /** 官方 raya 是内置系统应用：存在即更新元数据，不允许删除。 */
-  private seedOfficialApp(): void {
-    const now = nowIso()
-    this.requireDb()
-      .prepare(
-        `INSERT INTO apps
-           (id, command, name, description, kind, status, entry, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'official', 'active', ?, '1', ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           command = excluded.command,
-           name = excluded.name,
-           description = excluded.description,
-           entry = excluded.entry,
-           updated_at = excluded.updated_at`
-      )
-      .run(
-        OFFICIAL_RAYA_APP_ID,
-        OFFICIAL_RAYA_COMMAND,
-        OFFICIAL_RAYA_NAME,
-        OFFICIAL_RAYA_DESCRIPTION,
-        OFFICIAL_RAYA_ENTRY,
-        now,
-        now
-      )
-  }
-
-  private seedIfNeeded(): void {
-    const db = this.requireDb()
-    const now = nowIso()
-    const mainCount = db
-      .prepare('SELECT COUNT(*) AS count FROM bots WHERE is_main = 1')
-      .get() as { count: number }
-    if (mainCount.count === 0) {
-      db.prepare(
-        `INSERT INTO bots
-          (id, name, initials, title, responsibilities, organization_id, is_chief, is_main, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, NULL, 0, 1, ?, ?)`
-      ).run(
-        MAIN_BOT_ID,
-        'Main bot',
-        'MB',
-        '系统管理',
-        '管理 Raya 的团队、bot 与系统配置；不承担团队内的日常任务执行。',
-        now,
-        now
-      )
-    }
-
-    // 「应用开发」是稳定系统 bot，不属于任何团队；存在即保持，不复制团队时也不复制它。
-    db.prepare(
-      `INSERT INTO bots
-        (id, name, initials, title, responsibilities, organization_id, is_chief, is_main, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, NULL, 0, 0, ?, ?)
-       ON CONFLICT(id) DO NOTHING`
-    ).run(
-      APP_DEV_BOT_ID,
-      APP_DEV_BOT_NAME,
-      APP_DEV_BOT_INITIALS,
-      APP_DEV_BOT_TITLE,
-      APP_DEV_BOT_RESPONSIBILITIES,
-      now,
-      now
-    )
-
-    const orgCount = db
-      .prepare('SELECT COUNT(*) AS count FROM organizations')
-      .get() as { count: number }
-    if (orgCount.count > 0) return
-
-    this.transaction(() => {
-      const now = nowIso()
-      db.prepare(
-        `INSERT INTO organizations (id, name, description, is_default, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?)`
-      ).run(
-        DEFAULT_ORG_ID,
-        DEFAULT_ORG_NAME,
-        'Chief 统筹，专业角色各守一席。',
-        now,
-        now
-      )
-
-      const seededBots: Array<{
-        id: string
-        name: string
-        initials: string
-        title: string
-        responsibilities: string
-        isChief: boolean
-      }> = [
-        {
-          id: 'bot-minimal-chief',
-          name: 'Chief',
-          initials: 'CH',
-          title: '总指挥',
-          responsibilities: '拆解目标、派发任务、收口汇报',
-          isChief: true
-        },
-        {
-          id: 'bot-minimal-architect',
-          name: '架构师',
-          initials: 'AR',
-          title: '方案设计',
-          responsibilities: '系统设计、技术选型、风险预判',
-          isChief: false
-        },
-        {
-          id: 'bot-minimal-developer',
-          name: '开发',
-          initials: 'DV',
-          title: '工程实现',
-          responsibilities: '编码实现、构建验证、交付变更',
-          isChief: false
-        },
-        {
-          id: 'bot-minimal-reviewer',
-          name: '审查',
-          initials: 'RV',
-          title: '质量审查',
-          responsibilities: '代码审查、测试验证、问题回溯',
-          isChief: false
-        }
-      ]
-
-      for (const bot of seededBots) {
-        db.prepare(
-          `INSERT INTO bots
-            (id, name, initials, title, responsibilities, organization_id, is_chief, is_main, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
-        ).run(
-          bot.id,
-          bot.name,
-          bot.initials,
-          bot.title,
-          bot.responsibilities,
-          DEFAULT_ORG_ID,
-          bot.isChief ? 1 : 0,
-          now,
-          now
-        )
-      }
-
-      db.prepare(
-        `INSERT INTO app_state (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-      ).run(DEFAULT_CURRENT_ORG_KEY, DEFAULT_ORG_ID)
-    })
   }
 
   private assembleOrganization(row: OrganizationRow): OrganizationView {
@@ -2066,7 +1381,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   private listBotsForOrganization(organizationId: string): BotRecord[] {
-    const rows = this.requireDb()
+    const rows = requireDb(this.db)
       .prepare(
         'SELECT * FROM bots WHERE organization_id = ? ORDER BY is_chief DESC, created_at ASC'
       )
@@ -2110,7 +1425,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     excludeBotId: string | null
   ): void {
     if (!organizationId) return
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare(
         `SELECT id FROM bots
          WHERE organization_id = ? AND name = ? AND (? IS NULL OR id <> ?)
@@ -2121,7 +1436,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   private ensureUniqueOrganizationName(name: string, excludeId?: string): void {
-    const row = this.requireDb()
+    const row = requireDb(this.db)
       .prepare(
         `SELECT id FROM organizations
          WHERE name = ? AND (? IS NULL OR id <> ?)
@@ -2133,7 +1448,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
   /** 未归档任务（进行中、已汇报未归档、失败未归档）阻止移动与删除成员。 */
   private ensureNoUnarchivedTasks(botId: string, action: string): void {
-    const count = this.requireDb()
+    const count = requireDb(this.db)
       .prepare(
         "SELECT COUNT(*) AS count FROM tasks WHERE executor_bot_id = ? AND status <> 'archived'"
       )
@@ -2142,23 +1457,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       throw new Error(
         `现在不能${action}这位成员：还有 ${count.count} 项未归档任务，请先处理或归档这些任务。`
       )
-    }
-  }
-
-  private transaction<T>(fn: () => T): T {
-    const db = this.requireDb()
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const result = fn()
-      db.exec('COMMIT')
-      return result
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK')
-      } catch {
-        // 忽略回滚失败，保留原始错误。
-      }
-      throw new Error(describeSqliteError(error))
     }
   }
 
