@@ -18,6 +18,8 @@ export function createResidentTools(options: ResidentToolOptions): unknown[] {
       workspaceDir: options.workspaceDir,
       access: options.access
     }),
-    createRunRayaCliTool(options.cliServices, options.identity)
+    createRunRayaCliTool(options.cliServices, options.identity, {
+      workspaceDir: options.workspaceDir
+    })
   ]
 }

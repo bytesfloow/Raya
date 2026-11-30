@@ -6,6 +6,8 @@
  */
 import type { RayaCliIdentity, RayaCliServices } from './types'
 import { runRayaCli } from './run'
+import { CLI_EXIT } from './cli'
+import { assertCommandStaysInWorkspace, WorkspaceAccessError } from '../workspace/paths'
 
 interface ToolResult {
   content: Array<{ type: 'text'; text: string }>
@@ -13,11 +15,16 @@ interface ToolResult {
   isError?: boolean
 }
 
+export interface RunRayaCliToolOptions {
+  workspaceDir: string
+}
+
 export const RUN_RAYA_CLI_TOOL_NAME = 'run_raya_cli'
 
 export function createRunRayaCliTool(
   services: RayaCliServices,
-  identity: RayaCliIdentity
+  identity: RayaCliIdentity,
+  options?: RunRayaCliToolOptions
 ): unknown {
   return {
     name: RUN_RAYA_CLI_TOOL_NAME,
@@ -54,8 +61,28 @@ export function createRunRayaCliTool(
       params: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<ToolResult> {
+      const argv = params.argv as string[]
+      if (options && Array.isArray(argv) && argv.every((arg) => typeof arg === 'string')) {
+        try {
+          await assertCommandStaysInWorkspace(options.workspaceDir, argv.join(' '))
+        } catch (error) {
+          if (error instanceof WorkspaceAccessError) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `命令被拒绝：${argv.join(' ')}\n原因：${error.message}`
+                }
+              ],
+              details: { ok: false, exitCode: CLI_EXIT.forbidden, error: error.code },
+              isError: true
+            }
+          }
+          throw error
+        }
+      }
       const result = await runRayaCli({
-        argv: params.argv as string[],
+        argv,
         identity,
         services,
         signal
