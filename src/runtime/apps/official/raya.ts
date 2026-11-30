@@ -117,7 +117,7 @@ function teamCreateCommand(repo: SoftwareRepo): CliCommand {
     summary: '创建团队（确认后生效）',
     usage: 'raya team create --name <名称> [--description <说明>] [--existing-chief <bot>] [--new-chief <json>] [--new-members <json>] [--existing-members <bot,...>] [--data <json>]',
     description:
-      '必须指定 existingChiefBotId 或 newChief 之一。复杂成员结构可用 --new-members 传 JSON 数组，或用 --data 传完整 CreateOrganizationInput。不要配置成员派发边，系统会拒绝。',
+      '必须指定 existingChiefBotId 或 newChief 之一。复杂成员结构可用 --new-members 传 JSON 数组，或用 --data 传完整 CreateOrganizationInput。',
     roles: ['main'],
     options: [
       { name: 'name', value: 'string', description: '团队名称；也可以用 --data 提供。' },

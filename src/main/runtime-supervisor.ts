@@ -950,8 +950,7 @@ function cloneSnapshot(snapshot: OrganizationSnapshot): OrganizationSnapshot {
     appDevBot: { ...snapshot.appDevBot },
     organizations: snapshot.organizations.map((organization) => ({
       ...organization,
-      bots: organization.bots.map((bot) => ({ ...bot })),
-      edges: organization.edges.map((edge) => ({ ...edge }))
+      bots: organization.bots.map((bot) => ({ ...bot }))
     })),
     unassignedBots: snapshot.unassignedBots.map((bot) => ({ ...bot })),
     pendingProposals: snapshot.pendingProposals.map((proposal) => ({

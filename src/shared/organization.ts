@@ -5,7 +5,7 @@
  * - Main bot 是系统级 bot，不属于任何团队；
  * - 每个团队有且仅有一个 Chief；
  * - 一个 bot 在同一时间最多属于一个团队；
- * - 团队之间不能互相派发；成员之间不再配置派发边，只有 Chief 可向本团队任意成员派发。
+ * - 团队之间不能互相派发；只有 Chief 可向本团队任意成员派发。
  */
 import type { ModelSettingsInput } from './model-settings'
 import type { AppBindingInput, GrantAppInput, RevokeAppInput } from './apps'
@@ -35,19 +35,9 @@ export interface OrganizationRecord {
   updatedAt: string
 }
 
-export interface DispatchEdgeRecord {
-  id: string
-  organizationId: string
-  fromBotId: string
-  toBotId: string
-  createdAt: string
-}
-
 export interface OrganizationView extends OrganizationRecord {
   /** 该团队内的全部 bot（含 Chief）。 */
   bots: BotRecord[]
-  /** 历史字段：自协作模型变更后始终为空，不再表示派发图。 */
-  edges: DispatchEdgeRecord[]
 }
 
 export type ProposalKind =
@@ -259,8 +249,6 @@ export interface CreateOrganizationInput {
   newMembers?: NewBotDraft[]
   /** 已有但未分配团队的普通 bot id。 */
   existingMemberBotIds?: string[]
-  /** @deprecated 已不再支持配置成员派发边；传入非空数组会被拒绝。 */
-  dispatchEdges?: Array<{ from: string; to: string }>
 }
 
 export interface UpdateOrganizationInput {
@@ -273,10 +261,6 @@ export interface UpdateOrganizationInput {
   addMemberBotIds?: string[]
   /** 把普通成员移出团队（Chief 不能直接移出）。 */
   removeMemberBotIds?: string[]
-  /** @deprecated 已不再支持配置成员派发边；传入非空数组会被拒绝。 */
-  addDispatchEdges?: Array<{ from: string; to: string }>
-  /** @deprecated 已不再支持配置成员派发边；传入非空数组会被拒绝。 */
-  removeDispatchEdges?: Array<{ from: string; to: string }>
 }
 
 /* --------------------------- 本轮成员 / 团队管理 --------------------------- */

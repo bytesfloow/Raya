@@ -805,10 +805,6 @@ export class ProposalService {
     const existing = this.repo.listOrganizations().find((org) => org.name === name)
     if (existing) throw new Error(`已存在同名团队：「${name}」。`)
 
-    if ((input.dispatchEdges ?? []).length > 0) {
-      throw new Error('已不再支持配置成员之间的派发边。团队内只有 Chief 可以向其他成员派发。')
-    }
-
     const hasExistingChief = Boolean(input.existingChiefBotId)
     const hasNewChief = Boolean(input.newChief)
     if (hasExistingChief === hasNewChief) {
@@ -875,16 +871,13 @@ export class ProposalService {
       ],
       warnings: [
         '确认后会创建团队并写入本地 SQLite，所有新 bot 会同时落库。',
-        '团队之间不能互相派发。团队内只有 Chief 可以向其他成员派发，不再配置成员派发边。',
+        '团队之间不能互相派发。团队内只有 Chief 可以向其他成员派发。',
         '一个 bot 同一时间只能属于一个团队。'
       ]
     }
   }
 
   private previewUpdateOrganization(input: UpdateOrganizationInput): Preview {
-    if ((input.addDispatchEdges ?? []).length > 0 || (input.removeDispatchEdges ?? []).length > 0) {
-      throw new Error('已不再支持配置成员之间的派发边。团队内只有 Chief 可以向其他成员派发。')
-    }
     const organization = this.repo.getOrganization(input.organizationId)
     if (!organization) throw new Error('要修改的团队不存在。')
 

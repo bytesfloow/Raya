@@ -4,7 +4,6 @@
  * 数据模型（见 shared/organization.ts）：
  * - organizations：团队（表名沿用，以免破坏已有数据库）；
  * - bots：bot，主键 + organization_id + is_chief + is_main；
- * - dispatch_edges：历史派发边表仍保留，自 user_version=3 起清空且不再写入。
  * - conversations / conversation_messages：Main bot 与 Chief 的会话索引和对话消息（user_version=4）。
  *   任务会话消息仍写在 task_messages，以免破坏已有任务持久化。
  * - proposals：Main bot 确认卡片（待确认与历史卡）随会话持久化（user_version=5）。
@@ -43,7 +42,6 @@ import type {
   DeleteBotInput,
   DeleteMemberInput,
   DeleteOrganizationInput,
-  DispatchEdgeRecord,
   MoveMemberInput,
   OrganizationRecord,
   OrganizationView,
@@ -85,14 +83,6 @@ interface OrganizationRow {
   is_default: number
   created_at: string
   updated_at: string
-}
-
-interface EdgeRow {
-  id: string
-  organization_id: string
-  from_bot_id: string
-  to_bot_id: string
-  created_at: string
 }
 
 interface TaskRow {
@@ -418,16 +408,6 @@ function rowToOrganization(row: OrganizationRow): OrganizationRecord {
   }
 }
 
-function rowToEdge(row: EdgeRow): DispatchEdgeRecord {
-  return {
-    id: row.id,
-    organizationId: row.organization_id,
-    fromBotId: row.from_bot_id,
-    toBotId: row.to_bot_id,
-    createdAt: row.created_at
-  }
-}
-
 function rowToTask(row: TaskRow): TaskRecord {
   return {
     id: row.id,
@@ -548,12 +528,6 @@ function describeSqliteError(error: unknown): string {
   const message = error.message
   if (message.includes('UNIQUE constraint failed: bots.organization_id')) {
     return '一个团队只能有一个 Chief，本次变更与现有数据冲突。'
-  }
-  if (message.includes('派发关系两端')) {
-    return '派发关系两端的 bot 必须属于同一团队。'
-  }
-  if (message.includes('bot 仍有派发关系')) {
-    return '该 bot 仍有历史派发关系，请先清除后再调整所属团队。'
   }
   return message
 }
@@ -766,7 +740,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
         throw new Error('Chief 不能直接更换所属团队，请先通过「修改团队」调整 Chief。')
       }
       if (input.organizationId === null) {
-        this.ensureBotHasNoEdges(current.id)
         nextOrganizationId = null
       } else {
         if (current.organizationId !== null) {
@@ -863,7 +836,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
             `「${chief.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
           )
         }
-        this.ensureBotHasNoEdges(chief.id)
         db.prepare(
           'UPDATE bots SET organization_id = ?, is_chief = 1, updated_at = ? WHERE id = ?'
         ).run(organizationId, now, chief.id)
@@ -927,14 +899,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
           throw new Error(`团队内 bot 名称重复：「${member.name}」。`)
         }
         memberNames.add(member.name)
-        this.ensureBotHasNoEdges(member.id)
         db.prepare(
           'UPDATE bots SET organization_id = ?, is_chief = 0, updated_at = ? WHERE id = ?'
         ).run(organizationId, now, member.id)
-      }
-
-      if ((input.dispatchEdges ?? []).length > 0) {
-        throw new Error('已不再支持配置成员之间的派发边。团队内只有 Chief 可以向其他成员派发。')
       }
 
       this.setCurrentOrganization(organizationId)
@@ -961,10 +928,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
         : optionalText(input.description, '团队说明', 800)
     if (nextName !== organization.name) this.ensureUniqueOrganizationName(nextName, organization.id)
 
-    if ((input.addDispatchEdges ?? []).length > 0 || (input.removeDispatchEdges ?? []).length > 0) {
-      throw new Error('已不再支持配置成员之间的派发边。团队内只有 Chief 可以向其他成员派发。')
-    }
-
     const addMemberIds = Array.from(new Set(input.addMemberBotIds ?? []))
     const removeMemberIds = Array.from(new Set(input.removeMemberBotIds ?? []))
 
@@ -985,7 +948,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
         throw new Error(`「${bot.name}」已属于其他团队，本阶段不支持从其他团队移入。`)
       }
       if (bot.isChief) throw new Error(`「${bot.name}」已经是其他团队的 Chief。`)
-      this.ensureBotHasNoEdges(bot.id)
       return bot
     })
 
@@ -1041,10 +1003,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       }
 
       for (const member of removeMembers) {
-        db.prepare('DELETE FROM dispatch_edges WHERE from_bot_id = ? OR to_bot_id = ?').run(
-          member.id,
-          member.id
-        )
         db.prepare(
           'UPDATE bots SET organization_id = NULL, is_chief = 0, updated_at = ? WHERE id = ?'
         ).run(now, member.id)
@@ -1163,7 +1121,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     const db = this.requireDb()
     const organization = this.requireOrganization(input.organizationId)
     db.prepare('DELETE FROM bots WHERE organization_id = ?').run(organization.id)
-    // organizations 上的外键级联清掉任务、任务消息、事件、归档、会话与派发边。
+    // organizations 上的外键级联清掉任务、任务消息、事件、归档与会话。
     db.prepare('DELETE FROM organizations WHERE id = ?').run(organization.id)
     this.touchRevision()
   }
@@ -1770,43 +1728,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_one_chief_per_org
         ON bots(organization_id) WHERE is_chief = 1;
 
-      CREATE TABLE IF NOT EXISTS dispatch_edges (
-        id TEXT PRIMARY KEY,
-        organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        from_bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        to_bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        created_at TEXT NOT NULL,
-        UNIQUE (organization_id, from_bot_id, to_bot_id),
-        CHECK (from_bot_id <> to_bot_id)
-      );
-
-      CREATE TRIGGER IF NOT EXISTS trg_dispatch_edges_same_org_insert
-      BEFORE INSERT ON dispatch_edges
-      WHEN (SELECT organization_id FROM bots WHERE id = NEW.from_bot_id) IS NOT NEW.organization_id
-        OR (SELECT organization_id FROM bots WHERE id = NEW.to_bot_id) IS NOT NEW.organization_id
-      BEGIN
-        SELECT RAISE(ABORT, '派发关系两端的 bot 必须属于同一组织');
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS trg_dispatch_edges_same_org_update
-      BEFORE UPDATE ON dispatch_edges
-      WHEN (SELECT organization_id FROM bots WHERE id = NEW.from_bot_id) IS NOT NEW.organization_id
-        OR (SELECT organization_id FROM bots WHERE id = NEW.to_bot_id) IS NOT NEW.organization_id
-      BEGIN
-        SELECT RAISE(ABORT, '派发关系两端的 bot 必须属于同一组织');
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS trg_bots_org_change_guard
-      BEFORE UPDATE OF organization_id ON bots
-      WHEN NEW.organization_id IS NOT OLD.organization_id
-        AND EXISTS (
-          SELECT 1 FROM dispatch_edges
-          WHERE from_bot_id = NEW.id OR to_bot_id = NEW.id
-        )
-      BEGIN
-        SELECT RAISE(ABORT, 'bot 仍有派发关系，不能更换组织');
-      END;
-
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
         organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -1955,7 +1876,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
         ON app_registrations(bot_id, status);
     `)
 
-    this.migrateDispatchModel()
     this.migrateConversationPersistence()
     this.migrateProposalPersistence()
     this.migrateModelSettingsKind()
@@ -2026,29 +1946,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     )
     if (version >= 7) return
     this.rebuildProposalsTable()
-  }
-
-  /** 清空历史派发边，并把默认「最小组织」更名为「最小团队」。 */
-  private migrateDispatchModel(): void {
-    const db = this.requireDb()
-    const versionRow = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    const version = Number(versionRow.user_version ?? 0)
-    if (version >= 3) return
-
-    db.exec('DELETE FROM dispatch_edges;')
-    const now = nowIso()
-    db.prepare(
-      'UPDATE organizations SET name = ?, updated_at = ? WHERE id = ? AND name = ?'
-    ).run(DEFAULT_ORG_NAME, now, DEFAULT_ORG_ID, '最小组织')
-    db.prepare(
-      'UPDATE bots SET responsibilities = ?, updated_at = ? WHERE id = ? AND responsibilities = ?'
-    ).run(
-      '管理 Raya 的团队、bot 与系统配置；不承担团队内的日常任务执行。',
-      now,
-      MAIN_BOT_ID,
-      '管理 Raya 的组织、bot 与系统配置；不承担组织内的日常任务执行。'
-    )
-    db.exec('PRAGMA user_version = 3;')
   }
 
   /** 为 Main bot / Chief 增加会话与消息表，不改动已有 task_messages。 */
@@ -2297,14 +2194,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   private assembleOrganization(row: OrganizationRow): OrganizationView {
-    const record = rowToOrganization(row)
-    const edgeRows = this.requireDb()
-      .prepare('SELECT * FROM dispatch_edges WHERE organization_id = ? ORDER BY created_at ASC')
-      .all(row.id) as unknown as EdgeRow[]
     return {
-      ...record,
-      bots: this.listBotsForOrganization(row.id),
-      edges: edgeRows.map(rowToEdge)
+      ...rowToOrganization(row),
+      bots: this.listBotsForOrganization(row.id)
     }
   }
 
@@ -2372,15 +2264,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       )
       .get(name, excludeId ?? null, excludeId ?? null) as { id: string } | undefined
     if (row) throw new Error(`已存在同名团队：「${name}」。`)
-  }
-
-  private ensureBotHasNoEdges(botId: string): void {
-    const row = this.requireDb()
-      .prepare(
-        'SELECT id FROM dispatch_edges WHERE from_bot_id = ? OR to_bot_id = ? LIMIT 1'
-      )
-      .get(botId, botId) as { id: string } | undefined
-    if (row) throw new Error('该 bot 仍有关联的历史派发关系，请先清除后再调整。')
   }
 
   /** 未归档任务（进行中、已汇报未归档、失败未归档）阻止移动与删除成员。 */

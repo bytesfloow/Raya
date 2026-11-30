@@ -193,18 +193,6 @@ try {
     `status=${taskAfter?.status} messages=${taskMessages.length} archive=${archiveAfter?.id ?? 'missing'}`
   )
 
-  const versionAfterOpen = new DatabaseSync(dbPath, { readOnly: true })
-  const edges = versionAfterOpen.prepare('SELECT COUNT(*) AS count FROM dispatch_edges').get() as {
-    count: number
-  }
-  const version2 = versionAfterOpen.prepare('PRAGMA user_version').get() as { user_version: number }
-  versionAfterOpen.close()
-  record(
-    'dispatch-edges-still-empty',
-    Number(edges.count) === 0 && Number(version2.user_version) === 5,
-    `edges=${edges.count} user_version=${version2.user_version}`
-  )
-
   repo2.setConversationSessionFile('main', join(workDir, 'old-session.jsonl'))
   repo2.clearConversationMessages('main')
   repo2.setConversationSessionFile('main', null)
@@ -251,13 +239,6 @@ try {
       is_main INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
-    );
-    CREATE TABLE dispatch_edges (
-      id TEXT PRIMARY KEY,
-      organization_id TEXT NOT NULL,
-      from_bot_id TEXT NOT NULL,
-      to_bot_id TEXT NOT NULL,
-      created_at TEXT NOT NULL
     );
     CREATE TABLE tasks (
       id TEXT PRIMARY KEY,
