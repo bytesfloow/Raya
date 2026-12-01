@@ -15,6 +15,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   EMPTY_CHAT_STATE,
+  type ChatErrorCode,
   type ChatEvent,
   type ChatKind,
   type ChatMessage,
@@ -22,7 +23,7 @@ import {
 } from '../../shared/chat'
 import type { TaskRecord } from '../../shared/organization'
 import type { AgentSessionHandle, SessionBackend, SessionBackendEvent } from './backend'
-import { describeSessionError, isAbortError } from './errors'
+import { EMPTY_REPLY_MESSAGE, classifySessionError, isAbortError } from './errors'
 
 interface PendingRun {
   assistantId: string
@@ -214,22 +215,24 @@ export class ConversationService {
           phase: 'ready',
           statusText: `${this.subjectName} 会话已就绪`,
           model: handle.modelLabel,
-          error: null
+          error: null,
+          errorCode: null
         })
         console.log(
           `[raya:chat] session ready conversation=${this.conversationId} id=${handle.id} model=${handle.modelLabel ?? 'unknown'}`
         )
       } catch (error) {
-        const detail = describeSessionError(error, this.subjectName)
-        const message = `${this.subjectName} 会话创建失败。${detail}`
+        const failure = classifySessionError(error, this.subjectName)
+        const message = `${this.subjectName} 会话创建失败。${failure.message}`
         this.appendSystemMessage(message)
         this.patchState({
           phase: 'error',
           statusText: `${this.subjectName} 会话创建失败`,
-          error: message
+          error: message,
+          errorCode: failure.code
         })
         console.error(
-          `[raya:chat] session create failed conversation=${this.conversationId}: ${detail}`
+          `[raya:chat] session create failed conversation=${this.conversationId}: ${failure.message}`
         )
         throw new Error(message)
       }
@@ -545,8 +548,10 @@ export class ConversationService {
         return
       }
 
-      const message = describeSessionError(error, this.subjectName)
-      this.failRun(message)
+      const failure = classifySessionError(error, this.subjectName, {
+        providerLabel: this.session?.modelLabel ?? null
+      })
+      this.failRun(failure.message, failure.code)
     }
   }
 
@@ -596,9 +601,7 @@ export class ConversationService {
 
     if (status === 'complete' && text.trim().length === 0) {
       // 保留 pendingRun，交给 failRun 标记该条 assistant 消息并追加中文错误说明。
-      this.failRun(
-        '模型返回了空回复：可能只生成了思考内容或工具调用，没有最终文字。请重试，或把要求描述得更具体一些。'
-      )
+      this.failRun(EMPTY_REPLY_MESSAGE, 'empty_reply')
       return
     }
 
@@ -620,6 +623,7 @@ export class ConversationService {
           ? '上一次生成已取消'
           : `${this.subjectName} 会话已就绪`,
       error: null,
+      errorCode: null,
       messages
     })
 
@@ -637,7 +641,7 @@ export class ConversationService {
     this.drainInternalQueue()
   }
 
-  private failRun(message: string): void {
+  private failRun(message: string, code: ChatErrorCode = 'unknown'): void {
     const run = this.pendingRun
     if (!run) return
     this.pendingRun = null
@@ -665,6 +669,7 @@ export class ConversationService {
       phase: 'error',
       statusText: `${this.subjectName} 生成失败`,
       error: message,
+      errorCode: code,
       messages
     })
     const failedAssistant = messages.find((item) => item.id === run.assistantId)

@@ -31,6 +31,19 @@ export type ChatMessageRole = 'user' | 'assistant' | 'system'
 
 export type ChatMessageStatus = 'complete' | 'streaming' | 'cancelled' | 'error'
 
+/**
+ * 会话失败原因分类：稳定错误码，界面可以据此区分「密钥 / 认证」「空回复」「限流」等，
+ * 不必靠匹配中文文案。provider 只出现在文案里，绝不包含密钥明文。
+ */
+export type ChatErrorCode =
+  | 'auth_failed'
+  | 'rate_limited'
+  | 'network_failed'
+  | 'context_overflow'
+  | 'model_missing'
+  | 'empty_reply'
+  | 'unknown'
+
 export interface ChatMessage {
   id: string
   role: ChatMessageRole
@@ -123,6 +136,8 @@ export interface ChatSessionState {
   messages: ChatMessage[]
   /** 最近一次可展示的错误；正常时为空。 */
   error: string | null
+  /** 最近一次错误的稳定分类；正常时为空。文案在 error，code 不变。 */
+  errorCode: ChatErrorCode | null
   /** 当前使用的模型标识（只读展示，例如 opencode-go/deepseek-v4.1-flash）。 */
   model: string | null
   /** 最后更新时间（ISO 8601）。 */
@@ -184,6 +199,7 @@ export const EMPTY_CHAT_STATE: ChatSessionState = {
   statusText: '会话尚未开始',
   messages: [],
   error: null,
+  errorCode: null,
   model: null,
   updatedAt: new Date(0).toISOString()
 }

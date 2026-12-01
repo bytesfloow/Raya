@@ -16,6 +16,7 @@ import type {
   SessionBackendEvent,
   SessionCreateOptions
 } from './backend'
+import { ProviderFailure } from './errors'
 
 const TOOL_STATUS_TEXT: Record<string, string> = {
   read_file: '正在读取文件…',
@@ -113,6 +114,11 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
   private unsubscribe: (() => void) | null = null
   private closed = false
   private lastAssistantText: string | undefined
+  /**
+   * SDK 会把 401 / 凭证失效吞成「没有最终文字」。这里记住 provider 给出的
+   * errorMessage，send() 发现空回复时直接抛出，让上层按认证类错误处理。
+   */
+  private lastProviderError: string | null = null
 
   constructor(
     private readonly session: AgentSession,
@@ -134,9 +140,16 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
             if (part.type === 'text') text += part.text
           }
         }
+        const failed =
+          event.message.stopReason === 'error' || Boolean(event.message.errorMessage)
+        if (failed) {
+          this.lastProviderError =
+            event.message.errorMessage?.trim() ||
+            `模型请求失败（stopReason=${event.message.stopReason}）。`
+        }
         this.lastAssistantText = text
         console.log(
-          `[raya:chat] message_end assistant content=${contentTypes} textLength=${text.length}`
+          `[raya:chat] message_end assistant content=${contentTypes} textLength=${text.length} stopReason=${event.message.stopReason}${failed ? ' providerError=yes' : ''}`
         )
         return
       }
@@ -164,10 +177,21 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
       }
 
       if (event.type === 'auto_retry_start') {
+        this.lastProviderError = event.errorMessage?.trim() || this.lastProviderError
         this.onEvent({
           type: 'status',
           text: `模型请求失败，正在自动重试（${event.attempt}/${event.maxAttempts}）…`
         })
+        return
+      }
+
+      if (event.type === 'auto_retry_end') {
+        if (!event.success && event.finalError?.trim()) {
+          this.lastProviderError = event.finalError.trim()
+        }
+        console.log(
+          `[raya:chat] auto_retry_end success=${event.success} attempt=${event.attempt} hasFinalError=${Boolean(event.finalError)}`
+        )
         return
       }
 
@@ -193,9 +217,17 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
   async send(text: string): Promise<string | undefined> {
     // 只认本次 prompt 期间产生的 assistant message，避免拿上一轮的文本兜底。
     this.lastAssistantText = undefined
+    this.lastProviderError = null
     await this.session.prompt(text, { expandPromptTemplates: false })
     const finalText = this.takeLastAssistantText()
-    console.log(`[raya:chat] prompt finished textLength=${finalText?.length ?? 0}`)
+    console.log(
+      `[raya:chat] prompt finished textLength=${finalText?.length ?? 0} providerError=${this.lastProviderError ? 'yes' : 'no'}`
+    )
+    // 空回复 + provider 明确报错（典型是 401 / 密钥失效）：按 provider 失败抛出，
+    // 交给错误分类层给出「供应商 / 密钥 / 认证」的可执行文案，而不是归入空回复。
+    if (!finalText?.trim() && this.lastProviderError) {
+      throw new ProviderFailure(this.lastProviderError, this.modelLabel)
+    }
     return finalText
   }
 
