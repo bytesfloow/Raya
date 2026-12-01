@@ -62,6 +62,14 @@ function appInitials(name: string): string {
   return Array.from(trimmed)[0] ?? 'AP'
 }
 
+/**
+ * 阻断文案里「系统 bot」由运行时空格拼接（如「系统管家 正在用它作为覆盖」），
+ * 团队 bot 则是直接拼接（「团队」的开发正在用它作为覆盖）。展示前统一成不留空格的形式。
+ */
+function displayBlockText(text: string): string {
+  return text.replace(/([^\s，、。])\s+(正在用它作为覆盖|覆盖为|正在使用)/g, '$1$2')
+}
+
 /** 删除确认里的开通对象说明：团队名 + bot 名，不包含任何密钥。 */
 function grantSummary(grants: AppGrantView[]): string {
   if (!grants.length) return '当前没有已开通的 bot，这个应用仍会从系统中移除。'
@@ -977,7 +985,9 @@ export function SettingsPage({
             data-settings-blocked
           >
             <h2>{blocked.title}</h2>
-            <p className="lead">{blocked.text}</p>
+            <p className="lead" data-settings-blocked-text>
+              {displayBlockText(blocked.text)}
+            </p>
             <div className="compose-actions">
               <button
                 type="button"
