@@ -144,6 +144,22 @@ function requireText(value: string | undefined, label: string): string {
   return text
 }
 
+/**
+ * 系统首席 / 系统管理员 / 「应用开发」都是内置角色：结构性变更一律拒绝。
+ * 与仓库层保持同一套语义，确认卡片不会先被建出来再失败。
+ */
+function assertNotSystemBuiltin(bot: BotRecord, action: string): void {
+  if (bot.isMain) throw new Error(`「${bot.name}」是系统团队的首席（系统首席），不能${action}。`)
+  if (bot.systemRole) {
+    throw new Error(`「${bot.name}」是系统管理员，随系统团队存在，不能${action}。`)
+  }
+  if (bot.id === APP_DEV_BOT_ID) throw new Error(`「应用开发」是系统内置 bot，不能${action}。`)
+}
+
+function assertNotSystemTeam(organization: { name: string; isSystem: boolean }, action: string): void {
+  if (organization.isSystem) throw new Error(`「${organization.name}」是系统团队，不能${action}。`)
+}
+
 function normalizeDraft(draft: NewBotDraft, label: string): NewBotDraft {
   return {
     name: requireText(draft.name, `${label}名称`),
@@ -666,6 +682,7 @@ export class ProposalService {
       input.organizationId === undefined ? this.repo.getCurrentOrganizationId() : input.organizationId
     const organization = organizationId ? this.repo.getOrganization(organizationId) : null
     if (organizationId && !organization) throw new Error('指定的团队不存在。')
+    if (organization) assertNotSystemTeam(organization, '接收新创建的普通成员')
     if (organization && organization.bots.some((bot) => bot.name === name)) {
       throw new Error(`团队内已存在同名 bot：「${name}」。`)
     }
@@ -705,10 +722,7 @@ export class ProposalService {
   private previewUpdateBot(input: UpdateBotInput): Preview {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要修改的 bot 不存在。')
-    if (bot.isMain) throw new Error('Main bot 是系统内置角色，不能通过团队管理工具修改。')
-    if (bot.id === APP_DEV_BOT_ID) {
-      throw new Error('「应用开发」是系统内置 bot，不能通过团队管理工具修改。')
-    }
+    assertNotSystemBuiltin(bot, '通过团队管理工具修改')
 
     const nextName = input.name === undefined ? bot.name : requireText(input.name, 'bot 名称')
     const nextTitle =
@@ -772,8 +786,7 @@ export class ProposalService {
   private previewDeleteBot(input: DeleteBotInput): Preview {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要删除的 bot 不存在。')
-    if (bot.isMain) throw new Error('不能删除 Main bot。')
-    if (bot.id === APP_DEV_BOT_ID) throw new Error('不能删除「应用开发」系统 bot。')
+    assertNotSystemBuiltin(bot, '删除')
     if (bot.isChief) {
       throw new Error(
         `「${bot.name}」是所属团队的 Chief，不能直接删除。请先修改该团队的 Chief，再删除这个 bot。`
@@ -815,8 +828,7 @@ export class ProposalService {
     if (input.existingChiefBotId) {
       const chief = this.repo.getBot(input.existingChiefBotId)
       if (!chief) throw new Error('指定的 Chief bot 不存在。')
-      if (chief.isMain) throw new Error('Main bot 不能作为团队 Chief。')
-      if (chief.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能作为团队 Chief。')
+      assertNotSystemBuiltin(chief, '作为团队 Chief')
       if (chief.organizationId !== null) {
         throw new Error(
           `「${chief.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
@@ -840,8 +852,7 @@ export class ProposalService {
     for (const memberId of Array.from(new Set(input.existingMemberBotIds ?? []))) {
       const member = this.repo.getBot(memberId)
       if (!member) throw new Error('指定的成员 bot 不存在。')
-      if (member.isMain) throw new Error('Main bot 不能作为团队成员。')
-      if (member.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能作为团队成员。')
+      assertNotSystemBuiltin(member, '作为团队成员')
       if (member.organizationId !== null) {
         throw new Error(
           `「${member.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
@@ -897,16 +908,27 @@ export class ProposalService {
 
     let nextChief = currentChief
     if (input.chiefBotId !== undefined && input.chiefBotId !== currentChief.id) {
+      if (organization.isSystem) {
+        throw new Error(`「${organization.name}」的 Chief 是系统首席，不能更换。`)
+      }
       const candidate = organization.bots.find((bot) => bot.id === input.chiefBotId)
-      if (!candidate) throw new Error('新的 Chief 必须是当前团队的成员。')
+      if (!candidate) {
+        const outsider = this.repo.getBot(input.chiefBotId)
+        if (outsider) assertNotSystemBuiltin(outsider, '作为团队 Chief')
+        throw new Error('新的 Chief 必须是当前团队的成员。')
+      }
+      assertNotSystemBuiltin(candidate, '作为团队 Chief')
       nextChief = candidate
+    }
+
+    if (organization.isSystem && (input.addMemberBotIds?.length ?? 0) > 0) {
+      throw new Error(`「${organization.name}」是系统团队，成员固定，不能新增成员。`)
     }
 
     const addMembers = Array.from(new Set(input.addMemberBotIds ?? [])).map((id) => {
       const bot = this.repo.getBot(id)
       if (!bot) throw new Error('要加入团队的 bot 不存在。')
-      if (bot.isMain) throw new Error('Main bot 不能加入团队。')
-      if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能加入团队。')
+      assertNotSystemBuiltin(bot, '加入团队')
       if (bot.organizationId !== null) {
         throw new Error(`「${bot.name}」已属于其他团队，本阶段不支持从其他团队移入。`)
       }
@@ -917,6 +939,7 @@ export class ProposalService {
       const bot = organization.bots.find((item) => item.id === id)
       if (!bot) throw new Error('要移出团队的 bot 不属于这个团队。')
       if (bot.id === nextChief.id) throw new Error('不能把 Chief 移出团队，请先更换 Chief。')
+      assertNotSystemBuiltin(bot, '移出团队')
       return bot
     })
 
@@ -986,15 +1009,16 @@ export class ProposalService {
   private previewMoveMember(input: MoveMemberInput): Preview {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要移动的成员不存在。')
-    if (bot.isMain || bot.isChief) {
-      throw new Error(`「${bot.name}」是 Main bot 或 Chief，不能单独移动；只能复制或删除整个团队。`)
+    if (bot.isChief) {
+      throw new Error(`「${bot.name}」是 Chief，不能单独移动；只能复制或删除整个团队。`)
     }
-    if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能移动。')
+    assertNotSystemBuiltin(bot, '移动')
     if (!bot.organizationId) throw new Error(`「${bot.name}」还没有所属团队，不能移动。`)
     if (bot.organizationId === input.toOrganizationId) throw new Error('目标团队不能是当前团队。')
     const from = this.repo.getOrganization(bot.organizationId)
     const target = this.repo.getOrganization(input.toOrganizationId)
     if (!from || !target) throw new Error('原团队或目标团队不存在。')
+    assertNotSystemTeam(target, '作为成员移动的目标团队')
     this.assertNoUnarchivedTasks(bot, '移动')
     if (target.bots.some((item) => item.name === bot.name)) {
       throw new Error(`目标团队「${target.name}」已有同名成员「${bot.name}」，请先改名。`)
@@ -1018,12 +1042,13 @@ export class ProposalService {
   private previewCopyMember(input: CopyMemberInput): Preview {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要复制的成员不存在。')
-    if (bot.isMain || bot.isChief) {
-      throw new Error(`「${bot.name}」是 Main bot 或 Chief，不能单独复制；只能复制整个团队。`)
+    if (bot.isChief) {
+      throw new Error(`「${bot.name}」是 Chief，不能单独复制；只能复制整个团队。`)
     }
-    if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能复制。')
+    assertNotSystemBuiltin(bot, '复制')
     const target = this.repo.getOrganization(input.toOrganizationId)
     if (!target) throw new Error('目标团队不存在。')
+    assertNotSystemTeam(target, '作为成员复制的目标团队')
     const name = requireText(input.name, '新成员名称')
     const duplicate = target.bots.some((item) => item.name === name)
     const warnings = [
@@ -1047,10 +1072,10 @@ export class ProposalService {
   private previewDeleteMember(input: DeleteMemberInput): Preview {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要删除的成员不存在。')
-    if (bot.isMain || bot.isChief) {
-      throw new Error(`「${bot.name}」是 Main bot 或 Chief，不能单独删除；只能删除整个团队。`)
+    if (bot.isChief) {
+      throw new Error(`「${bot.name}」是 Chief，不能单独删除；只能删除整个团队。`)
     }
-    if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能删除。')
+    assertNotSystemBuiltin(bot, '删除')
     this.assertNoUnarchivedTasks(bot, '删除')
     const organizationName = this.organizationName(bot.organizationId)
 
@@ -1071,6 +1096,7 @@ export class ProposalService {
   private previewCopyOrganization(input: CopyOrganizationInput): Preview {
     const source = this.repo.getOrganization(input.organizationId)
     if (!source) throw new Error('要复制的团队不存在。')
+    assertNotSystemTeam(source, '复制')
     const name = requireText(input.name, '新团队名称')
     if (this.repo.listOrganizations().some((org) => org.name === name)) {
       throw new Error(`已存在同名团队：「${name}」。请换一个名称。`)
@@ -1096,6 +1122,7 @@ export class ProposalService {
   private previewDeleteOrganization(input: DeleteOrganizationInput): Preview {
     const organization = this.repo.getOrganization(input.organizationId)
     if (!organization) throw new Error('要删除的团队不存在。')
+    assertNotSystemTeam(organization, '删除')
     const names = organization.bots.map((bot) => bot.name).join('、')
     const tasks = this.repo.listTasks().filter((task) => task.organizationId === organization.id)
     const chatCount = tasks.filter((task) => task.dispatcherKind === 'user').length

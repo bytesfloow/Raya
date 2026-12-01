@@ -16,11 +16,17 @@ import {
   DEFAULT_ORG_ID,
   DEFAULT_ORG_NAME,
   MAIN_BOT_ID,
+  ORG_ADMIN_BOT_ID,
+  PROVIDER_ADMIN_BOT_ID,
+  SYSTEM_ORG_ID,
+  SYSTEM_ORG_NAME,
+  TOOL_ADMIN_BOT_ID,
   nowIso,
   transaction
 } from './db'
+import type { SystemRole } from '../shared/organization'
 
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -62,12 +68,17 @@ function createSchema(db: DatabaseSync): void {
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+        is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1)),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
 
       CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_single_default
         ON organizations(is_default) WHERE is_default = 1;
+
+      -- 全库最多一个系统团队。
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_single_system
+        ON organizations(is_system) WHERE is_system = 1;
 
       CREATE TABLE IF NOT EXISTS bots (
         id TEXT PRIMARY KEY,
@@ -78,9 +89,15 @@ function createSchema(db: DatabaseSync): void {
         organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
         is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
         is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),
+        system_role TEXT CHECK (
+          system_role IS NULL OR system_role IN ('provider_admin', 'tool_admin', 'org_admin')
+        ),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        CHECK (is_main = 0 OR (organization_id IS NULL AND is_chief = 0))
+        -- 系统首席一定是某个团队（系统团队）的 Chief。
+        CHECK (is_main = 0 OR is_chief = 1),
+        -- 系统管理员必须属于某个团队（系统团队）。
+        CHECK (system_role IS NULL OR organization_id IS NOT NULL)
       );
 
       CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_single_main ON bots(is_main) WHERE is_main = 1;
@@ -272,31 +289,117 @@ function seedOfficialApp(db: DatabaseSync): void {
 }
 
 function seedIfNeeded(db: DatabaseSync): void {
-  const now = nowIso()
-  const mainCount = db
-    .prepare('SELECT COUNT(*) AS count FROM bots WHERE is_main = 1')
+  seedSystemTeam(db)
+  seedAppDevBot(db)
+
+  const businessCount = db
+    .prepare('SELECT COUNT(*) AS count FROM organizations WHERE is_system = 0')
     .get() as { count: number }
-  if (mainCount.count === 0) {
+  if (businessCount.count > 0) return
+  seedMinimalTeam(db)
+}
+
+interface SystemTeamMemberSeed {
+  id: string
+  name: string
+  initials: string
+  title: string
+  responsibilities: string
+  isMain: boolean
+  systemRole: SystemRole | null
+}
+
+/** 系统团队的固定编制：首席 + 三位管理员。 */
+const SYSTEM_TEAM_MEMBERS: SystemTeamMemberSeed[] = [
+  {
+    id: MAIN_BOT_ID,
+    name: '系统管家',
+    initials: 'SM',
+    title: '系统首席',
+    responsibilities: '协调系统事务，向管理员派发任务',
+    isMain: true,
+    systemRole: null
+  },
+  {
+    id: PROVIDER_ADMIN_BOT_ID,
+    name: '供应商管理员',
+    initials: 'PA',
+    title: '模型供应商',
+    responsibilities: '管理模型供应商与模型分配',
+    isMain: false,
+    systemRole: 'provider_admin'
+  },
+  {
+    id: TOOL_ADMIN_BOT_ID,
+    name: '工具管理员',
+    initials: 'TA',
+    title: '应用与工具',
+    responsibilities: '管理应用的创建、配置与开通',
+    isMain: false,
+    systemRole: 'tool_admin'
+  },
+  {
+    id: ORG_ADMIN_BOT_ID,
+    name: '组织管理员',
+    initials: 'OA',
+    title: '团队与成员',
+    responsibilities: '管理团队与成员结构',
+    isMain: false,
+    systemRole: 'org_admin'
+  }
+]
+
+/** 系统团队是内置团队：全库唯一，成员固定，删不掉。 */
+function seedSystemTeam(db: DatabaseSync): void {
+  const existing = db.prepare('SELECT id FROM organizations WHERE is_system = 1 LIMIT 1').get() as
+    | { id: string }
+    | undefined
+  if (existing) return
+
+  transaction(db, () => {
+    const now = nowIso()
     db.prepare(
-      `INSERT INTO bots
-        (id, name, initials, title, responsibilities, organization_id, is_chief, is_main, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, NULL, 0, 1, ?, ?)`
+      `INSERT INTO organizations (id, name, description, is_default, is_system, created_at, updated_at)
+       VALUES (?, ?, ?, 0, 1, ?, ?)`
     ).run(
-      MAIN_BOT_ID,
-      'Main bot',
-      'MB',
-      '系统管理',
-      '管理 Raya 的团队、bot 与系统配置；不承担团队内的日常任务执行。',
+      SYSTEM_ORG_ID,
+      SYSTEM_ORG_NAME,
+      '系统首席协调，供应商、工具、组织三位管理员各管一域。',
       now,
       now
     )
-  }
 
-  // 「应用开发」是稳定系统 bot，不属于任何团队；存在即保持，不复制团队时也不复制它。
+    for (const member of SYSTEM_TEAM_MEMBERS) {
+      db.prepare(
+        `INSERT INTO bots
+          (id, name, initials, title, responsibilities, organization_id,
+           is_chief, is_main, system_role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        member.id,
+        member.name,
+        member.initials,
+        member.title,
+        member.responsibilities,
+        SYSTEM_ORG_ID,
+        member.isMain ? 1 : 0,
+        member.isMain ? 1 : 0,
+        member.systemRole,
+        now,
+        now
+      )
+    }
+  })
+}
+
+/** 「应用开发」是稳定系统 bot，不属于任何团队；存在即保持，不复制团队时也不复制它。 */
+function seedAppDevBot(db: DatabaseSync): void {
+  const now = nowIso()
   db.prepare(
     `INSERT INTO bots
-      (id, name, initials, title, responsibilities, organization_id, is_chief, is_main, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, NULL, 0, 0, ?, ?)
+      (id, name, initials, title, responsibilities, organization_id,
+       is_chief, is_main, system_role, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, NULL, 0, 0, NULL, ?, ?)
      ON CONFLICT(id) DO NOTHING`
   ).run(
     APP_DEV_BOT_ID,
@@ -307,17 +410,15 @@ function seedIfNeeded(db: DatabaseSync): void {
     now,
     now
   )
+}
 
-  const orgCount = db
-    .prepare('SELECT COUNT(*) AS count FROM organizations')
-    .get() as { count: number }
-  if (orgCount.count > 0) return
-
+/** 最小团队：普通业务团队，不再是系统首席的归属。 */
+function seedMinimalTeam(db: DatabaseSync): void {
   transaction(db, () => {
     const now = nowIso()
     db.prepare(
-      `INSERT INTO organizations (id, name, description, is_default, created_at, updated_at)
-       VALUES (?, ?, ?, 1, ?, ?)`
+      `INSERT INTO organizations (id, name, description, is_default, is_system, created_at, updated_at)
+       VALUES (?, ?, ?, 1, 0, ?, ?)`
     ).run(
       DEFAULT_ORG_ID,
       DEFAULT_ORG_NAME,
@@ -371,8 +472,9 @@ function seedIfNeeded(db: DatabaseSync): void {
     for (const bot of seededBots) {
       db.prepare(
         `INSERT INTO bots
-          (id, name, initials, title, responsibilities, organization_id, is_chief, is_main, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+          (id, name, initials, title, responsibilities, organization_id,
+           is_chief, is_main, system_role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`
       ).run(
         bot.id,
         bot.name,

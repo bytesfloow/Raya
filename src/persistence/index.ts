@@ -87,7 +87,11 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   getCurrentOrganizationId(): string | null {
     const db = this.conn
     const stored = appState.getAppStateValue(db, DEFAULT_CURRENT_ORG_KEY)
-    if (stored !== null && orgs.organizationExists(db, stored)) return stored
+    // 「当前团队」只指向业务团队；系统团队不是可切换的工作团队。
+    if (stored !== null) {
+      const storedOrg = orgs.getOrganization(db, stored)
+      if (storedOrg && !storedOrg.isSystem) return stored
+    }
     const fallbackId = orgs.firstOrganizationId(db)
     if (!fallbackId) return null
     this.setCurrentOrganization(fallbackId)
@@ -96,7 +100,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
   setCurrentOrganization(organizationId: string): void {
     const db = this.conn
-    if (!orgs.organizationExists(db, organizationId)) throw new Error('要切换的团队不存在。')
+    const organization = orgs.getOrganization(db, organizationId)
+    if (!organization) throw new Error('要切换的团队不存在。')
+    if (organization.isSystem) throw new Error('系统团队不是可切换的业务团队。')
     appState.setAppStateValue(db, DEFAULT_CURRENT_ORG_KEY, organizationId)
     this.touchRevision()
   }

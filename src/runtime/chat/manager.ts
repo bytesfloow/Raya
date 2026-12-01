@@ -40,6 +40,7 @@ import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
 import { createToolsForRole } from '../computer/toolset'
 import type { AgentRole, AgentIdentity, AgentServices, TaskListItem } from '../agent-tools/support'
+import { agentRoleForBot } from '../agent-tools/support'
 import type { CustomAppService } from '../apps/custom'
 import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
 import { truncate } from '../../shared/text'
@@ -1172,17 +1173,19 @@ export class ConversationManager {
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'main', null)
       const apps = this.appCatalog.listForBot(mainBot.id)
+      // 系统首席就是系统团队的 Chief；它只向系统管理员派发，不再自己管结构。
+      const role = agentRoleForBot(mainBot)
       const identity: AgentIdentity = {
         botId: mainBot.id,
         botName: mainBot.name,
-        role: 'main',
-        organizationId: null,
+        role,
+        organizationId: mainBot.organizationId,
         conversationId,
         taskId: null,
         dispatcherKind: null
       }
       const { tools, toolNames } = await this.toolsForRole(
-        'main',
+        role,
         workspaceDir,
         'readwrite',
         identity
@@ -1225,17 +1228,18 @@ export class ConversationManager {
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'app_dev', null)
       const apps = this.appCatalog.listForBot(appDevBot.id)
+      const role = agentRoleForBot(appDevBot)
       const identity: AgentIdentity = {
         botId: appDevBot.id,
         botName: appDevBot.name,
-        role: 'app_dev',
+        role,
         organizationId: null,
         conversationId,
         taskId: null,
         dispatcherKind: null
       }
       const { tools, toolNames } = await this.toolsForRole(
-        'app_dev',
+        role,
         workspaceDir,
         'readwrite',
         identity
@@ -1283,17 +1287,18 @@ export class ConversationManager {
     await mkdir(sessionDir, { recursive: true })
     const persisted = this.bindDurableConversation(conversationId, 'chief', organization.id)
     const apps = this.appCatalog.listForBot(chief.id)
+    const role = agentRoleForBot(chief)
     const identity: AgentIdentity = {
       botId: chief.id,
       botName: chief.name,
-      role: 'chief',
+      role,
       organizationId: organization.id,
       conversationId,
       taskId: null,
       dispatcherKind: null
     }
     const { tools, toolNames } = await this.toolsForRole(
-      'chief',
+      role,
       workspaceDir,
       'readonly',
       identity
@@ -1376,17 +1381,18 @@ export class ConversationManager {
     await mkdir(sessionDir, { recursive: true })
 
     const apps = this.appCatalog.listForBot(executor.id)
+    const role = agentRoleForBot(executor)
     const identity: AgentIdentity = {
       botId: executor.id,
       botName: executor.name,
-      role: 'worker',
+      role,
       organizationId: organization.id,
       conversationId,
       taskId: task.id,
       dispatcherKind: task.dispatcherKind
     }
     const { tools, toolNames } = await this.toolsForRole(
-      'worker',
+      role,
       workspaceDir,
       'readwrite',
       identity

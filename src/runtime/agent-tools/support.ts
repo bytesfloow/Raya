@@ -23,7 +23,32 @@ import type { TaskToolContext } from '../tasks/context'
 import type { CustomAppService } from '../apps/custom'
 import { ToolArgumentError } from './result'
 
-export type AgentRole = 'main' | 'app_dev' | 'chief' | 'worker'
+export type AgentRole =
+  | 'chief'
+  | 'worker'
+  | 'app_dev'
+  | 'provider_admin'
+  | 'tool_admin'
+  | 'org_admin'
+
+/**
+ * 工具装配层唯一的角色推导实现：输入是 bot 记录，输出是 AgentRole。
+ * 「应用开发」先特判（它不属于任何团队）；系统管理员按 system_role；其余按是否 Chief 区分。
+ */
+export function agentRoleForBot(bot: BotRecord): AgentRole {
+  if (bot.id === APP_DEV_BOT_ID) return 'app_dev'
+  switch (bot.systemRole) {
+    case 'provider_admin':
+      return 'provider_admin'
+    case 'tool_admin':
+      return 'tool_admin'
+    case 'org_admin':
+      return 'org_admin'
+    default:
+      break
+  }
+  return bot.isChief ? 'chief' : 'worker'
+}
 
 export interface AgentIdentity {
   botId: string
@@ -113,11 +138,17 @@ export function resolveBot(repo: OrganizationRepository, ref: string): BotRecord
   return bot
 }
 
-/** Main bot / 应用开发 / Chief 都不能单独移动、复制或删除。 */
+/** 系统内置 bot（系统首席 / 系统管理员 / 应用开发）不能单独移动、复制或删除。 */
 export function resolveManageableMember(repo: OrganizationRepository, ref: string): BotRecord {
   const bot = resolveBot(repo, ref)
   if (bot.isMain) {
-    throw new LookupError('forbidden', 'Main bot 是系统内置角色，不能移动、复制或删除。')
+    throw new LookupError('forbidden', `「${bot.name}」是系统首席，不能移动、复制或删除。`)
+  }
+  if (bot.systemRole) {
+    throw new LookupError(
+      'forbidden',
+      `「${bot.name}」是系统管理员，随系统团队存在，不能移动、复制或删除。`
+    )
   }
   if (bot.id === APP_DEV_BOT_ID) {
     throw new LookupError('forbidden', '「应用开发」是系统内置 bot，不能移动、复制或删除。')

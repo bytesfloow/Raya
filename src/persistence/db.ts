@@ -6,7 +6,15 @@ export const DEFAULT_CURRENT_ORG_KEY = 'current_organization_id'
 
 export const DEFAULT_ORG_ID = 'org-minimal'
 export const DEFAULT_ORG_NAME = '最小团队'
+
+/** 系统团队：全库唯一（is_system = 1），承载系统首席与三名系统管理员。 */
+export const SYSTEM_ORG_ID = 'org-system'
+export const SYSTEM_ORG_NAME = '系统团队'
+/** 系统首席的 bot id；沿用 is_main 的稳定 id，界面与模型覆盖仍然按它索引。 */
 export const MAIN_BOT_ID = 'bot-main'
+export const PROVIDER_ADMIN_BOT_ID = 'bot-system-provider-admin'
+export const TOOL_ADMIN_BOT_ID = 'bot-system-tool-admin'
+export const ORG_ADMIN_BOT_ID = 'bot-system-org-admin'
 
 export function nowIso(): string {
   return new Date().toISOString()

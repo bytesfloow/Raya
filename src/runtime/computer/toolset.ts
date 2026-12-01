@@ -1,6 +1,8 @@
 /**
- * 按角色装配常驻工具：电脑操作工具 + 组织管理工具（main）+ 应用 / 模型工具 + 任务工具（chief / worker），
- * 外加当前 bot 已开通的每个自定义应用生成的直连工具。
+ * 按角色装配常驻工具：电脑工具 + 角色专属工具 + 当前 bot 已开通的每个自定义应用生成的直连工具。
+ *
+ * 本批只把系统能力描到新角色上：组织管理工具归 org_admin，应用 / 模型工具先留在 chief，
+ * 下一批再拆给 tool_admin / provider_admin。
  */
 import { createComputerTools } from './tools'
 import { createOrganizationTools } from '../agent-tools/organization'
@@ -45,22 +47,25 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
   })
 
   switch (role) {
-    case 'main':
+    case 'chief':
       return [
         ...createComputerTools({ workspaceDir, access }),
-        ...createOrganizationTools({ repo: services.repo, proposals: services.proposals }),
+        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
         createReadAppsTool(appOptions),
         createManageAppAccessTool(appOptions),
         createReadModelsTool({ modelSettings: services.modelSettings }),
         ...customAppTools
       ]
-    case 'chief':
+    case 'org_admin':
       return [
         ...createComputerTools({ workspaceDir, access }),
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
+        ...createOrganizationTools({ repo: services.repo, proposals: services.proposals }),
         ...customAppTools
       ]
     case 'worker':
+    case 'provider_admin':
+    case 'tool_admin':
       return [
         ...createComputerTools({ workspaceDir, access }),
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),

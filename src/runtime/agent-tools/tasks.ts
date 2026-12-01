@@ -550,6 +550,9 @@ export function createTaskTools(options: TaskToolOptions): unknown[] {
         readTaskWorkspaceTool(identity, gateway)
       ]
     case 'worker':
+    case 'provider_admin':
+    case 'tool_admin':
+    case 'org_admin':
       return [reportTaskTool(identity, gateway), readTasksTool(identity, gateway)]
     default:
       return []

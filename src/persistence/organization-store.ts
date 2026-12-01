@@ -82,7 +82,9 @@ export function organizationExists(db: DatabaseSync, organizationId: string): bo
 
 export function firstOrganizationId(db: DatabaseSync): string | null {
   const row = db
-    .prepare('SELECT id FROM organizations ORDER BY is_default DESC, created_at ASC LIMIT 1')
+    .prepare(
+      'SELECT id FROM organizations ORDER BY is_system ASC, is_default DESC, created_at ASC LIMIT 1'
+    )
     .get() as { id: string } | undefined
   return row ? row.id : null
 }
@@ -128,10 +130,12 @@ function insertBot(
     now: string
   }
 ): void {
+  // 新插入的 bot 都不是系统管理员：system_role 只由种子写入，移动 / 复制不带过去。
   db.prepare(
     `INSERT INTO bots
-      (id, name, initials, title, responsibilities, organization_id, is_chief, is_main, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+      (id, name, initials, title, responsibilities, organization_id,
+       is_chief, is_main, system_role, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`
   ).run(
     input.id,
     input.name,
@@ -143,6 +147,28 @@ function insertBot(
     input.now,
     input.now
   )
+}
+
+/**
+ * 系统首席与系统管理员随系统团队存在：不可删、不可移、不可换。
+ * appDev 仍然算系统内置 bot，但它不属于系统团队。
+ */
+function ensureNotSystemBuiltin(bot: BotRecord, action: string): void {
+  if (bot.isMain) {
+    throw new Error(`「${bot.name}」是系统团队的首席（系统首席），不能${action}。`)
+  }
+  if (bot.systemRole) {
+    throw new Error(`「${bot.name}」是系统管理员，随系统团队存在，不能${action}。`)
+  }
+  if (bot.id === APP_DEV_BOT_ID) {
+    throw new Error(`「应用开发」是系统内置 bot，不能${action}。`)
+  }
+}
+
+function ensureNotSystemTeam(organization: { name: string; isSystem: boolean }, action: string): void {
+  if (organization.isSystem) {
+    throw new Error(`「${organization.name}」是系统团队，不能${action}。`)
+  }
 }
 
 function ensureUniqueBotName(
@@ -202,7 +228,10 @@ export function createBotRecord(
   } else {
     organizationId = input.organizationId
   }
-  if (organizationId) requireOrganization(db, organizationId)
+  if (organizationId) {
+    const organization = requireOrganization(db, organizationId)
+    ensureNotSystemTeam(organization, '接收新创建的普通成员')
+  }
   ensureUniqueBotName(db, name, organizationId, null)
 
   const id = `bot-${randomUUID()}`
@@ -220,12 +249,7 @@ export function createBotRecord(
 
 export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRecord {
   const current = requireBot(db, input.botId)
-  if (current.isMain) {
-    throw new Error('Main bot 是系统内置角色，不能通过团队管理工具修改。')
-  }
-  if (current.id === APP_DEV_BOT_ID) {
-    throw new Error('「应用开发」是系统内置 bot，不能通过团队管理工具修改。')
-  }
+  ensureNotSystemBuiltin(current, '通过团队管理工具修改')
 
   const nextName = input.name === undefined ? current.name : requireText(input.name, 'bot 名称', 40)
   const nextTitle =
@@ -283,8 +307,7 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
 
 export function deleteBotRecord(db: DatabaseSync, input: DeleteBotInput): void {
   const bot = requireBot(db, input.botId)
-  if (bot.isMain) throw new Error('不能删除 Main bot。')
-  if (bot.id === APP_DEV_BOT_ID) throw new Error('不能删除「应用开发」系统 bot。')
+  ensureNotSystemBuiltin(bot, '删除')
   if (bot.isChief) {
     throw new Error(
       `「${bot.name}」是所属团队的 Chief，不能直接删除。请先修改该团队的 Chief，再删除这个 bot。`
@@ -319,8 +342,8 @@ export function createOrganizationRecord(
   const now = nowIso()
 
   db.prepare(
-    `INSERT INTO organizations (id, name, description, is_default, created_at, updated_at)
-     VALUES (?, ?, ?, 0, ?, ?)`
+    `INSERT INTO organizations (id, name, description, is_default, is_system, created_at, updated_at)
+     VALUES (?, ?, ?, 0, 0, ?, ?)`
   ).run(organizationId, name, description, now, now)
 
   let chiefId: string
@@ -328,8 +351,7 @@ export function createOrganizationRecord(
 
   if (input.existingChiefBotId) {
     const chief = requireBot(db, input.existingChiefBotId)
-    if (chief.isMain) throw new Error('Main bot 不能作为团队 Chief。')
-    if (chief.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能作为团队 Chief。')
+    ensureNotSystemBuiltin(chief, '作为团队 Chief')
     if (chief.organizationId !== null) {
       throw new Error(
         `「${chief.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
@@ -377,8 +399,7 @@ export function createOrganizationRecord(
   for (const memberId of existingMemberIds) {
     if (memberId === chiefId) continue
     const member = requireBot(db, memberId)
-    if (member.isMain) throw new Error('Main bot 不能作为团队成员。')
-    if (member.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能作为团队成员。')
+    ensureNotSystemBuiltin(member, '作为团队成员')
     if (member.organizationId !== null) {
       throw new Error(
         `「${member.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
@@ -422,17 +443,26 @@ export function updateOrganizationRecord(
 
   let nextChief = currentChief
   if (input.chiefBotId !== undefined && input.chiefBotId !== currentChief.id) {
+    if (organization.isSystem) {
+      throw new Error(`「${organization.name}」的 Chief 是系统首席，不能更换。`)
+    }
     const candidate = byId.get(input.chiefBotId)
     if (!candidate) {
+      const outsider = getBot(db, input.chiefBotId)
+      if (outsider) ensureNotSystemBuiltin(outsider, '作为团队 Chief')
       throw new Error('新的 Chief 必须是当前团队的成员。')
     }
+    ensureNotSystemBuiltin(candidate, '作为团队 Chief')
     nextChief = candidate
+  }
+
+  if (organization.isSystem && (input.addMemberBotIds?.length ?? 0) > 0) {
+    throw new Error(`「${organization.name}」是系统团队，成员固定，不能新增成员。`)
   }
 
   const addMembers = addMemberIds.map((id) => {
     const bot = requireBot(db, id)
-    if (bot.isMain) throw new Error('Main bot 不能加入团队。')
-    if (bot.id === APP_DEV_BOT_ID) throw new Error('「应用开发」系统 bot 不能加入团队。')
+    ensureNotSystemBuiltin(bot, '加入团队')
     if (bot.organizationId !== null) {
       throw new Error(`「${bot.name}」已属于其他团队，本阶段不支持从其他团队移入。`)
     }
@@ -444,6 +474,7 @@ export function updateOrganizationRecord(
     const bot = byId.get(id)
     if (!bot) throw new Error('要移出团队的 bot 不属于这个团队。')
     if (bot.id === nextChief.id) throw new Error('不能把 Chief 移出团队，请先更换 Chief。')
+    ensureNotSystemBuiltin(bot, '移出团队')
     return bot
   })
 
@@ -515,12 +546,13 @@ export function moveMemberRecord(
   countUnarchivedTasks: UnarchivedTaskCounter
 ): BotRecord {
   const bot = requireBot(db, input.botId)
-  if (bot.isMain) throw new Error('Main bot 不能移动。')
+  ensureNotSystemBuiltin(bot, '移动')
   if (bot.isChief) throw new Error(`「${bot.name}」是 Chief，不能单独移动；请复制或删除整个团队。`)
   const from = bot.organizationId
   if (!from) throw new Error(`「${bot.name}」还没有所属团队，不能移动。`)
   if (from === input.toOrganizationId) throw new Error('目标团队不能是当前团队。')
   const target = requireOrganization(db, input.toOrganizationId)
+  ensureNotSystemTeam(target, '作为成员移动的目标团队')
   ensureNoUnarchivedTasks(countUnarchivedTasks(bot.id), '移动')
   ensureUniqueBotName(db, bot.name, target.id, bot.id)
   db.prepare('UPDATE bots SET organization_id = ?, updated_at = ? WHERE id = ?').run(
@@ -533,13 +565,13 @@ export function moveMemberRecord(
 
 export function copyMemberRecord(db: DatabaseSync, input: CopyMemberInput): BotRecord {
   const source = requireBot(db, input.botId)
-  if (source.isMain) throw new Error('Main bot 不能复制。')
-  if (source.id === APP_DEV_BOT_ID) throw new Error('「应用开发」是系统 bot，不能复制。')
+  ensureNotSystemBuiltin(source, '复制')
   if (source.isChief) {
     throw new Error(`「${source.name}」是 Chief，不能复制成第二个 Chief；请复制整个团队。`)
   }
   if (!source.organizationId) throw new Error(`「${source.name}」还没有所属团队，不能复制。`)
   const target = requireOrganization(db, input.toOrganizationId)
+  ensureNotSystemTeam(target, '作为成员复制的目标团队')
   const name = requireText(input.name, '新成员名称', 40)
   ensureUniqueBotName(db, name, target.id, null)
   const id = `bot-${randomUUID()}`
@@ -561,8 +593,7 @@ export function deleteMemberRecord(
   countUnarchivedTasks: UnarchivedTaskCounter
 ): void {
   const bot = requireBot(db, input.botId)
-  if (bot.isMain) throw new Error('Main bot 不能删除。')
-  if (bot.id === APP_DEV_BOT_ID) throw new Error('不能删除「应用开发」系统 bot。')
+  ensureNotSystemBuiltin(bot, '删除')
   if (bot.isChief) throw new Error(`「${bot.name}」是 Chief，不能单独删除；请删除整个团队。`)
   ensureNoUnarchivedTasks(countUnarchivedTasks(bot.id), '删除')
   db.prepare('DELETE FROM bots WHERE id = ?').run(bot.id)
@@ -573,6 +604,7 @@ export function copyOrganizationRecord(
   input: CopyOrganizationInput
 ): OrganizationView {
   const source = requireOrganization(db, input.organizationId)
+  ensureNotSystemTeam(source, '复制')
   const name = requireText(input.name, '团队名称', 60)
   ensureUniqueOrganizationName(db, name)
   const chief = source.bots.find((bot) => bot.isChief)
@@ -582,8 +614,8 @@ export function copyOrganizationRecord(
   const now = nowIso()
 
   db.prepare(
-    `INSERT INTO organizations (id, name, description, is_default, created_at, updated_at)
-     VALUES (?, ?, ?, 0, ?, ?)`
+    `INSERT INTO organizations (id, name, description, is_default, is_system, created_at, updated_at)
+     VALUES (?, ?, ?, 0, 0, ?, ?)`
   ).run(organizationId, name, source.description, now, now)
   const clones = [chief, ...members]
   for (const bot of clones) {
@@ -603,6 +635,7 @@ export function copyOrganizationRecord(
 
 export function deleteOrganizationRecord(db: DatabaseSync, input: DeleteOrganizationInput): void {
   const organization = requireOrganization(db, input.organizationId)
+  ensureNotSystemTeam(organization, '删除')
   db.prepare('DELETE FROM bots WHERE organization_id = ?').run(organization.id)
   // organizations 上的外键级联清掉任务、任务消息、事件、归档与会话。
   db.prepare('DELETE FROM organizations WHERE id = ?').run(organization.id)

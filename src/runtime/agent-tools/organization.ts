@@ -50,7 +50,8 @@ function botBrief(bot: BotRecord): Record<string, unknown> {
     responsibilities: bot.responsibilities,
     organizationId: bot.organizationId,
     isChief: bot.isChief,
-    isMain: bot.isMain
+    isMain: bot.isMain,
+    systemRole: bot.systemRole
   }
 }
 
@@ -62,6 +63,7 @@ function describeOrganizations(repo: OrganizationRepository): Record<string, unk
       id: organization.id,
       name: organization.name,
       description: organization.description,
+      isSystem: organization.isSystem,
       isDefault: organization.isDefault,
       chief: chief ? botBrief(chief) : null,
       members: organization.bots.filter((bot) => !bot.isChief).map(botBrief)
@@ -73,7 +75,9 @@ function describeOrganizations(repo: OrganizationRepository): Record<string, unk
     organizations,
     unassignedBots: snapshot.unassignedBots.map(botBrief),
     constraints: [
-      'Main bot 不属于任何团队',
+      '系统团队（isSystem=true）全库唯一，不能删除；它的 Chief 是系统首席（isMain），不能删除、移出或更换',
+      '系统管理员（systemRole 非空）随系统团队存在，不能单独移动、复制或删除',
+      '「应用开发」是系统内置 bot，不属于任何团队，不能移动、复制或删除',
       '每个团队有且仅有一个 Chief',
       '一个 bot 同一时间只能属于一个团队',
       '团队之间不能互相派发',

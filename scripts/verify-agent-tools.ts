@@ -62,23 +62,22 @@ interface Tool {
 
 const COMPUTER_NAMES = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image']
 const ORGANIZATION_NAMES = ['read_organization', 'manage_bot', 'manage_team', 'manage_member']
-const MAIN_NAMES = [
-  ...COMPUTER_NAMES,
-  ...ORGANIZATION_NAMES,
-  'read_apps',
-  'manage_app_access',
-  'read_models'
-]
-const APP_DEV_NAMES = [...COMPUTER_NAMES, 'read_apps', 'manage_app', 'test_app']
-const CHIEF_NAMES = [
-  ...COMPUTER_NAMES,
+const CHIEF_TASK_NAMES = [
   'dispatch_task',
   'read_tasks',
   'archive_task',
   'read_archives',
   'read_task_workspace'
 ]
-const WORKER_NAMES = [...COMPUTER_NAMES, 'report_task', 'read_tasks']
+const WORKER_TASK_NAMES = ['report_task', 'read_tasks']
+const APP_ADMIN_NAMES = ['read_apps', 'manage_app_access', 'read_models']
+
+const CHIEF_NAMES = [...COMPUTER_NAMES, ...CHIEF_TASK_NAMES, ...APP_ADMIN_NAMES]
+const APP_DEV_NAMES = [...COMPUTER_NAMES, 'read_apps', 'manage_app', 'test_app']
+const WORKER_NAMES = [...COMPUTER_NAMES, ...WORKER_TASK_NAMES]
+/** 系统管理员都是系统团队的 worker；组织管理员额外拿组织管理工具。 */
+const ADMIN_NAMES = WORKER_NAMES
+const ORG_ADMIN_NAMES = [...COMPUTER_NAMES, ...WORKER_TASK_NAMES, ...ORGANIZATION_NAMES]
 
 function botIdentity(
   bot: BotRecord,
@@ -254,36 +253,56 @@ async function main(): Promise<void> {
     const snapshot = repo.getSnapshotBase()
     const minimal = snapshot.organizations.find((organization) => organization.name === '最小团队')
     if (!minimal) throw new Error('种子团队缺失。')
+    const systemTeam = snapshot.organizations.find((organization) => organization.isSystem)
+    if (!systemTeam) throw new Error('系统团队缺失。')
     const mainBot = snapshot.mainBot
     const appDevBot = snapshot.appDevBot
+    const orgAdmin = systemTeam.bots.find((bot) => bot.systemRole === 'org_admin')
+    if (!orgAdmin) throw new Error('系统管理员缺失。')
     const chief = minimal.bots.find((bot) => bot.isChief)
     const worker = minimal.bots.find((bot) => !bot.isChief && !bot.isMain)
     if (!chief || !worker) throw new Error('种子成员缺失。')
 
     /* ------------------------- 角色工具装配 ------------------------- */
     const identities = {
-      main: botIdentity(mainBot, 'main', 'main'),
+      chief: botIdentity(mainBot, 'chief', 'main'),
+      org_admin: botIdentity(orgAdmin, 'org_admin', 'main'),
       app_dev: botIdentity(appDevBot, 'app_dev', APP_DEV_CONVERSATION_ID),
-      chief: botIdentity(chief, 'chief', chiefConversationId(minimal.id)),
       worker: botIdentity(worker, 'worker', `task:verify-${worker.id}`, {
         taskId: `verify-${worker.id}`,
         dispatcherKind: 'user'
       })
     }
     const expected: Record<AgentIdentity['role'], string[]> = {
-      main: MAIN_NAMES,
-      app_dev: APP_DEV_NAMES,
       chief: CHIEF_NAMES,
-      worker: WORKER_NAMES
+      org_admin: ORG_ADMIN_NAMES,
+      app_dev: APP_DEV_NAMES,
+      worker: WORKER_NAMES,
+      provider_admin: ADMIN_NAMES,
+      tool_admin: ADMIN_NAMES
     }
     const assembled: Record<string, string[]> = {}
-    for (const role of ['main', 'chief', 'worker', 'app_dev'] as const) {
+    for (const role of [
+      'chief',
+      'org_admin',
+      'worker',
+      'app_dev',
+      'provider_admin',
+      'tool_admin'
+    ] as const) {
+      const identity =
+        role === 'provider_admin' || role === 'tool_admin'
+          ? {
+              ...botIdentity(mainBot, role, 'main'),
+              botId: systemTeam.bots.find((bot) => bot.systemRole === role)?.id ?? mainBot.id
+            }
+          : identities[role]
       const tools = (await createToolsForRole({
         role,
         workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, role),
         access: 'readwrite',
         services,
-        identity: identities[role]
+        identity
       })) as Tool[]
       assembled[role] = tools.map((tool) => tool.name)
     }
@@ -293,10 +312,12 @@ async function main(): Promise<void> {
         ([role, names]) =>
           JSON.stringify(names) === JSON.stringify(expected[role as AgentIdentity['role']])
       ) &&
-        assembled.main.length === 12 &&
-        assembled.chief.length === 10 &&
+        assembled.chief.length === 13 &&
+        assembled.org_admin.length === 11 &&
         assembled.app_dev.length === 8 &&
-        assembled.worker.length === 7,
+        assembled.worker.length === 7 &&
+        assembled.provider_admin.length === 7 &&
+        assembled.tool_admin.length === 7,
       Object.entries(assembled)
         .map(([role, names]) => `${role}=${names.length}`)
         .join(' '),
@@ -305,26 +326,33 @@ async function main(): Promise<void> {
 
     record(
       'role-tool-isolation',
-      !assembled.main.includes('manage_app') &&
-        !assembled.main.includes('test_app') &&
-        !assembled.main.includes('dispatch_task') &&
-        !assembled.main.includes('report_task') &&
+      !assembled.chief.includes('manage_app') &&
+        !assembled.chief.includes('test_app') &&
+        !assembled.chief.includes('manage_bot') &&
+        !assembled.chief.includes('report_task') &&
+        assembled.chief.includes('dispatch_task') &&
+        assembled.chief.includes('manage_app_access') &&
+        !assembled.org_admin.includes('manage_app') &&
+        !assembled.org_admin.includes('read_apps') &&
+        !assembled.org_admin.includes('read_models') &&
+        !assembled.org_admin.includes('dispatch_task') &&
+        assembled.org_admin.includes('report_task') &&
+        assembled.org_admin.includes('manage_bot') &&
         !assembled.app_dev.includes('manage_app_access') &&
         !assembled.app_dev.includes('read_organization') &&
         !assembled.app_dev.includes('read_models') &&
         !assembled.app_dev.includes('dispatch_task') &&
-        !assembled.chief.includes('manage_bot') &&
-        !assembled.chief.includes('read_apps') &&
-        !assembled.chief.includes('read_models') &&
-        !assembled.chief.includes('report_task') &&
         !assembled.worker.includes('dispatch_task') &&
         !assembled.worker.includes('archive_task') &&
         !assembled.worker.includes('read_archives') &&
         !assembled.worker.includes('read_task_workspace') &&
         !assembled.worker.includes('manage_app_access') &&
-        assembled.chief.includes('dispatch_task') &&
-        assembled.worker.includes('report_task'),
-      'main 无应用绑定 / 任务工具；app_dev 无组织 / 模型 / 开通工具；chief 无组织 / 应用 / 模型工具；worker 无派发与归档'
+        assembled.worker.includes('report_task') &&
+        !assembled.provider_admin.includes('manage_bot') &&
+        !assembled.tool_admin.includes('manage_app') &&
+        assembled.provider_admin.includes('report_task') &&
+        assembled.tool_admin.includes('report_task'),
+      'chief 保留应用 / 模型工具且能派发；org_admin 拿组织工具但不拿应用工具；app_dev 无组织 / 模型 / 开通工具；worker 无派发与归档；provider_admin / tool_admin 暂为 worker 集'
     )
 
     /* ------------------------- 运行时接线与提示词 ------------------------- */
@@ -347,13 +375,34 @@ async function main(): Promise<void> {
       instructions: ''
     })
     const taskService = sessionView((manager as any).services.get(userTask.task.conversationId))
-    const wiring = { main: mainService, app_dev: appDevService, chief: chiefService, task: taskService }
+    const adminTask = await manager.startUserTask({
+      organizationId: systemTeam.id,
+      executorBotId: orgAdmin.id,
+      title: '系统管理员工具接线验收',
+      instructions: ''
+    })
+    const adminTaskService = sessionView(
+      (manager as any).services.get(adminTask.task.conversationId)
+    )
+    const wiring: Record<string, { toolNames: string[]; customTools: string[] }> = {
+      main: mainService,
+      app_dev: appDevService,
+      chief: chiefService,
+      task: taskService,
+      admin_task: adminTaskService
+    }
+    const wiringExpected: Record<string, string[]> = {
+      main: CHIEF_NAMES,
+      app_dev: APP_DEV_NAMES,
+      chief: CHIEF_NAMES,
+      task: WORKER_NAMES,
+      admin_task: ORG_ADMIN_NAMES
+    }
     record(
       'runtime-sessions-wire-role-tools',
       Object.entries(wiring).every(
         ([role, entry]) =>
-          JSON.stringify(entry.toolNames) ===
-            JSON.stringify(expected[role === 'task' ? 'worker' : (role as AgentIdentity['role'])]) &&
+          JSON.stringify(entry.toolNames) === JSON.stringify(wiringExpected[role]) &&
           JSON.stringify(entry.customTools) === JSON.stringify(entry.toolNames)
       ),
       Object.entries(wiring)
@@ -421,16 +470,24 @@ async function main(): Promise<void> {
         .join(',')}`
     )
 
+    // 系统团队的两套角色工具：chief（系统首席，应用 / 模型工具）+ org_admin（组织管理工具）。
+    // 本脚本把它们合成一张表来驱动调用；每个工具仍按自己的 identity 校验权限。
+    const chiefAssembled = (await createToolsForRole({
+      role: 'chief',
+      workspaceDir: join(WORKSPACE_ROOT, 'main'),
+      access: 'readwrite',
+      services,
+      identity: identities.chief
+    })) as Tool[]
+    const orgAdminAssembled = (await createToolsForRole({
+      role: 'org_admin',
+      workspaceDir: join(WORKSPACE_ROOT, 'main'),
+      access: 'readwrite',
+      services,
+      identity: identities.org_admin
+    })) as Tool[]
     const mainTools = new Map(
-      (
-        (await createToolsForRole({
-          role: 'main',
-          workspaceDir: join(WORKSPACE_ROOT, 'main'),
-          access: 'readwrite',
-          services,
-          identity: identities.main
-        })) as Tool[]
-      ).map((tool) => [tool.name, tool])
+      [...chiefAssembled, ...orgAdminAssembled].map((tool) => [tool.name, tool])
     )
     const appDevTools = new Map(
       (
@@ -938,6 +995,24 @@ async function main(): Promise<void> {
       matrixFailed.length === 0,
       `${matrixRows.length - matrixFailed.length}/${matrixRows.length} 个调用返回结构化结果，details.error 均为稳定 code`,
       { matrix: matrixRows }
+    )
+
+    /* ------------- 新模型的核心路径：系统首席向系统团队的管理员派发任务 ------------- */
+    const dispatchToAdmin = await call(mainTools, 'dispatch_task', {
+      to: orgAdmin.name,
+      title: '系统团队派发验收',
+      instructions: '检查一次团队结构，把结论汇报回来。'
+    })
+    const dispatchedTask = repo
+      .listTasks()
+      .find((task) => task.title === '系统团队派发验收')
+    record(
+      'system-chief-dispatch-to-admin',
+      dispatchToAdmin.result.isError !== true &&
+        dispatchedTask?.organizationId === systemTeam.id &&
+        dispatchedTask?.dispatcherBotId === mainBot.id &&
+        dispatchedTask?.executorBotId === orgAdmin.id,
+      `isError=${String(dispatchToAdmin.result.isError)} task=${dispatchedTask?.id ?? 'none'} org=${String(dispatchedTask?.organizationId)} executor=${String(dispatchedTask?.executorBotId)}`
     )
 
     await writeFile(

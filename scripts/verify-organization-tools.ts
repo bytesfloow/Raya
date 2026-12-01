@@ -1,9 +1,9 @@
 /**
- * Main bot 组织管理工具的服务路径验收。
+ * 组织管理工具的服务路径验收。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * - 使用项目内 tmp/verify-organization-tools/runtime-tmp 下的隔离 SQLite 与 workspace；
- * - 工具从生产同一入口 createToolsForRole({ role: 'main' }) 取，装配方式与运行时一致；
+ * - 工具从生产同一入口 createToolsForRole 取：组织工具属 org_admin，应用 / 模型工具属 chief；
  * - 确认 / 拒绝由 ProposalService 模拟用户点确认卡片，写入路径不变。
  *
  * 运行：
@@ -26,17 +26,33 @@ const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
 
-/** createToolsForRole({ role: 'main' }) 的装配顺序；写死一份，免得断言跟着实现走。 */
-const MAIN_TOOL_ORDER = [
+/** createToolsForRole 的装配顺序；写死一份，免得断言跟着实现走。 */
+const ORG_ADMIN_TOOL_ORDER = [
   'read_file',
   'write_file',
   'edit_file',
   'find_files',
   'read_image',
+  'report_task',
+  'read_tasks',
   'read_organization',
   'manage_bot',
   'manage_team',
-  'manage_member',
+  'manage_member'
+]
+
+/** 应用与模型工具本批还在系统首席（chief）身上。 */
+const CHIEF_TOOL_ORDER = [
+  'read_file',
+  'write_file',
+  'edit_file',
+  'find_files',
+  'read_image',
+  'dispatch_task',
+  'read_tasks',
+  'archive_task',
+  'read_archives',
+  'read_task_workspace',
   'read_apps',
   'manage_app_access',
   'read_models'
@@ -62,6 +78,9 @@ interface Tool {
     signal?: AbortSignal
   ) => Promise<ToolResult>
 }
+
+/** 装配角色工具需要任务网关；本脚本只验组织 / 应用能力，给一个不会被调用的桩。 */
+const taskGatewayStub = {} as never
 
 function show(name: string, result: ToolResult): Record<string, unknown> {
   const view = {
@@ -91,6 +110,8 @@ async function main(): Promise<void> {
   try {
     const snapshot = repo.getSnapshotBase()
     const mainBot = snapshot.mainBot
+    const systemTeam = snapshot.organizations.find((organization) => organization.isSystem)!
+    const orgAdmin = systemTeam.bots.find((bot) => bot.systemRole === 'org_admin')!
     const minimal = snapshot.organizations.find((organization) => organization.name === '最小团队')!
     record(
       'seed-minimal-team',
@@ -99,10 +120,10 @@ async function main(): Promise<void> {
     )
 
     const identity: AgentIdentity = {
-      botId: mainBot.id,
-      botName: mainBot.name,
-      role: 'main',
-      organizationId: null,
+      botId: orgAdmin.id,
+      botName: orgAdmin.name,
+      role: 'org_admin',
+      organizationId: systemTeam.id,
       conversationId: 'main',
       taskId: null,
       dispatcherKind: null
@@ -155,29 +176,44 @@ async function main(): Promise<void> {
       })
     }
     const assembled = (await createToolsForRole({
-      role: 'main',
+      role: 'org_admin',
       workspaceDir: join(WORKSPACE_ROOT, 'main'),
       access: 'readwrite',
-      services: { repo, proposals, modelSettings: modelSettings as never },
+      services: { repo, proposals, modelSettings: modelSettings as never, tasks: taskGatewayStub },
       identity
     })) as Tool[]
-    const tools = new Map(assembled.map((tool) => [tool.name, tool]))
+    const chiefAssembled = (await createToolsForRole({
+      role: 'chief',
+      workspaceDir: join(WORKSPACE_ROOT, 'main'),
+      access: 'readwrite',
+      services: { repo, proposals, modelSettings: modelSettings as never, tasks: taskGatewayStub },
+      identity: {
+        botId: mainBot.id,
+        botName: mainBot.name,
+        role: 'chief',
+        organizationId: mainBot.organizationId,
+        conversationId: 'main',
+        taskId: null,
+        dispatcherKind: null
+      }
+    })) as Tool[]
+    const tools = new Map([...assembled, ...chiefAssembled].map((tool) => [tool.name, tool]))
     const names = assembled.map((tool) => tool.name)
+    const chiefNames = chiefAssembled.map((tool) => tool.name)
     record(
-      'main-tools-assembled',
-      names.join(',') === MAIN_TOOL_ORDER.join(',') &&
-        [
-          'read_organization',
-          'manage_bot',
-          'manage_team',
-          'manage_member',
-          'read_apps',
-          'manage_app_access',
-          'read_models'
-        ].every((name) => names.includes(name)) &&
-        !names.includes('manage_app') &&
-        !names.includes('test_app'),
-      `tools=${names.join(',')}`
+      'role-tools-assembled',
+      names.join(',') === ORG_ADMIN_TOOL_ORDER.join(',') &&
+        chiefNames.join(',') === CHIEF_TOOL_ORDER.join(',') &&
+        ['read_organization', 'manage_bot', 'manage_team', 'manage_member'].every((name) =>
+          names.includes(name)
+        ) &&
+        ['read_apps', 'manage_app_access', 'read_models'].every((name) =>
+          chiefNames.includes(name)
+        ) &&
+        !names.includes('read_apps') &&
+        !chiefNames.includes('manage_app') &&
+        !chiefNames.includes('test_app'),
+      `orgAdmin=${names.join(',')} chief=${chiefNames.join(',')}`
     )
 
     /** 调工具；decision 非空时模拟用户在确认卡片上点确认 / 拒绝。 */
@@ -498,9 +534,85 @@ async function main(): Promise<void> {
       `moveIsError=${unassignedMove.isError === true} text=${unassignedMove.content[0].text}`
     )
 
+    /* ------------------- 9. 系统团队不变量 ------------------- */
+    const systemTeamNow = repo.listOrganizations().find((item) => item.isSystem)!
+    const systemChief = systemTeamNow.bots.find((bot) => bot.isMain)!
+    const systemAdmin = systemTeamNow.bots.find((bot) => bot.systemRole === 'org_admin')!
+
+    const deleteSystemChief = await call('manage_member', { action: 'delete', bot: systemChief.name })
+    record(
+      'system-chief-cannot-be-deleted',
+      deleteSystemChief.isError === true && deleteSystemChief.details.error === 'forbidden',
+      `isError=${deleteSystemChief.isError} text=${deleteSystemChief.content[0].text}`
+    )
+
+    const moveSystemAdmin = await call('manage_member', {
+      action: 'move',
+      bot: systemAdmin.name,
+      to: '最小团队'
+    })
+    record(
+      'system-admin-cannot-leave-system-team',
+      moveSystemAdmin.isError === true &&
+        moveSystemAdmin.details.error === 'forbidden' &&
+        repo.getBot(systemAdmin.id)?.organizationId === systemTeamNow.id,
+      `isError=${moveSystemAdmin.isError} text=${moveSystemAdmin.content[0].text}`
+    )
+
+    const deleteSystemTeam = await call('manage_team', {
+      action: 'delete',
+      team: systemTeamNow.name
+    })
+    record(
+      'system-team-cannot-be-deleted',
+      deleteSystemTeam.isError === true &&
+        deleteSystemTeam.details.error === 'failed' &&
+        Boolean(repo.listOrganizations().find((item) => item.isSystem)),
+      `isError=${deleteSystemTeam.isError} text=${deleteSystemTeam.content[0].text}`
+    )
+
+    const swapToSystemChief = await call('manage_team', {
+      action: 'update',
+      team: '最小团队',
+      chief: systemChief.name
+    })
+    record(
+      'system-chief-cannot-lead-a-business-team',
+      swapToSystemChief.isError === true &&
+        swapToSystemChief.details.error === 'failed' &&
+        chiefOf(organization('最小团队'))?.id !== systemChief.id,
+      `isError=${swapToSystemChief.isError} text=${swapToSystemChief.content[0].text}`
+    )
+
+    const renameSystemTeam = await call(
+      'manage_team',
+      {
+        action: 'update',
+        team: systemTeamNow.name,
+        name: '系统团队（改名）'
+      },
+      'confirm'
+    )
+    const renamedBack = await call(
+      'manage_team',
+      {
+        action: 'update',
+        team: '系统团队（改名）',
+        name: systemTeamNow.name
+      },
+      'confirm'
+    )
+    record(
+      'system-team-can-be-renamed',
+      renameSystemTeam.details.status === 'applied' &&
+        renamedBack.details.status === 'applied' &&
+        Boolean(repo.listOrganizations().find((item) => item.isSystem && item.name === systemTeamNow.name)),
+      `rename=${String(renameSystemTeam.details.status)} restore=${String(renamedBack.details.status)}`
+    )
+
     await writeFile(
       join(OUTPUT_DIR, 'evidence.json'),
-      JSON.stringify({ tools: names, checks, flow: evidence }, null, 2),
+      JSON.stringify({ orgAdminTools: names, chiefTools: chiefNames, checks, flow: evidence }, null, 2),
       'utf8'
     )
   } finally {

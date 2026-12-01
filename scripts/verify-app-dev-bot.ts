@@ -43,19 +43,34 @@ const EVIDENCE_PATH = join(OUTPUT_DIR, 'evidence.json')
 const RUN_LOG_PATH = join(OUTPUT_DIR, 'verify-run.log')
 
 /** createToolsForRole 的装配顺序；写死一份，免得断言跟着实现走。 */
-const MAIN_TOOL_ORDER = [
+const CHIEF_TOOL_ORDER = [
   'read_file',
   'write_file',
   'edit_file',
   'find_files',
   'read_image',
-  'read_organization',
-  'manage_bot',
-  'manage_team',
-  'manage_member',
+  'dispatch_task',
+  'read_tasks',
+  'archive_task',
+  'read_archives',
+  'read_task_workspace',
   'read_apps',
   'manage_app_access',
   'read_models'
+]
+/** 系统管理员（组织管理员）拿组织工具，不拿应用工具。 */
+const ORG_ADMIN_TOOL_ORDER = [
+  'read_file',
+  'write_file',
+  'edit_file',
+  'find_files',
+  'read_image',
+  'report_task',
+  'read_tasks',
+  'read_organization',
+  'manage_bot',
+  'manage_team',
+  'manage_member'
 ]
 const APP_DEV_TOOL_ORDER = [
   'read_file',
@@ -341,7 +356,8 @@ async function main(): Promise<void> {
 
     /* ------------------------- 角色裁剪 ------------------------- */
     const appDevIdentity = botIdentity(appDev, 'app_dev', APP_DEV_CONVERSATION_ID)
-    const mainIdentity = botIdentity(mainBot, 'main', 'main')
+    // 系统首席（Main bot）现在就是系统团队的 Chief：任务工具 + 暂时保留的应用 / 模型工具。
+    const systemChiefIdentity = botIdentity(mainBot, 'chief', 'main')
 
     interface Tool {
       name: string
@@ -352,7 +368,7 @@ async function main(): Promise<void> {
       ) => Promise<{ content: Array<{ text: string }>; details: Record<string, unknown>; isError?: boolean }>
     }
     const toolsFor = async (
-      role: 'main' | 'app_dev',
+      role: 'chief' | 'app_dev' | 'org_admin',
       identity: AgentIdentity
     ): Promise<Map<string, Tool>> =>
       new Map(
@@ -361,13 +377,13 @@ async function main(): Promise<void> {
             role,
             workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, 'main'),
             access: 'readwrite',
-            services,
+            services: { ...services, tasks: manager },
             identity
           })) as Tool[]
         ).map((tool) => [tool.name, tool])
       )
     const appDevTools = await toolsFor('app_dev', appDevIdentity)
-    const mainTools = await toolsFor('main', mainIdentity)
+    const mainTools = await toolsFor('chief', systemChiefIdentity)
     const toolCall = async (
       tools: Map<string, Tool>,
       name: string,
@@ -399,7 +415,7 @@ async function main(): Promise<void> {
     record(
       'app-tools-role-clipped',
       JSON.stringify([...appDevTools.keys()]) === JSON.stringify(APP_DEV_TOOL_ORDER) &&
-        JSON.stringify([...mainTools.keys()]) === JSON.stringify(MAIN_TOOL_ORDER) &&
+        JSON.stringify([...mainTools.keys()]) === JSON.stringify(CHIEF_TOOL_ORDER) &&
         appDevTools.has('read_apps') &&
         appDevTools.has('manage_app') &&
         appDevTools.has('test_app') &&
@@ -409,13 +425,14 @@ async function main(): Promise<void> {
         !appDevTools.has('dispatch_task') &&
         mainTools.has('read_apps') &&
         mainTools.has('manage_app_access') &&
-        mainTools.has('read_organization') &&
+        !mainTools.has('read_organization') &&
+        !mainTools.has('manage_bot') &&
         mainTools.has('read_models') &&
+        mainTools.has('dispatch_task') &&
         !mainTools.has('manage_app') &&
         !mainTools.has('test_app') &&
-        !mainTools.has('dispatch_task') &&
         !mainTools.has('read_file_workspace'),
-      `appDev=${[...appDevTools.keys()].join(',')} main=${[...mainTools.keys()].join(',')}`,
+      `appDev=${[...appDevTools.keys()].join(',')} systemChief=${[...mainTools.keys()].join(',')}`,
       { appDevTools: [...appDevTools.keys()], mainTools: [...mainTools.keys()] }
     )
     record(

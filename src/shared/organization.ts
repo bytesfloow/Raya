@@ -2,13 +2,18 @@
  * 团队与 bot 的共享数据模型。
  *
  * 设计约束（本轮必须保持）：
- * - Main bot 是系统级 bot，不属于任何团队；
+ * - 系统团队（isSystem）有且只有一个，其 Chief 就是 is_main 的「系统首席」；
  * - 每个团队有且仅有一个 Chief；
  * - 一个 bot 在同一时间最多属于一个团队；
  * - 团队之间不能互相派发；只有 Chief 可向本团队任意成员派发。
  */
 import type { ModelSettingsInput } from './model-settings'
 import type { AppBindingInput, GrantAppInput, RevokeAppInput } from './apps'
+
+/** 系统团队里的管理员分工；普通团队成员为 null。 */
+export type SystemRole = 'provider_admin' | 'tool_admin' | 'org_admin'
+
+export const SYSTEM_ROLES: readonly SystemRole[] = ['provider_admin', 'tool_admin', 'org_admin']
 
 export interface BotRecord {
   id: string
@@ -17,10 +22,13 @@ export interface BotRecord {
   initials: string
   title: string
   responsibilities: string
-  /** 所属团队；Main bot 与未分配 bot 为 null。 */
+  /** 所属团队；未分配 bot 与「应用开发」为 null。 */
   organizationId: string | null
   isChief: boolean
+  /** 系统团队的首席：不可删除、不可移出团队、不可更换。 */
   isMain: boolean
+  /** 系统管理员分工；只有系统团队成员才有值。 */
+  systemRole: SystemRole | null
   /** ISO 8601。 */
   createdAt: string
   updatedAt: string
@@ -30,6 +38,8 @@ export interface OrganizationRecord {
   id: string
   name: string
   description: string
+  /** 系统团队：全库唯一，不可删除。 */
+  isSystem: boolean
   isDefault: boolean
   createdAt: string
   updatedAt: string
