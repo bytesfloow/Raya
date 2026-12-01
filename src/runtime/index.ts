@@ -610,7 +610,15 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'apps-delete': {
       try {
         const activeRepo = requireRepo()
+        // 删除会清空开通关系，先记下曾开通它的 bot，删除后按新工具快照重建它们的会话。
+        const affectedBotIds = activeRepo
+          .listAppRegistrations(message.appId)
+          .map((registration) => registration.botId)
         const deleted = await deleteCustomApp(activeRepo, customApps, message.appId)
+        await manager?.rebuildSessionsForBots(
+          affectedBotIds,
+          '应用已删除，会话已按新工具重建。'
+        )
         emitSnapshot()
         postAppsAck(message.requestId, true, {
           apps: listAppAdminViews(activeRepo),

@@ -325,20 +325,23 @@ async function main(): Promise<void> {
         signal?: AbortSignal
       ) => Promise<{ content: Array<{ text: string }>; details: Record<string, unknown>; isError?: boolean }>
     }
-    const toolsFor = (role: 'main' | 'app_dev', identity: AgentIdentity): Map<string, Tool> =>
+    const toolsFor = async (
+      role: 'main' | 'app_dev',
+      identity: AgentIdentity
+    ): Promise<Map<string, Tool>> =>
       new Map(
         (
-          createToolsForRole({
+          (await createToolsForRole({
             role,
             workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, 'main'),
             access: 'readwrite',
             services,
             identity
-          }) as Tool[]
+          })) as Tool[]
         ).map((tool) => [tool.name, tool])
       )
-    const appDevTools = toolsFor('app_dev', appDevIdentity)
-    const mainTools = toolsFor('main', mainIdentity)
+    const appDevTools = await toolsFor('app_dev', appDevIdentity)
+    const mainTools = await toolsFor('main', mainIdentity)
     const toolCall = async (
       tools: Map<string, Tool>,
       name: string,

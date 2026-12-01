@@ -39,7 +39,7 @@ import type { ProposalService } from '../organization/proposals'
 import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
-import { createToolsForRole, toolNamesForRole } from '../computer/toolset'
+import { createToolsForRole } from '../computer/toolset'
 import type { AgentRole, AgentIdentity, AgentServices, TaskListItem } from '../agent-tools/support'
 import type { CustomAppService } from '../apps/custom'
 import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
@@ -186,6 +186,41 @@ export class ConversationManager {
   }
 
   /**
+   * 应用开通 / 取消 / 登记变化后，受影响 bot 的会话按新工具快照重建。
+   * 工具列表是会话创建时的一次性快照，只重置底层 session 不够，必须丢弃整个服务。
+   * 正在生成的会话不打断：跳过并告警，它在下次新对话时才拿到新工具。
+   */
+  async rebuildSessionsForBots(botIds: Iterable<string>, reason: string): Promise<void> {
+    const targets = new Set(Array.from(botIds).filter((botId) => Boolean(botId)))
+    if (targets.size === 0) return
+
+    const stale: Array<{ conversationId: string; service: ConversationService }> = []
+    for (const [conversationId, service] of Array.from(this.services.entries())) {
+      const botId = this.botIdForConversation(conversationId)
+      if (!botId || !targets.has(botId)) continue
+      const phase = service.getState().phase
+      if (phase === 'streaming' || phase === 'cancelling') {
+        console.warn(
+          `[raya:chat] skip session rebuild conversation=${conversationId} bot=${botId} reason=busy phase=${phase}`
+        )
+        continue
+      }
+      stale.push({ conversationId, service })
+    }
+
+    for (const { conversationId, service } of stale) {
+      this.services.delete(conversationId)
+      await service.close().catch((error: unknown) => {
+        console.error(
+          `[raya:chat] close session for rebuild failed conversation=${conversationId}`,
+          error
+        )
+      })
+      console.log(`[raya:chat] session rebuilt conversation=${conversationId} reason=${reason}`)
+    }
+  }
+
+  /**
    * 变更生效后：先让受影响的 Chief 会话按新编制重置，再把系统通知写进
    * 原团队 / 目标团队 Chief 与 Main bot。通知绝不写进用户与成员的直达会话。
    */
@@ -196,6 +231,18 @@ export class ConversationManager {
         console.error('[raya:chat] apply model settings to live sessions failed', error)
       })
       return
+    }
+    // 应用类变更只重建受影响的 bot：开通 / 取消看目标 bot，登记更新看所有仍开通该应用的 bot。
+    if (payload.kind === 'grant_app' || payload.kind === 'revoke_app') {
+      await this.rebuildSessionsForBots(
+        [payload.input.botId],
+        '应用开通关系已变更，会话已按新工具重建。'
+      )
+    } else if (payload.kind === 'create_app' || payload.kind === 'update_app') {
+      await this.rebuildSessionsForBots(
+        this.activeGrantBotIds(payload.input.appId),
+        '应用登记已变更，会话已按新工具重建。'
+      )
     }
     // 新一类的成员 / 团队管理不重置 Chief 会话：系统通知要留在窗口里，
     // 不能因为编制变化把已经送达的告知清掉。原有 bot / 团队修改流程保持重置。
@@ -446,19 +493,22 @@ export class ConversationManager {
     }
   }
 
-  private toolsForRole(
+  private async toolsForRole(
     role: AgentRole,
     workspaceDir: string,
     access: 'readwrite' | 'readonly',
     identity: AgentIdentity
-  ): unknown[] {
-    return createToolsForRole({
+  ): Promise<{ tools: unknown[]; toolNames: string[] }> {
+    const tools = await createToolsForRole({
       role,
       workspaceDir,
       access,
       services: this.toolServices(),
       identity
     })
+    // 工具名白名单直接取装配结果：自定义应用工具也必须在白名单里才会挂上会话。
+    const toolNames = (tools as Array<{ name: string }>).map((tool) => tool.name)
+    return { tools, toolNames }
   }
 
   /* ------------------------------- 工具入口 ------------------------------- */
@@ -926,24 +976,36 @@ export class ConversationManager {
     await this.applyModelToLiveServices()
   }
 
+  /** 当前仍开通该应用的 bot：登记更新后它们都需要重建会话。 */
+  private activeGrantBotIds(appId: string): string[] {
+    return this.repo
+      .listAppRegistrations(appId)
+      .filter((registration) => registration.status === 'active')
+      .map((registration) => registration.botId)
+  }
+
+  /** 会话 id → 实际使用它的 bot；未知会话返回 null。 */
+  private botIdForConversation(conversationId: string): string | null {
+    const base = this.repo.getSnapshotBase()
+    if (conversationId === MAIN_CONVERSATION_ID) return base.mainBot.id
+    if (conversationId === APP_DEV_CONVERSATION_ID) return base.appDevBot.id
+    if (conversationId.startsWith('chief:')) {
+      const organizationId = conversationId.slice('chief:'.length)
+      return (
+        base.organizations
+          .find((org) => org.id === organizationId)
+          ?.bots.find((bot) => bot.isChief)?.id ?? null
+      )
+    }
+    const taskId = taskIdFromConversation(conversationId)
+    return taskId ? this.repo.getTask(taskId)?.executorBotId ?? null : null
+  }
+
   /** 模型设置确认后，把已打开的会话切换到新模型。 */
   private async applyModelToLiveServices(): Promise<void> {
     if (!this.modelSettings) return
-    const base = this.repo.getSnapshotBase()
-    const botIdFor = (conversationId: string): string | null => {
-      if (conversationId === MAIN_CONVERSATION_ID) return base.mainBot.id
-      if (conversationId === APP_DEV_CONVERSATION_ID) return base.appDevBot.id
-      if (conversationId.startsWith('chief:')) {
-        const organizationId = conversationId.slice('chief:'.length)
-        return (
-          base.organizations
-            .find((org) => org.id === organizationId)
-            ?.bots.find((bot) => bot.isChief)?.id ?? null
-        )
-      }
-      const taskId = taskIdFromConversation(conversationId)
-      return taskId ? this.repo.getTask(taskId)?.executorBotId ?? null : null
-    }
+    const botIdFor = (conversationId: string): string | null =>
+      this.botIdForConversation(conversationId)
     await Promise.all(
       Array.from(this.services.entries()).map(async ([conversationId, service]) => {
         const botId = botIdFor(conversationId)
@@ -975,8 +1037,12 @@ export class ConversationManager {
         taskId: null,
         dispatcherKind: null
       }
-      const toolNames = toolNamesForRole('main')
-      const tools = this.toolsForRole('main', workspaceDir, 'readwrite', identity)
+      const { tools, toolNames } = await this.toolsForRole(
+        'main',
+        workspaceDir,
+        'readwrite',
+        identity
+      )
       const service = new ConversationService({
         conversationId,
         kind: 'main',
@@ -1023,8 +1089,12 @@ export class ConversationManager {
         taskId: null,
         dispatcherKind: null
       }
-      const toolNames = toolNamesForRole('app_dev')
-      const tools = this.toolsForRole('app_dev', workspaceDir, 'readwrite', identity)
+      const { tools, toolNames } = await this.toolsForRole(
+        'app_dev',
+        workspaceDir,
+        'readwrite',
+        identity
+      )
       const service = new ConversationService({
         conversationId,
         kind: 'app_dev',
@@ -1076,8 +1146,12 @@ export class ConversationManager {
       taskId: null,
       dispatcherKind: null
     }
-    const toolNames = toolNamesForRole('chief')
-    const tools = this.toolsForRole('chief', workspaceDir, 'readonly', identity)
+    const { tools, toolNames } = await this.toolsForRole(
+      'chief',
+      workspaceDir,
+      'readonly',
+      identity
+    )
     const service = new ConversationService({
       conversationId,
       kind: 'chief',
@@ -1164,8 +1238,12 @@ export class ConversationManager {
       taskId: task.id,
       dispatcherKind: task.dispatcherKind
     }
-    const toolNames = toolNamesForRole('worker')
-    const tools = this.toolsForRole('worker', workspaceDir, 'readwrite', identity)
+    const { tools, toolNames } = await this.toolsForRole(
+      'worker',
+      workspaceDir,
+      'readwrite',
+      identity
+    )
     const systemPrompt = buildTaskSystemPrompt({
       organization,
       executor,

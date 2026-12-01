@@ -138,13 +138,13 @@ async function main(): Promise<void> {
         note: '密钥只显示已配置 / 未配置，不返回明文。'
       })
     }
-    const assembled = createToolsForRole({
+    const assembled = (await createToolsForRole({
       role: 'main',
       workspaceDir: join(WORKSPACE_ROOT, 'main'),
       access: 'readwrite',
       services: { repo, proposals, modelSettings: modelSettings as never },
       identity
-    }) as Tool[]
+    })) as Tool[]
     const tools = new Map(assembled.map((tool) => [tool.name, tool]))
     const names = assembled.map((tool) => tool.name)
     record(

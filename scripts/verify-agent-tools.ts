@@ -189,13 +189,13 @@ async function main(): Promise<void> {
     }
     const assembled: Record<string, string[]> = {}
     for (const role of ['main', 'chief', 'worker', 'app_dev'] as const) {
-      const tools = createToolsForRole({
+      const tools = (await createToolsForRole({
         role,
         workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, role),
         access: 'readwrite',
         services,
         identity: identities[role]
-      }) as Tool[]
+      })) as Tool[]
       assembled[role] = tools.map((tool) => tool.name)
     }
     record(
@@ -335,24 +335,24 @@ async function main(): Promise<void> {
 
     const mainTools = new Map(
       (
-        createToolsForRole({
+        (await createToolsForRole({
           role: 'main',
           workspaceDir: join(WORKSPACE_ROOT, 'main'),
           access: 'readwrite',
           services,
           identity: identities.main
-        }) as Tool[]
+        })) as Tool[]
       ).map((tool) => [tool.name, tool])
     )
     const appDevTools = new Map(
       (
-        createToolsForRole({
+        (await createToolsForRole({
           role: 'app_dev',
           workspaceDir: APPS_ROOT,
           access: 'readwrite',
           services,
           identity: identities.app_dev
-        }) as Tool[]
+        })) as Tool[]
       ).map((tool) => [tool.name, tool])
     )
 
