@@ -31,6 +31,7 @@ import type {
 import { nowIso, type OrganizationRepository } from '../../persistence'
 import type { AppliedProposal, ProposalPayload, ProposalService } from '../organization/proposals'
 import type { SessionBackend } from './backend'
+import { interruptedTurnNotice } from './interrupted'
 import { buildChiefSystemPrompt, buildTaskSystemPrompt } from './prompts'
 import { ConversationService } from './service'
 import { buildMainBotSystemPrompt } from '../main-bot/prompt'
@@ -1372,8 +1373,16 @@ export class ConversationManager {
   } {
     this.repo.upsertConversation({ id: conversationId, kind, organizationId })
     const record = this.repo.getConversation(conversationId)
+    const initialMessages = this.repo.listConversationMessages(conversationId)
+    // 上一轮生成被强杀时会留下一条没有回复的用户消息：补一条可见提示，只补一次。
+    const interruption = interruptedTurnNotice(initialMessages)
+    if (interruption) {
+      this.repo.upsertConversationMessage(conversationId, interruption)
+      initialMessages.push(interruption)
+      console.log(`[raya:chat] marked interrupted turn conversation=${conversationId}`)
+    }
     return {
-      initialMessages: this.repo.listConversationMessages(conversationId),
+      initialMessages,
       sessionFile: record?.sessionFile ?? null,
       onSessionFile: (sessionFile: string | null) => {
         this.repo.upsertConversation({ id: conversationId, kind, organizationId })
