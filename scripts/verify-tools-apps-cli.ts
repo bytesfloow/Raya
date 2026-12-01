@@ -27,7 +27,7 @@ import { runRayaCli } from '../src/runtime/apps/run.ts'
 import { createRunRayaCliTool } from '../src/runtime/apps/tool.ts'
 import { runCliApp } from '../src/runtime/apps/cli.ts'
 import { createOfficialRayaApp } from '../src/runtime/apps/official/raya.ts'
-import { createResidentTools, RESIDENT_TOOL_NAMES } from '../src/runtime/computer/toolset.ts'
+import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
 import { createComputerTools } from '../src/runtime/computer/tools.ts'
 import { buildMainBotSystemPrompt } from '../src/runtime/main-bot/prompt.ts'
 import { buildChiefSystemPrompt } from '../src/runtime/chat/prompts.ts'
@@ -468,7 +468,8 @@ async function main(): Promise<void> {
     )
 
     /* ------------------------- 常驻工具收窄 ------------------------- */
-    const resident = createResidentTools({
+    const resident = createToolsForRole({
+      role: 'worker',
       workspaceDir: join(WORKSPACE_ROOT, 'resident-check'),
       access: 'readwrite',
       cliServices: services,
@@ -489,7 +490,7 @@ async function main(): Promise<void> {
     record(
       'resident-tools-narrowed',
       JSON.stringify(residentNames) === JSON.stringify(expectedNames) &&
-        RESIDENT_TOOL_NAMES.length === 6 &&
+        toolNamesForRole('worker').length === 6 &&
         !residentNames.some((name) => oldNames.includes(name)),
       `tools=${residentNames.join(',')}`
     )

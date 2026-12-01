@@ -1,25 +1,54 @@
-/** 常驻工具集合：五个电脑操作工具 + 一个受约束 CLI 执行器。 */
-import { createComputerTools, COMPUTER_TOOL_NAMES } from './tools'
-import { createRunRayaCliTool, RUN_RAYA_CLI_TOOL_NAME } from '../apps/tool'
+/** 按角色装配常驻工具：电脑操作工具 + 受约束 CLI 执行器。 */
+import { COMPUTER_TOOL_NAMES, createComputerTools } from './tools'
+import { RUN_RAYA_CLI_TOOL_NAME, createRunRayaCliTool } from '../apps/tool'
 import type { RayaCliIdentity, RayaCliServices } from '../apps/types'
 
-export const RESIDENT_TOOL_NAMES = [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+export type RayaToolRole = 'main' | 'chief' | 'worker' | 'app_dev'
 
-export interface ResidentToolOptions {
+export interface RayaToolsetOptions {
+  role: RayaToolRole
   workspaceDir: string
   access: 'readwrite' | 'readonly'
   cliServices: RayaCliServices
   identity: RayaCliIdentity
 }
 
-export function createResidentTools(options: ResidentToolOptions): unknown[] {
-  return [
-    ...createComputerTools({
-      workspaceDir: options.workspaceDir,
-      access: options.access
-    }),
-    createRunRayaCliTool(options.cliServices, options.identity, {
-      workspaceDir: options.workspaceDir
-    })
-  ]
+export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
+  const { role, workspaceDir, access, cliServices, identity } = options
+
+  switch (role) {
+    case 'main':
+      return [
+        ...createComputerTools({ workspaceDir, access }),
+        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+      ]
+    case 'chief':
+      return [
+        ...createComputerTools({ workspaceDir, access }),
+        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+      ]
+    case 'worker':
+      return [
+        ...createComputerTools({ workspaceDir, access }),
+        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+      ]
+    case 'app_dev':
+      return [
+        ...createComputerTools({ workspaceDir, access }),
+        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+      ]
+  }
+}
+
+export function toolNamesForRole(role: RayaToolRole): string[] {
+  switch (role) {
+    case 'main':
+      return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+    case 'chief':
+      return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+    case 'worker':
+      return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+    case 'app_dev':
+      return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+  }
 }

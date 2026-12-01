@@ -39,7 +39,8 @@ import type { ProposalService } from '../organization/proposals'
 import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
-import { createResidentTools, RESIDENT_TOOL_NAMES } from '../computer/toolset'
+import { createToolsForRole, toolNamesForRole } from '../computer/toolset'
+import type { RayaToolRole } from '../computer/toolset'
 import type { RayaCliIdentity, RayaCliServices } from '../apps/types'
 import type { CustomAppService } from '../apps/custom'
 import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
@@ -452,12 +453,14 @@ export class ConversationManager {
     }
   }
 
-  private residentTools(
+  private toolsForRole(
+    role: RayaToolRole,
     workspaceDir: string,
     access: 'readwrite' | 'readonly',
     identity: RayaCliIdentity
   ): unknown[] {
-    return createResidentTools({
+    return createToolsForRole({
+      role,
       workspaceDir,
       access,
       cliServices: this.cliServices(),
@@ -1032,7 +1035,8 @@ export class ConversationManager {
         taskId: null,
         dispatcherKind: null
       }
-      const tools = this.residentTools(workspaceDir, 'readwrite', identity)
+      const toolNames = toolNamesForRole('main')
+      const tools = this.toolsForRole('main', workspaceDir, 'readwrite', identity)
       const service = new ConversationService({
         conversationId,
         kind: 'main',
@@ -1044,7 +1048,7 @@ export class ConversationManager {
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,
-        toolNames: [...RESIDENT_TOOL_NAMES],
+        toolNames,
         sessionDir,
         persistSession: true,
         ...persisted,
@@ -1052,7 +1056,7 @@ export class ConversationManager {
         onCancel: () => this.cancelPendingFor(conversationId)
       })
       console.log(
-        `[raya:chat] main bot service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${RESIDENT_TOOL_NAMES.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
+        `[raya:chat] main bot service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${toolNames.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
       )
       return service
     }
@@ -1079,7 +1083,8 @@ export class ConversationManager {
         taskId: null,
         dispatcherKind: null
       }
-      const tools = this.residentTools(workspaceDir, 'readwrite', identity)
+      const toolNames = toolNamesForRole('app_dev')
+      const tools = this.toolsForRole('app_dev', workspaceDir, 'readwrite', identity)
       const service = new ConversationService({
         conversationId,
         kind: 'app_dev',
@@ -1091,7 +1096,7 @@ export class ConversationManager {
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,
-        toolNames: [...RESIDENT_TOOL_NAMES],
+        toolNames,
         sessionDir,
         persistSession: true,
         ...persisted,
@@ -1099,7 +1104,7 @@ export class ConversationManager {
         onCancel: () => this.cancelPendingFor(conversationId)
       })
       console.log(
-        `[raya:chat] app dev service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${RESIDENT_TOOL_NAMES.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
+        `[raya:chat] app dev service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${toolNames.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
       )
       return service
     }
@@ -1131,8 +1136,8 @@ export class ConversationManager {
       taskId: null,
       dispatcherKind: null
     }
-    const tools = this.residentTools(workspaceDir, 'readonly', identity)
-    const toolNames = [...RESIDENT_TOOL_NAMES]
+    const toolNames = toolNamesForRole('chief')
+    const tools = this.toolsForRole('chief', workspaceDir, 'readonly', identity)
     const service = new ConversationService({
       conversationId,
       kind: 'chief',
@@ -1219,8 +1224,8 @@ export class ConversationManager {
       taskId: task.id,
       dispatcherKind: task.dispatcherKind
     }
-    const tools = this.residentTools(workspaceDir, 'readwrite', identity)
-    const toolNames = [...RESIDENT_TOOL_NAMES]
+    const toolNames = toolNamesForRole('worker')
+    const tools = this.toolsForRole('worker', workspaceDir, 'readwrite', identity)
     const systemPrompt = buildTaskSystemPrompt({
       organization,
       executor,
