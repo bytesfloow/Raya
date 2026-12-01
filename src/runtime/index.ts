@@ -81,6 +81,22 @@ let storageMessage = 'SQLite 尚未初始化。'
 let storageFailure: string | null = null
 let warmupStarted = false
 
+/**
+ * 界面提案：propose-ui 的 requestId → proposalId。
+ * 主进程的应答超时后拿不到 proposalId，用它把那条隐形待确认提案回滚掉。只留最近几十条。
+ */
+const uiProposalByRequest = new Map<string, string>()
+const UI_PROPOSAL_REQUEST_MEMORY = 32
+
+function rememberUiProposal(requestId: string, proposalId: string): void {
+  uiProposalByRequest.set(requestId, proposalId)
+  while (uiProposalByRequest.size > UI_PROPOSAL_REQUEST_MEMORY) {
+    const oldest = uiProposalByRequest.keys().next().value
+    if (oldest === undefined) break
+    uiProposalByRequest.delete(oldest)
+  }
+}
+
 function post(message: unknown): void {
   try {
     runtimePort?.postMessage(message)
@@ -496,9 +512,33 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       try {
         if (!proposals) throw new Error('变更服务尚未初始化。')
         const view = proposals.proposeFromUi(message.payload)
+        rememberUiProposal(message.requestId, view.id)
         postOrgAck(message.requestId, true, undefined, undefined, view)
       } catch (error) {
         console.error('[raya:runtime] propose ui failed', error)
+        postOrgAck(message.requestId, false, errorText(error))
+      }
+      return
+    }
+
+    case 'org-discard-ui-proposal': {
+      try {
+        if (!proposals) throw new Error('变更服务尚未初始化。')
+        // 应答没送到主进程 = 界面上永远不会出现这张卡：先把这次界面提案收口，
+        // 否则它会一直占着全局唯一的待确认槽位，后续变更只能重启才能继续。
+        const proposalId =
+          message.proposalId ??
+          (message.proposalRequestId ? uiProposalByRequest.get(message.proposalRequestId) : undefined)
+        if (proposalId) {
+          proposals.cancelUiPending(
+            proposalId,
+            '界面没有收到确认结果，这次变更已取消（数据没有变化），可以重新发起。'
+          )
+          if (message.proposalRequestId) uiProposalByRequest.delete(message.proposalRequestId)
+        }
+        postOrgAck(message.requestId, true, undefined, buildSnapshot())
+      } catch (error) {
+        console.error('[raya:runtime] discard ui proposal failed', error)
         postOrgAck(message.requestId, false, errorText(error))
       }
       return

@@ -28,6 +28,7 @@ import type {
 import type { OrganizationRepository, ProposalRecord } from '../../persistence'
 import {
   APP_DEV_BOT_ID,
+  APP_DEV_CONVERSATION_ID,
   type AppBindingInput,
   type GrantAppInput,
   type RevokeAppInput
@@ -42,17 +43,40 @@ export type { ProposalPayload } from '../../shared/organization'
 export const UI_PROPOSAL_CONVERSATION_ID = '__ui_confirm__'
 
 /**
+ * 冲突提示必须指向一个真的能点到的入口：确认卡片只出现在发起它的那条系统会话里，
+ * 只说「请去确认面板」而界面上没有面板，用户就只能重启。
+ */
+function proposalEntryHint(conversationId?: string): string {
+  if (
+    !conversationId ||
+    conversationId === MAIN_CONVERSATION_ID ||
+    conversationId === UI_PROPOSAL_CONVERSATION_ID
+  ) {
+    return '入口：侧栏「Main bot」这一项（有待确认时显示红点）里的确认卡片。'
+  }
+  if (conversationId === APP_DEV_CONVERSATION_ID) {
+    return '入口：侧栏「应用开发」里的确认卡片。'
+  }
+  if (conversationId.startsWith('chief:')) {
+    return '入口：对应团队的 Chief 对话里的确认卡片。'
+  }
+  return '入口：左侧对应的直达会话里的确认卡片。'
+}
+
+/**
  * 全局只保留一张待确认卡片：已有 pending 时新的提案立即失败。
  * code 是稳定错误码（会出现在工具结果的 details.error 里），文案给人看。
  */
 export class ProposalConflictError extends Error {
   readonly code = 'proposal_pending_conflict'
 
-  constructor(readonly pending: { id: string; title: string } | null) {
+  constructor(
+    readonly pending: { id: string; title: string; conversationId?: string } | null
+  ) {
     super(
       pending
-        ? `已有待确认的变更「${pending.title}」（${pending.id}），请先在确认面板确认或取消它，再发起新的变更。系统同一时间只保留一张确认卡片，不会并行出卡。`
-        : '已有待确认的变更，请先在确认面板处理它，再发起新的变更。系统同一时间只保留一张确认卡片。'
+        ? `已有待确认的变更「${pending.title}」（${pending.id}），请先在确认面板确认或取消它，再发起新的变更。系统同一时间只保留一张确认卡片，不会并行出卡。${proposalEntryHint(pending.conversationId)}`
+        : `已有待确认的变更，请先在确认面板处理它，再发起新的变更。系统同一时间只保留一张确认卡片。${proposalEntryHint()}`
     )
     this.name = 'ProposalConflictError'
   }
@@ -355,7 +379,11 @@ export class ProposalService {
         title: existing.view.title
       })
       // 不排队、不延迟重试：立即以结构化错误返回当前 pending 的标题，调用方据此提示去处理。
-      throw new ProposalConflictError({ id: existing.view.id, title: existing.view.title })
+      throw new ProposalConflictError({
+        id: existing.view.id,
+        title: existing.view.title,
+        conversationId: existing.view.conversationId
+      })
     }
 
     const preview = this.buildPreview(payload)
@@ -457,7 +485,11 @@ export class ProposalService {
     if (!payload || !view || view.status !== 'failed') return null
     if (this.pending.size > 0) {
       const existing = Array.from(this.pending.values())[0]
-      throw new ProposalConflictError({ id: existing.view.id, title: existing.view.title })
+      throw new ProposalConflictError({
+        id: existing.view.id,
+        title: existing.view.title,
+        conversationId: existing.view.conversationId
+      })
     }
     // 重新校验当前数据；失败时保持 failed 状态，异常由调用方展示。
     const preview = this.buildPreview(payload)
@@ -507,6 +539,18 @@ export class ProposalService {
       isError: false
     })
     return cloneProposal(view)
+  }
+
+  /**
+   * 界面提案的兜底回滚：主进程没收到 propose / confirm 的应答（典型是超时）时，
+   * 那条待确认提案已经落库却不会出现在任何卡片里，会把后续所有变更堵死。
+   * 只处理界面纸面确认框发起的提案，Main bot 的卡片一律不动。
+   */
+  cancelUiPending(proposalId: string, reason: string): boolean {
+    const entry = this.pending.get(proposalId)
+    if (!entry || entry.view.conversationId !== UI_PROPOSAL_CONVERSATION_ID) return false
+    this.cancelOne(entry, reason)
+    return true
   }
 
   /** 用户取消生成 / 关闭应用时，把所有待确认变更收口为已取消。 */

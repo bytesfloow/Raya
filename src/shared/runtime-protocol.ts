@@ -134,6 +134,19 @@ export interface OrgProposeUiRequest {
   payload: ProposalPayload
 }
 
+/**
+ * 界面提案的兜底回滚：主进程没能收到 propose-ui / confirm 的应答（例如超时）时，
+ * 让运行时取消这条界面发起的待确认提案。只处理界面入口创建的提案，不碰 Main bot 的卡片。
+ */
+export interface OrgDiscardUiProposalRequest {
+  type: 'org-discard-ui-proposal'
+  requestId: string
+  /** propose-ui 请求对应的 requestId（应答丢失时用它找回提案）。 */
+  proposalRequestId?: string
+  /** 已经知道提案 id 时直接指定（例如 confirm 超时）。 */
+  proposalId?: string
+}
+
 export interface TaskStartRequest {
   type: 'task-start'
   requestId: string
@@ -256,6 +269,7 @@ export type MainToRuntimeMessage =
   | OrgConfirmProposalRequest
   | OrgRejectProposalRequest
   | OrgProposeUiRequest
+  | OrgDiscardUiProposalRequest
   | TaskStartRequest
   | TaskArchiveRequest
   | TaskDeleteRequest
