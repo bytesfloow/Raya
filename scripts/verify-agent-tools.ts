@@ -26,6 +26,7 @@ import { buildMainBotSystemPrompt } from '../src/runtime/main-bot/prompt.ts'
 import { buildAppDevSystemPrompt } from '../src/runtime/app-dev/prompt.ts'
 import { buildChiefSystemPrompt } from '../src/runtime/chat/prompts.ts'
 import type { AgentIdentity, AgentServices } from '../src/runtime/agent-tools/support.ts'
+import type { SessionBackend } from '../src/runtime/chat/backend.ts'
 import type { ToolResult } from '../src/runtime/agent-tools/result.ts'
 import type { BotRecord } from '../src/shared/organization.ts'
 import type { ProposalView } from '../src/shared/organization.ts'
@@ -106,6 +107,53 @@ async function waitForPending(proposals: ProposalService, timeoutMs = 4_000): Pr
   throw new Error('等待确认卡片超时。')
 }
 
+async function waitFor(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 4_000
+): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`等待超时：${label}`)
+}
+
+/** 可控会话后端：send 挂起，直到用例显式收尾，用来制造「正在生成」的会话。 */
+function createControllableBackend(): {
+  backend: SessionBackend
+  settleNext: (text: string) => Promise<void>
+} {
+  const pending: Array<(text: string | undefined) => void> = []
+  let created = 0
+  const backend: SessionBackend = {
+    async create() {
+      created += 1
+      return {
+        id: `fake-session-${created}`,
+        modelLabel: 'fake/none',
+        sessionFile: null,
+        send(): Promise<string | undefined> {
+          return new Promise<string | undefined>((resolve) => pending.push(resolve))
+        },
+        async cancel(): Promise<void> {},
+        async close(): Promise<void> {}
+      }
+    }
+  }
+  return {
+    backend,
+    async settleNext(text: string): Promise<void> {
+      await waitFor(() => pending.length > 0, '等待会话开始生成')
+      const resolve = pending.shift()
+      resolve?.(text)
+      // 让 finishRun / drainInternalQueue / 推迟重建的补做都跑完。
+      await new Promise((resolveTick) => setTimeout(resolveTick, 40))
+    }
+  }
+}
+
 async function writeFixtureApp(appId: string, version = '1'): Promise<void> {
   const dir = join(APPS_ROOT, appId)
   await mkdir(dir, { recursive: true })
@@ -129,6 +177,14 @@ async function writeFixtureApp(appId: string, version = '1'): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  // 会话重建的 defer / 放弃证据需要收到 console.warn 里。
+  const rebuildLogs: string[] = []
+  const originalWarn = console.warn.bind(console)
+  console.warn = (...args: unknown[]) => {
+    rebuildLogs.push(args.map((value) => String(value)).join(' '))
+    originalWarn(...args)
+  }
+
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(OUTPUT_DIR, { recursive: true })
   await mkdir(WORK_DIR, { recursive: true })
@@ -139,7 +195,16 @@ async function main(): Promise<void> {
   await repo.open()
   const customApps = new CustomAppService(APPS_ROOT)
   await customApps.ensureRoot()
-  const proposals = new ProposalService(repo, () => undefined, () => undefined, undefined, customApps)
+  const { backend, settleNext } = createControllableBackend()
+  let managerRef: ConversationManager | null = null
+  // 与 index.ts 一致：提案生效后由 manager 决定哪些会话重建。
+  const proposals = new ProposalService(
+    repo,
+    () => undefined,
+    (payload, applied) => managerRef?.handleProposalApplied(payload, applied),
+    undefined,
+    customApps
+  )
   const taskStore = createTaskStoreService({
     repo,
     workspaceRoot: WORKSPACE_ROOT,
@@ -149,16 +214,13 @@ async function main(): Promise<void> {
     repo,
     proposals,
     tasks: taskStore,
-    backend: {
-      async create() {
-        throw new Error('验收不应真正建立 PI 会话。')
-      }
-    },
+    backend,
     workspaceRoot: WORKSPACE_ROOT,
     appsRoot: APPS_ROOT,
     emitChat: () => undefined,
     customApps
   })
+  managerRef = manager
   const services: AgentServices = { repo, proposals, tasks: manager, customApps }
 
   try {
@@ -539,6 +601,175 @@ async function main(): Promise<void> {
       `isError=${String(forbiddenMember.result.isError)} error=${String(forbiddenMember.result.details.error)}`
     )
 
+    /* ---------------- 会话重建：忙碌推迟、回合结束后补做、语义判定 ---------------- */
+    const anyManager = manager as any
+    const conversationServices = anyManager.services as Map<string, any>
+    const conversationTools = (service: any): string[] => service.toolNames as string[]
+    const chiefConversation = chiefConversationId(minimal.id)
+
+    // 只有受控目录里真实存在的应用才会生成直连工具。
+    await writeFixtureApp('rebuild-probe')
+    repo.upsertApp({
+      id: 'rebuild-probe',
+      command: 'rebuild-probe',
+      name: '重建验收应用',
+      description: '仅用于会话重建验收。',
+      kind: 'custom',
+      entry: 'custom:rebuild-probe',
+      version: '1'
+    })
+
+    const chiefSessionBefore = await anyManager.getService(chiefConversation)
+    await chiefSessionBefore.startSend('会话重建验收：这一轮保持流式。')
+    const grantWhileStreaming = await call(
+      mainTools,
+      'manage_app_access',
+      { action: 'grant', app: 'rebuild-probe', bot: chief.name },
+      'confirm'
+    )
+    const stillOldSession = conversationServices.get(chiefConversation) === chiefSessionBefore
+    const oldToolsDuringStream = conversationTools(chiefSessionBefore)
+    record(
+      'deferred-rebuild-while-streaming-keeps-old-tools',
+      chiefSessionBefore.getState().phase === 'streaming' &&
+        grantWhileStreaming.result.details.status === 'applied' &&
+        stillOldSession &&
+        !oldToolsDuringStream.includes('app_rebuild_probe') &&
+        rebuildLogs.some(
+          (line) =>
+            line.includes('[raya:chat] defer session rebuild') &&
+            line.includes(chiefConversation)
+        ),
+      `phase=${chiefSessionBefore.getState().phase} applied=${String(grantWhileStreaming.result.details.status)} sameService=${stillOldSession} oldTools=${oldToolsDuringStream.length}`,
+      { oldToolsDuringStream }
+    )
+
+    await settleNext('这一轮结束。')
+    await waitFor(() => !conversationServices.has(chiefConversation), '回合结束后自动重建')
+    const chiefSessionAfterGrant = await anyManager.getService(chiefConversation)
+    const toolsAfterGrant = conversationTools(chiefSessionAfterGrant)
+    record(
+      'deferred-rebuild-runs-once-after-turn-ends',
+      chiefSessionAfterGrant !== chiefSessionBefore &&
+        toolsAfterGrant.includes('app_rebuild_probe'),
+      `sameService=${chiefSessionAfterGrant === chiefSessionBefore} hasAppTool=${toolsAfterGrant.includes('app_rebuild_probe')}`
+    )
+
+    // 持续 busy：最多等 3 个回合，之后必须明确放弃并保留告警。
+    await chiefSessionAfterGrant.startSend('第二轮：故意保持流式。')
+    for (const index of [1, 2, 3]) {
+      await chiefSessionAfterGrant.injectInternalPrompt(`内部提示 ${index}`, `系统通知 ${index}`)
+    }
+    const revokeWhileStreaming = await call(
+      mainTools,
+      'manage_app_access',
+      { action: 'revoke', app: 'rebuild-probe', bot: chief.name },
+      'confirm'
+    )
+    for (let round = 1; round <= 4; round += 1) {
+      await settleNext(`第 ${round} 轮结束。`)
+    }
+    const abandonLog = rebuildLogs.find((line) => line.includes('session rebuild abandoned'))
+    record(
+      'repeatedly-busy-rebuild-is-abandoned-with-warning',
+      revokeWhileStreaming.result.details.status === 'applied' &&
+        conversationServices.get(chiefConversation) === chiefSessionAfterGrant &&
+        conversationTools(chiefSessionAfterGrant).includes('app_rebuild_probe') &&
+        Boolean(abandonLog) &&
+        abandonLog!.includes('已放弃'),
+      `sameService=${conversationServices.get(chiefConversation) === chiefSessionAfterGrant} abandonLog=${abandonLog ?? 'none'}`
+    )
+
+    // 换 Chief：整个团队的角色变了，Chief 会话必须按新 Chief 重建并拿到任务工具。
+    const chiefSessionBeforeSwap = conversationServices.get(chiefConversation)
+    const swapChief = await call(
+      mainTools,
+      'manage_team',
+      { action: 'update', team: minimal.name, chief: '架构师' },
+      'confirm'
+    )
+    await waitFor(
+      () => conversationServices.get(chiefConversation) !== chiefSessionBeforeSwap,
+      '换 Chief 后重建 Chief 会话'
+    )
+    const chiefSessionAfterSwap = await anyManager.getService(chiefConversation)
+    const swapTools = conversationTools(chiefSessionAfterSwap)
+    record(
+      'update-organization-chief-change-rebuilds-session',
+      swapChief.result.details.status === 'applied' &&
+        swapChief.pendingKind === 'update_organization' &&
+        chiefSessionAfterSwap.getState().subjectName === '架构师' &&
+        swapTools.includes('dispatch_task'),
+      `kind=${swapChief.pendingKind} subject=${chiefSessionAfterSwap.getState().subjectName} hasTaskTools=${swapTools.includes('dispatch_task')}`
+    )
+
+    // 移动成员：原团队与目标团队的 Chief 名册都变了，两边的工作会话都要重建。
+    const targetOrganization = repo.createOrganization({
+      name: '验收目标团队',
+      newChief: { name: '目标 Chief', responsibilities: '接收被移动的成员。' }
+    })
+    const targetChiefConversation = chiefConversationId(targetOrganization.id)
+    const targetChiefSession = await anyManager.getService(targetChiefConversation)
+    const sourceChiefSession = await anyManager.getService(chiefConversation)
+    const moveResult = await call(
+      mainTools,
+      'manage_member',
+      { action: 'move', bot: '审查', to: '验收目标团队' },
+      'confirm'
+    )
+    await waitFor(
+      () =>
+        !conversationServices.has(targetChiefConversation) &&
+        !conversationServices.has(chiefConversation),
+      '移动成员后重建两个团队的 Chief 会话'
+    )
+    record(
+      'move-member-rebuilds-both-chief-sessions',
+      moveResult.result.details.status === 'applied' &&
+        moveResult.pendingKind === 'move_member' &&
+        Boolean(sourceChiefSession) &&
+        Boolean(targetChiefSession) &&
+        repo.getOrganization(targetOrganization.id)?.bots.some((bot) => bot.name === '审查') === true,
+      `kind=${moveResult.pendingKind} status=${String(moveResult.result.details.status)} rebuiltSource=${!conversationServices.has(chiefConversation)} rebuiltTarget=${!conversationServices.has(targetChiefConversation)}`
+    )
+
+    // 无关变更（新开团队不影响任何现役 bot 的角色或工具集）：不重建。
+    await anyManager.getService(chiefConversation)
+    await anyManager.getService(targetChiefConversation)
+    const stableSessions = new Map<string, unknown>([
+      [chiefConversation, conversationServices.get(chiefConversation)],
+      [targetChiefConversation, conversationServices.get(targetChiefConversation)]
+    ])
+    const unrelatedChange = await call(
+      mainTools,
+      'manage_team',
+      {
+        action: 'create',
+        name: '验收无关团队',
+        newChief: { name: '无关 Chief', responsibilities: '仅用于无关变更验收。' }
+      },
+      'confirm'
+    )
+    record(
+      'unrelated-change-does-not-rebuild-sessions',
+      unrelatedChange.result.details.status === 'applied' &&
+        unrelatedChange.pendingKind === 'create_organization' &&
+        Array.from(stableSessions.entries()).every(
+          ([conversationId, instance]) =>
+            Boolean(instance) && conversationServices.get(conversationId) === instance
+        ),
+      `kind=${unrelatedChange.pendingKind} sessionsKept=${Array.from(stableSessions.keys())
+        .map((conversationId) => `${conversationId}:${conversationServices.get(conversationId) === stableSessions.get(conversationId)}`)
+        .join(',')}`
+    )
+    evidence.sessionRebuildLogs = rebuildLogs.filter(
+      (line) =>
+        line.includes('defer session rebuild') ||
+        line.includes('session rebuild still waiting') ||
+        line.includes('session rebuild abandoned') ||
+        line.includes('session rebuilt')
+    )
+
     await writeFile(
       join(OUTPUT_DIR, 'verification.json'),
       JSON.stringify(
@@ -563,6 +794,7 @@ async function main(): Promise<void> {
     console.log(`\nSUMMARY total=${checks.length} passed=${checks.length - failed.length} failed=${failed.length}`)
     if (failed.length > 0) process.exitCode = 1
   } finally {
+    console.warn = originalWarn
     await manager.closeAll().catch(() => undefined)
     await repo.close()
   }

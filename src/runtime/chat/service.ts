@@ -332,15 +332,6 @@ export class ConversationService {
     }
   }
 
-  /** 角色提示词 / 团队成员变化后：释放旧会话，下次发送时用新提示词重建。 */
-  async resetForConfigChange(systemPrompt: string, reason: string): Promise<void> {
-    this.systemPrompt = systemPrompt
-    if (this.pendingRun) {
-      await this.cancel()
-    }
-    await this.resetInternal(reason)
-  }
-
   /** 应用退出 / 会话彻底关闭。 */
   async close(): Promise<void> {
     if (this.closed) return

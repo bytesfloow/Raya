@@ -79,6 +79,49 @@ function defaultTitle(instructions: string): string {
   return truncate(firstLine || '未命名任务', 60)
 }
 
+/**
+ * 被推迟的会话重建最多再等几个回合。超过就明确放弃并告警，
+ * 避免 busy 会话永远拿着旧工具却没人知道。
+ */
+const MAX_DEFERRED_SESSION_REBUILDS = 3
+
+interface DeferredSessionRebuild {
+  /** 当初被跳过的服务实例；重试前用它确认会话没有被换成新的。 */
+  service: ConversationService
+  botId: string | null
+  reason: string
+  /** 已经等过的回合数；达到上限就放弃。 */
+  attempts: number
+}
+
+/** 重建日志里的可读原因；只影响日志文案，不参与「要不要重建」的判定。 */
+function rebuildReasonFor(payload: ProposalPayload): string {
+  switch (payload.kind) {
+    case 'grant_app':
+    case 'revoke_app':
+    case 'create_app':
+    case 'update_app':
+      return '应用开通关系或登记已变更，会话已按新工具重建。'
+    default:
+      return '团队编制或角色已变更，会话已按新角色重建。'
+  }
+}
+
+/** 会话指向的团队 / 任务是否已经从库里消失；Main 与「应用开发」不会消失。 */
+function conversationSubjectVanished(
+  repo: OrganizationRepository,
+  conversationId: string
+): boolean {
+  if (conversationId === MAIN_CONVERSATION_ID || conversationId === APP_DEV_CONVERSATION_ID) {
+    return false
+  }
+  const organizationId = organizationIdFromConversation(conversationId)
+  if (organizationId) return !repo.getOrganization(organizationId)
+  const taskId = taskIdFromConversation(conversationId)
+  if (taskId) return !repo.getTask(taskId)
+  return false
+}
+
 /** Chief 窗口里居中系统消息的可见文案；数据模型不变，只换展示。 */
 function chiefTaskNoticeLabel(direction: 'dispatch' | 'report', executorName: string, title: string): string {
   return direction === 'dispatch'
@@ -99,6 +142,8 @@ export class ConversationManager {
   private readonly services = new Map<string, ConversationService>()
   private readonly creating = new Map<string, Promise<ConversationService>>()
   private readonly appCatalog: AppCatalogService
+  /** 因正在生成而推迟的会话重建；每个会话只保留最新的一次。 */
+  private readonly deferredRebuilds = new Map<string, DeferredSessionRebuild>()
 
   constructor(options: ConversationManagerOptions) {
     this.repo = options.repo
@@ -160,118 +205,223 @@ export class ConversationManager {
     })
   }
 
-  /** 团队 Chief 配置 / 成员变化后重置对应会话。 */
-  async resetOrganizationChief(organizationId: string, reason: string): Promise<void> {
-    const conversationId = chiefConversationId(organizationId)
-    const service = this.services.get(conversationId)
-    if (!service) return
-
-    const organization = this.repo.getOrganization(organizationId)
-    const chief = organization?.bots.find((bot) => bot.isChief)
-    if (!organization || !chief) {
-      console.warn(`[raya:chat] cannot reset chief session, organization missing id=${organizationId}`)
-      return
-    }
-
-    const tasks = this.repo
-      .listTasks()
-      .filter((task) => task.organizationId === organizationId)
-    await service.resetForConfigChange(
-      buildChiefSystemPrompt(organization, chief, tasks, this.appCatalog.listForBot(chief.id)),
-      reason
-    )
-    console.log(
-      `[raya:chat] chief session reset organization=${organizationId} reason=${reason}`
-    )
-  }
-
   /**
-   * 应用开通 / 取消 / 登记变化后，受影响 bot 的会话按新工具快照重建。
-   * 工具列表是会话创建时的一次性快照，只重置底层 session 不够，必须丢弃整个服务。
-   * 正在生成的会话不打断：跳过并告警，它在下次新对话时才拿到新工具。
-   */
-  async rebuildSessionsForBots(botIds: Iterable<string>, reason: string): Promise<void> {
-    const targets = new Set(Array.from(botIds).filter((botId) => Boolean(botId)))
-    if (targets.size === 0) return
-
-    const stale: Array<{ conversationId: string; service: ConversationService }> = []
-    for (const [conversationId, service] of Array.from(this.services.entries())) {
-      const botId = this.botIdForConversation(conversationId)
-      if (!botId || !targets.has(botId)) continue
-      const phase = service.getState().phase
-      if (phase === 'streaming' || phase === 'cancelling') {
-        console.warn(
-          `[raya:chat] skip session rebuild conversation=${conversationId} bot=${botId} reason=busy phase=${phase}`
-        )
-        continue
-      }
-      stale.push({ conversationId, service })
-    }
-
-    for (const { conversationId, service } of stale) {
-      this.services.delete(conversationId)
-      await service.close().catch((error: unknown) => {
-        console.error(
-          `[raya:chat] close session for rebuild failed conversation=${conversationId}`,
-          error
-        )
-      })
-      console.log(`[raya:chat] session rebuilt conversation=${conversationId} reason=${reason}`)
-    }
-  }
-
-  /**
-   * 变更生效后：先让受影响的 Chief 会话按新编制重置，再把系统通知写进
-   * 原团队 / 目标团队 Chief 与 Main bot。通知绝不写进用户与成员的直达会话。
+   * 变更生效后：先按「实际改变了谁的工具集或角色」重建受影响会话，再把系统通知
+   * 写进原团队 / 目标团队 Chief 与 Main bot。通知绝不写进用户与成员的直达会话。
    */
   async handleProposalApplied(payload: ProposalPayload, applied: AppliedProposal): Promise<void> {
     if (payload.kind === 'model_settings') {
-      // 已打开的会话立即切换模型；不重置会话，聊天历史与通知保持不变。
+      // 已打开的会话立即切换模型；不重建会话，聊天历史与通知保持不变。
       await this.applyModelToLiveServices().catch((error: unknown) => {
         console.error('[raya:chat] apply model settings to live sessions failed', error)
       })
       return
     }
-    // 应用类变更只重建受影响的 bot：开通 / 取消看目标 bot，登记更新看所有仍开通该应用的 bot。
-    if (payload.kind === 'grant_app' || payload.kind === 'revoke_app') {
-      await this.rebuildSessionsForBots(
-        [payload.input.botId],
-        '应用开通关系已变更，会话已按新工具重建。'
-      )
-    } else if (payload.kind === 'create_app' || payload.kind === 'update_app') {
-      await this.rebuildSessionsForBots(
-        this.activeGrantBotIds(payload.input.appId),
-        '应用登记已变更，会话已按新工具重建。'
-      )
+
+    const affectedBotIds = this.botsWhoseRoleOrToolsChange(
+      payload,
+      applied.affectedOrganizationIds
+    )
+    if (affectedBotIds.size > 0) {
+      await this.rebuildSessionsForBots(affectedBotIds, rebuildReasonFor(payload))
     }
-    // 新一类的成员 / 团队管理不重置 Chief 会话：系统通知要留在窗口里，
-    // 不能因为编制变化把已经送达的告知清掉。原有 bot / 团队修改流程保持重置。
-    const resetsSession = [
-      'create_bot',
-      'update_bot',
-      'delete_bot',
-      'create_organization',
-      'update_organization'
-    ].includes(payload.kind)
-    if (resetsSession) {
-      const reason =
-        payload.kind === 'update_organization'
-          ? '团队配置已更新，Chief 会话已重置。'
-          : '团队成员或 bot 配置已更新，Chief 会话已重置。'
-      await Promise.all(
-        applied.affectedOrganizationIds.map((organizationId) =>
-          this.resetOrganizationChief(organizationId, reason).catch((error: unknown) => {
-            console.error(
-              `[raya:chat] reset chief session failed organization=${organizationId}`,
-              error
-            )
-          })
-        )
-      )
-    }
+    // 删除类变更会让团队 / 任务从库里消失：挂在它们下面的会话不能再沿用旧角色。
+    await this.discardSessionsOfVanishedSubjects()
+
     for (const notice of applied.notices) {
       this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
     }
+  }
+
+  /**
+   * 语义判定：这次变更是否改变了某个 bot 的**工具集或角色**，返回需要在下次创建时
+   * 拿到新工具 / 新角色的 botId。空集表示与任何 bot 的工具、角色都无关。
+   *
+   * 两类来源：
+   * - 应用开通 / 登记 → 工具集变了；
+   * - 团队与成员结构 → 谁是 Chief、谁属于哪个团队变了（角色与名册）。
+   *
+   * 不要把这里改回 kind 白名单：新增 proposal kind 时，先问「它改谁的角色或工具集」，
+   * 再决定要不要在这里加分支；忘了加时下面的 default 会告警。
+   */
+  private botsWhoseRoleOrToolsChange(
+    payload: ProposalPayload,
+    affectedOrganizationIds: string[]
+  ): Set<string> {
+    const affected = new Set<string>()
+    const addChiefOf = (organizationId: string | null): void => {
+      if (!organizationId) return
+      const chief = this.repo
+        .getOrganization(organizationId)
+        ?.bots.find((bot) => bot.isChief)
+      if (chief) affected.add(chief.id)
+    }
+    const addChiefsOf = (organizationIds: Iterable<string>): void => {
+      for (const organizationId of organizationIds) addChiefOf(organizationId)
+    }
+
+    switch (payload.kind) {
+      case 'grant_app':
+      case 'revoke_app':
+        // 工具集变化：只有被开通 / 取消的那一个 bot。
+        affected.add(payload.input.botId)
+        return affected
+      case 'create_app':
+      case 'update_app':
+        // 登记变化：仍开通该应用的每个 bot 都要换成新清单对应的工具。
+        for (const botId of this.activeGrantBotIds(payload.input.appId)) affected.add(botId)
+        return affected
+      case 'create_bot':
+        // 新 bot 还没有会话；只有接收它的团队 Chief 名册变了。
+        addChiefOf(payload.input.organizationId ?? this.repo.getCurrentOrganizationId())
+        return affected
+      case 'update_bot':
+        // 被改的 bot 本身（职责、团队归属）与它现在所属团队的 Chief。
+        affected.add(payload.input.botId)
+        addChiefOf(this.repo.getBot(payload.input.botId)?.organizationId ?? null)
+        addChiefsOf(affectedOrganizationIds)
+        return affected
+      case 'delete_bot':
+        // 被删除的 bot 丢弃自己的会话；原团队 Chief 名册变了。
+        affected.add(payload.input.botId)
+        addChiefsOf(affectedOrganizationIds)
+        return affected
+      case 'update_organization': {
+        // 换 Chief、增删成员：整个团队的每个人都换了角色或名册。
+        const organization = this.repo.getOrganization(payload.input.organizationId)
+        for (const bot of organization?.bots ?? []) affected.add(bot.id)
+        addChiefsOf(affectedOrganizationIds)
+        return affected
+      }
+      case 'move_member':
+        // 成员换了团队；原团队与目标团队的 Chief 名册都变了。
+        affected.add(payload.input.botId)
+        addChiefsOf([payload.input.toOrganizationId, ...affectedOrganizationIds])
+        return affected
+      case 'copy_member':
+        // 复制出来的是新 bot，没有旧会话；只有目标团队 Chief 名册变了。
+        addChiefOf(payload.input.toOrganizationId)
+        return affected
+      case 'delete_member':
+        // 被删除的成员丢弃自己的会话；原团队 Chief 名册变了。
+        affected.add(payload.input.botId)
+        addChiefsOf(affectedOrganizationIds)
+        return affected
+      case 'create_organization':
+      case 'copy_organization':
+        // 新团队里的 bot 都还没有会话，现役 bot 的角色没有变化。
+        return affected
+      case 'delete_organization':
+        // 团队的 bot 随团队一起消失，没有可重建的会话；
+        // 遗留的 Chief / 任务会话由 discardSessionsOfVanishedSubjects 丢弃。
+        return affected
+      default: {
+        const unknownKind = (payload as { kind: string }).kind
+        console.warn(
+          `[raya:chat] unknown proposal kind=${unknownKind}：没有安排会话重建。` +
+            '新增 kind 时请确认它是否会改变某个 bot 的工具集或角色，再补一个分支。'
+        )
+        return affected
+      }
+    }
+  }
+
+  /**
+   * 按 bot 重建会话：工具列表是会话创建时的一次性快照，只重置底层 session 不够，
+   * 必须丢弃整个服务。正在生成的会话不打断，等这一轮结束后自动补一次。
+   */
+  async rebuildSessionsForBots(botIds: Iterable<string>, reason: string): Promise<void> {
+    const targets = new Set(Array.from(botIds).filter((botId) => Boolean(botId)))
+    if (targets.size === 0) return
+
+    for (const [conversationId, service] of Array.from(this.services.entries())) {
+      const botId = this.botIdForConversation(conversationId)
+      if (!botId || !targets.has(botId)) continue
+      await this.rebuildSession(conversationId, service, botId, reason)
+    }
+  }
+
+  /** 丢弃所有指向已不存在的团队 / 任务的会话服务；团队或任务删除后必须调用。 */
+  private async discardSessionsOfVanishedSubjects(): Promise<void> {
+    for (const [conversationId, service] of Array.from(this.services.entries())) {
+      if (!conversationSubjectVanished(this.repo, conversationId)) continue
+      await this.rebuildSession(conversationId, service, null, '目标团队或任务已删除，会话已丢弃。')
+    }
+  }
+
+  /** 单个会话的重建：空闲就现在做，正在生成就排队，等它的回合结束再来。 */
+  private async rebuildSession(
+    conversationId: string,
+    service: ConversationService,
+    botId: string | null,
+    reason: string
+  ): Promise<void> {
+    const phase = service.getState().phase
+    if (phase === 'streaming' || phase === 'cancelling') {
+      this.deferredRebuilds.set(conversationId, {
+        service,
+        botId,
+        reason,
+        attempts: this.deferredRebuilds.get(conversationId)?.attempts ?? 0
+      })
+      console.warn(
+        `[raya:chat] defer session rebuild conversation=${conversationId} bot=${botId ?? 'none'} reason=busy phase=${phase} retry=after-turn`
+      )
+      return
+    }
+
+    this.deferredRebuilds.delete(conversationId)
+    // 会话可能已经被换掉：只丢弃当初记下的那个实例，避免重复重建。
+    if (this.services.get(conversationId) !== service) return
+    this.services.delete(conversationId)
+    await service.close().catch((error: unknown) => {
+      console.error(
+        `[raya:chat] close session for rebuild failed conversation=${conversationId}`,
+        error
+      )
+    })
+    console.log(`[raya:chat] session rebuilt conversation=${conversationId} reason=${reason}`)
+  }
+
+  /**
+   * 一次生成结束（完成 / 取消 / 失败）后的补做入口。
+   * 每次回合结束最多补一次，不会在原地循环：仍然 busy 就继续等下一个回合。
+   */
+  private handleRunSettled(conversationId: string): void {
+    if (!this.deferredRebuilds.has(conversationId)) return
+    // 让 finishRun / drainInternalQueue 先跑完，再决定是否重建。
+    queueMicrotask(() => {
+      void this.retryDeferredRebuild(conversationId)
+    })
+  }
+
+  private async retryDeferredRebuild(conversationId: string): Promise<void> {
+    const pending = this.deferredRebuilds.get(conversationId)
+    if (!pending) return
+    if (this.services.get(conversationId) !== pending.service) {
+      // 会话已经被换掉，这次推迟已经没有意义。
+      this.deferredRebuilds.delete(conversationId)
+      return
+    }
+
+    const phase = pending.service.getState().phase
+    if (phase === 'streaming' || phase === 'cancelling') {
+      pending.attempts += 1
+      if (pending.attempts < MAX_DEFERRED_SESSION_REBUILDS) {
+        console.warn(
+          `[raya:chat] session rebuild still waiting: 回合结束后仍 busy conversation=${conversationId} bot=${pending.botId ?? 'none'} attempts=${pending.attempts}/${MAX_DEFERRED_SESSION_REBUILDS} phase=${phase}`
+        )
+        return
+      }
+      this.deferredRebuilds.delete(conversationId)
+      console.warn(
+        `[raya:chat] session rebuild abandoned: 已放弃 conversation=${conversationId} bot=${pending.botId ?? 'none'} attempts=${pending.attempts}/${MAX_DEFERRED_SESSION_REBUILDS} phase=${phase}。` +
+          '该会话仍在用旧工具 / 旧角色，直到下一次新对话。'
+      )
+      return
+    }
+
+    await this.rebuildSession(conversationId, pending.service, pending.botId, pending.reason)
   }
 
   /** 取消生成时释放该会话关联的待确认变更。 */
@@ -285,6 +435,7 @@ export class ConversationManager {
   }
 
   async closeAll(): Promise<void> {
+    this.deferredRebuilds.clear()
     const services = Array.from(this.services.values())
     this.services.clear()
     await Promise.all(
@@ -955,6 +1106,8 @@ export class ConversationManager {
     try {
       const service = await promise
       this.services.set(conversationId, service)
+      // 新服务已经是按最新工具 / 角色装配的，旧的推迟重建就没有意义了。
+      this.deferredRebuilds.delete(conversationId)
       return service
     } finally {
       this.creating.delete(conversationId)
@@ -1059,7 +1212,8 @@ export class ConversationManager {
         persistSession: true,
         ...persisted,
         ...this.modelOptionsFor(mainBot.id),
-        onCancel: () => this.cancelPendingFor(conversationId)
+        onCancel: () => this.cancelPendingFor(conversationId),
+        onRunSettled: () => this.handleRunSettled(conversationId)
       })
       console.log(
         `[raya:chat] main bot service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${toolNames.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
@@ -1111,7 +1265,8 @@ export class ConversationManager {
         persistSession: true,
         ...persisted,
         ...this.modelOptionsFor(appDevBot.id),
-        onCancel: () => this.cancelPendingFor(conversationId)
+        onCancel: () => this.cancelPendingFor(conversationId),
+        onRunSettled: () => this.handleRunSettled(conversationId)
       })
       console.log(
         `[raya:chat] app dev service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${toolNames.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
@@ -1168,7 +1323,8 @@ export class ConversationManager {
       persistSession: true,
       ...persisted,
       ...this.modelOptionsFor(chief.id),
-      onCancel: () => this.cancelPendingFor(conversationId)
+      onCancel: () => this.cancelPendingFor(conversationId),
+      onRunSettled: () => this.handleRunSettled(conversationId)
     })
     console.log(
       `[raya:chat] chief service created organization=${organization.id} chief=${chief.id} tools=${toolNames.join(',')} workspace=${workspaceDir} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
@@ -1280,6 +1436,7 @@ export class ConversationManager {
         this.tasks.addMessage(task.id, message)
       },
       onRunSettled: (result) => {
+        this.handleRunSettled(conversationId)
         this.handleTaskRunSettled(task.id, result)
       }
     })
