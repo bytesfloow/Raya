@@ -309,6 +309,7 @@ export function createManageAppAccessTool(options: AppToolOptions): unknown {
       '按 bot 开通（action=grant）或取消（action=revoke）一个应用，必填 app 与 bot。' +
       '注册关系逐个 bot 授予，不按角色自动共享。写操作先出确认卡片，用户确认后才写入，返回 status；' +
       'status="applied" 之前没有生效，status="rejected" 是用户拒绝而不是故障。' +
+      '同一时间全局只允许一张待确认卡片：已有待确认时本次调用立即失败并返回旧卡标题，不要声称可以并行出卡。' +
       '它只改开通关系，不新建应用、不改应用清单；提交自定义应用绑定用 manage_app（仅应用开发 bot）。',
     annotations: { destructiveHint: true },
     parameters: {

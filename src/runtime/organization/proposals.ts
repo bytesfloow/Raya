@@ -41,6 +41,23 @@ export type { ProposalPayload } from '../../shared/organization'
 /** 界面纸面确认框使用的提案会话标识；不出现在 Main bot 对话时间线里。 */
 export const UI_PROPOSAL_CONVERSATION_ID = '__ui_confirm__'
 
+/**
+ * 全局只保留一张待确认卡片：已有 pending 时新的提案立即失败。
+ * code 是稳定错误码（会出现在工具结果的 details.error 里），文案给人看。
+ */
+export class ProposalConflictError extends Error {
+  readonly code = 'proposal_pending_conflict'
+
+  constructor(readonly pending: { id: string; title: string } | null) {
+    super(
+      pending
+        ? `已有待确认的变更「${pending.title}」（${pending.id}），请先在确认面板确认或取消它，再发起新的变更。系统同一时间只保留一张确认卡片，不会并行出卡。`
+        : '已有待确认的变更，请先在确认面板处理它，再发起新的变更。系统同一时间只保留一张确认卡片。'
+    )
+    this.name = 'ProposalConflictError'
+  }
+}
+
 export interface AppliedProposal {
   affectedOrganizationIds: string[]
   notices: SystemNotice[]
@@ -236,7 +253,12 @@ export class ProposalService {
 
   private createPending(payload: ProposalPayload, conversationId: string): PendingProposal {
     if (this.pending.size > 0) {
-      throw new Error('已有待确认的变更，请先在确认面板处理它，再发起新的变更。')
+      const existing = Array.from(this.pending.values())[0]
+      console.warn(
+        `[raya:org] propose rejected: pending exists id=${existing.view.id} title=${existing.view.title} incoming kind=${payload.kind}`
+      )
+      // 不排队、不延迟重试：立即以结构化错误返回当前 pending 的标题，调用方据此提示去处理。
+      throw new ProposalConflictError({ id: existing.view.id, title: existing.view.title })
     }
 
     const preview = this.buildPreview(payload)
