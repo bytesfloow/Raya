@@ -785,6 +785,65 @@ async function main(): Promise<void> {
         `chiefConversation=${repo.getConversation(`chief:${doomedTeam.id}`) !== null}`
     )
 
+    /* -------- 11. BUG-NAV-2：删光业务团队后快照正常、重启不重建最小团队 -------- */
+    for (const team of repo.listOrganizations().filter((item) => !item.isSystem)) {
+      await call('manage_team', { action: 'delete', team: team.name }, 'confirm')
+    }
+    let emptySnapshotError: string | null = null
+    let emptySnapshotCurrent: string | null = 'unset'
+    let emptySnapshotTeams: string = 'unset'
+    try {
+      const emptySnapshot = repo.getSnapshotBase()
+      emptySnapshotCurrent = emptySnapshot.currentOrganizationId
+      emptySnapshotTeams = emptySnapshot.organizations.map((item) => item.name).join(',')
+    } catch (error) {
+      emptySnapshotError = error instanceof Error ? error.message : String(error)
+    }
+    record(
+      'step11-delete-last-team-keeps-snapshot-usable',
+      emptySnapshotError === null &&
+        emptySnapshotCurrent === null &&
+        repo.listOrganizations().every((item) => item.isSystem),
+      `error=${emptySnapshotError ?? '(none)'} current=${String(emptySnapshotCurrent)} teams=${emptySnapshotTeams}`
+    )
+
+    await repo.close()
+    const reopened = createOrganizationRepository(DB_PATH)
+    await reopened.open()
+    const afterRestart = reopened.getSnapshotBase()
+    record(
+      'step11-restart-does-not-reseed-minimal-team',
+      afterRestart.organizations.every((item) => item.isSystem) &&
+        afterRestart.currentOrganizationId === null,
+      `teams=${afterRestart.organizations.map((item) => item.name).join(',')} ` +
+        `current=${String(afterRestart.currentOrganizationId)}`
+    )
+    const revivedTeam = reopened.createOrganization({
+      name: '空团队之后新建的团队',
+      description: '回归：删光团队后仍可新建并切过去',
+      newChief: { name: '新建首席', title: '总指挥', responsibilities: '重建团队' }
+    })
+    const afterCreate = reopened.getSnapshotBase()
+    record(
+      'step11-create-team-after-empty-state',
+      afterCreate.currentOrganizationId === revivedTeam.id &&
+        afterCreate.organizations.some((item) => item.id === revivedTeam.id),
+      `created=${revivedTeam.id} current=${String(afterCreate.currentOrganizationId)}`
+    )
+    let secondDeleteError: string | null = null
+    try {
+      reopened.deleteOrganization({ organizationId: revivedTeam.id })
+    } catch (error) {
+      secondDeleteError = error instanceof Error ? error.message : String(error)
+    }
+    const afterSecondDelete = reopened.getSnapshotBase()
+    record(
+      'step11-delete-again-keeps-snapshot-usable',
+      secondDeleteError === null && afterSecondDelete.currentOrganizationId === null,
+      `error=${secondDeleteError ?? '(none)'} current=${String(afterSecondDelete.currentOrganizationId)}`
+    )
+    await reopened.close()
+
     await writeFile(
       join(OUTPUT_DIR, 'evidence.json'),
       JSON.stringify({ orgAdminTools: names, chiefTools: chiefNames, checks, flow: evidence }, null, 2),

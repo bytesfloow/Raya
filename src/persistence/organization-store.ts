@@ -80,10 +80,11 @@ export function organizationExists(db: DatabaseSync, organizationId: string): bo
   return Boolean(row)
 }
 
-export function firstOrganizationId(db: DatabaseSync): string | null {
+/** 第一个业务团队；没有业务团队时返回 null（系统团队不可切换，不能当回退）。 */
+export function firstBusinessOrganizationId(db: DatabaseSync): string | null {
   const row = db
     .prepare(
-      'SELECT id FROM organizations ORDER BY is_system ASC, is_default DESC, created_at ASC LIMIT 1'
+      'SELECT id FROM organizations WHERE is_system = 0 ORDER BY is_default DESC, created_at ASC LIMIT 1'
     )
     .get() as { id: string } | undefined
   return row ? row.id : null

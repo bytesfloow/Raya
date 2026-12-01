@@ -289,13 +289,17 @@ function seedOfficialApp(db: DatabaseSync): void {
 }
 
 function seedIfNeeded(db: DatabaseSync): void {
+  // 只在真正首次初始化（库里还没有任何团队）时种最小团队。
+  // 用户把业务团队删光后重启，不得又自动建回一个。
+  const hadAnyOrganization = Boolean(
+    db.prepare('SELECT 1 AS found FROM organizations LIMIT 1').get() as
+      | { found: number }
+      | undefined
+  )
   seedSystemTeam(db)
   seedAppDevBot(db)
 
-  const businessCount = db
-    .prepare('SELECT COUNT(*) AS count FROM organizations WHERE is_system = 0')
-    .get() as { count: number }
-  if (businessCount.count > 0) return
+  if (hadAnyOrganization) return
   seedMinimalTeam(db)
 }
 

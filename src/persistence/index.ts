@@ -92,7 +92,8 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       const storedOrg = orgs.getOrganization(db, stored)
       if (storedOrg && !storedOrg.isSystem) return stored
     }
-    const fallbackId = orgs.firstOrganizationId(db)
+    // 没有任何业务团队时保持 null：界面显示「还没有团队」，而不是回退到系统团队后报错。
+    const fallbackId = orgs.firstBusinessOrganizationId(db)
     if (!fallbackId) return null
     this.setCurrentOrganization(fallbackId)
     return fallbackId
