@@ -71,6 +71,12 @@ async function main(): Promise<void> {
     internals.keyCache[provider.id] = 'fixture-encrypted-value'
     internals.plainKeys[provider.id] = 'fixture-plain-value'
     internals.catalogCache = null
+    // 有密钥之后才能被选为默认（BUG-SET-3 的语义）。
+    await modelSettings.applyOperation({
+      kind: 'set_default',
+      providerId: provider.id,
+      modelId
+    })
 
     const configuredView = modelSettings.getView()
     record(

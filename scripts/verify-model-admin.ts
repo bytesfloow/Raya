@@ -152,6 +152,19 @@ async function main(): Promise<void> {
     const firstModelIds = [first.models[0].id, first.models[1].id]
     const secondModelId = second.models[0].id
 
+    // 测试注入口：这两家供应商必须「有密钥」才能被选为默认（BUG-SET-3）。
+    // 这里只写内存里的加密串，不碰密钥文件、不引入真实明文凭据。
+    const internals = modelSettings as unknown as {
+      keyCache: Record<string, string>
+      plainKeys: Record<string, string>
+      catalogCache: unknown
+    }
+    for (const provider of [first, second]) {
+      internals.keyCache[provider.id] = 'fixture-encrypted-value'
+      internals.plainKeys[provider.id] = 'fixture-plain-value'
+    }
+    internals.catalogCache = null
+
     await modelSettings.applyOperation({
       kind: 'bind_provider',
       providerId: first.id,

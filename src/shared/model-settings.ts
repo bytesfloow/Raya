@@ -33,6 +33,10 @@ export interface ModelCandidate extends ModelRef {
   modelName: string
   /** 形如「DeepSeek / DeepSeek V4 Pro」。 */
   label: string
+  /** Raya 是否保存了这家供应商的密钥（只暴露布尔）。 */
+  keyConfigured: boolean
+  /** 是否真的可用：不需要密钥，或已经有 Raya / 本机 PI 的凭据。 */
+  available: boolean
 }
 
 /** 界面看到的已绑定供应商：只有布尔状态，没有密钥明文。 */
@@ -40,7 +44,10 @@ export interface BoundProviderView extends BoundProvider {
   name: string
   abbr: string
   keyRequired: boolean
+  /** Raya 是否保存了密钥。 */
   keyConfigured: boolean
+  /** 是否可用于生效（Raya 密钥或本机 PI 凭据）。 */
+  available: boolean
   preselectedModels: Array<{ id: string; name: string }>
   /** 本机目录中该供应商支持的全部模型，用于编辑页勾选。 */
   models: Array<{ id: string; name: string }>
@@ -57,6 +64,8 @@ export interface ModelSettingsView extends ModelSettingsData {
   boundProviders: BoundProviderView[]
   candidates: ModelCandidate[]
   keyConfigured: Record<string, boolean>
+  /** 当前生效的默认模型是否可用；false 表示这家供应商已经没有密钥。 */
+  defaultAvailable: boolean
   /** false 表示尚未保存过，完全沿用本机 PI 的默认模型。 */
   customized: boolean
 }

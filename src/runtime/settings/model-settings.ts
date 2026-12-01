@@ -94,6 +94,11 @@ class PiSnapshotCredentialStore implements CredentialStore {
     return value ? { ...value } : undefined
   }
 
+  /** 同步判断本机 PI 是否已为这家供应商配置凭据；只返回布尔，不读明文。 */
+  hasCredential(providerId: string): boolean {
+    return this.credentials.has(providerId)
+  }
+
   async list(_options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
     return Array.from(this.credentials.entries()).map(([providerId, credential]) => ({
       providerId,
@@ -402,11 +407,27 @@ export class ModelSettingsService {
     return (key ?? '').trim().length === 0
   }
 
+  /**
+   * 这家供应商的模型现在能不能真的调用：不需要密钥，或已有 Raya / 本机 PI 的凭据。
+   * 模型可用性以它为准，未配置密钥的供应商不得成为生效默认。
+   */
+  isProviderAvailable(providerId: string): boolean {
+    const provider = this.providerById(providerId)
+    if (!provider) return false
+    if (!provider.keyRequired) return true
+    if (this.hasRayaKey(providerId)) return true
+    if (this.getPlainKey(providerId)) return true
+    return this.piAuth instanceof PiSnapshotCredentialStore
+      ? this.piAuth.hasCredential(providerId)
+      : false
+  }
+
   private candidatesFrom(boundProviders: BoundProvider[]): ModelCandidate[] {
     const out: ModelCandidate[] = []
     for (const bound of boundProviders) {
       const provider = this.providerById(bound.providerId)
       if (!provider) continue
+      const available = this.isProviderAvailable(provider.id)
       for (const modelId of bound.preselected) {
         const model = provider.models.find((item) => item.id === modelId)
         if (!model) continue
@@ -415,29 +436,42 @@ export class ModelSettingsService {
           modelId: model.id,
           providerName: provider.name,
           modelName: model.name,
-          label: `${provider.name} / ${model.name}`
+          label: `${provider.name} / ${model.name}`,
+          keyConfigured: this.hasRayaKey(provider.id),
+          available
         })
       }
     }
     return out
   }
 
-  /** 兜底清理：默认 / 覆盖若不在候选池里，退回第一项或系统默认。 */
+  /**
+   * 兜底清理：默认 / 覆盖若不在候选池或已经不可用，回落到第一项可用候选；
+   * 一项可用的都没有时清空默认（沿用本机 PI 默认），而不是静默指向必然失败的供应商。
+   */
   private ensureValidity(): void {
     const options = this.candidatesFrom(this.cachedSettings.boundProviders)
+    const available = options.filter((item) => item.available)
     const labels = new Set(options.map((item) => `${item.providerId}\u0000${item.modelId}`))
+    const availableLabels = new Set(
+      available.map((item) => `${item.providerId}\u0000${item.modelId}`)
+    )
     const keyOf = (ref: ModelRef): string => `${ref.providerId}\u0000${ref.modelId}`
     const defaultRef: ModelRef = {
       providerId: this.cachedSettings.defaultProviderId,
       modelId: this.cachedSettings.defaultModelId
     }
-    if (!defaultRef.providerId || !labels.has(keyOf(defaultRef))) {
-      const first = options[0]
+    const defaultIsUsable = availableLabels.has(keyOf(defaultRef))
+    if (!defaultRef.providerId || !labels.has(keyOf(defaultRef)) || !defaultIsUsable) {
+      const first = available[0] ?? (defaultRef.providerId && labels.has(keyOf(defaultRef))
+        ? options.find((item) => keyOf(item) === keyOf(defaultRef))
+        : undefined)
       this.cachedSettings.defaultProviderId = first?.providerId ?? ''
       this.cachedSettings.defaultModelId = first?.modelId ?? ''
     }
     for (const [botId, ref] of Object.entries(this.cachedSettings.overrides)) {
-      if (!labels.has(keyOf(ref))) delete this.cachedSettings.overrides[botId]
+      // 覆盖落到不可用供应商时改为「使用系统默认」，界面上可见地失效。
+      if (!availableLabels.has(keyOf(ref))) delete this.cachedSettings.overrides[botId]
     }
   }
 
@@ -459,6 +493,7 @@ export class ModelSettingsService {
       const provider = catalog.providers.find((item) => item.id === bound.providerId)
       const configured = Boolean(this.keyCache[bound.providerId])
       keyConfigured[bound.providerId] = configured
+      const available = this.isProviderAvailable(bound.providerId)
       return {
         providerId: bound.providerId,
         preselected: [...bound.preselected],
@@ -466,18 +501,28 @@ export class ModelSettingsService {
         abbr: abbrFor(bound.providerId, provider?.name ?? bound.providerId),
         keyRequired: provider?.keyRequired ?? false,
         keyConfigured: configured,
+        available,
         preselectedModels: (provider?.models ?? [])
           .filter((model) => bound.preselected.includes(model.id))
           .map((model) => ({ id: model.id, name: model.name })),
         models: (provider?.models ?? []).map((model) => ({ id: model.id, name: model.name }))
       }
     })
+    const candidates = this.candidatesFrom(settings.boundProviders)
+    const defaultCandidate = candidates.find(
+      (item) =>
+        item.providerId === settings.defaultProviderId && item.modelId === settings.defaultModelId
+    )
     return {
       ...settings,
       overrides: { ...settings.overrides },
       boundProviders,
-      candidates: this.candidatesFrom(settings.boundProviders),
+      candidates,
       keyConfigured,
+      // 未自定义默认时完全沿用本机 PI，不存在「不可用」问题。
+      defaultAvailable: settings.defaultProviderId
+        ? Boolean(defaultCandidate?.available)
+        : true,
       customized: Boolean(settings.defaultProviderId && settings.defaultModelId)
     }
   }
@@ -602,12 +647,20 @@ export class ModelSettingsService {
       }
     }
     const assertCandidate = (providerId: string, modelId: string): void => {
-      const inPool = this.candidatesFrom(this.cachedSettings.boundProviders).some(
+      const candidate = this.candidatesFrom(this.cachedSettings.boundProviders).find(
         (item) => item.providerId === providerId && item.modelId === modelId
       )
-      if (!inPool) {
+      if (!candidate) {
         throw new Error(
           `「${this.providerName(providerId)} / ${this.modelName(providerId, modelId)}」不在已预选模型里。`
+        )
+      }
+      // 未配置密钥的供应商不得成为生效默认 / 覆盖：先在设置里填密钥。
+      if (!candidate.available) {
+        throw new Error(
+          `「${this.providerName(providerId)} / ${this.modelName(providerId, modelId)}」现在不可用：` +
+            `「${this.providerName(providerId)}」还没有配置密钥（或凭据已失效）。` +
+            '请先在「设置 → 供应商」填写这家供应商的密钥，再选择它的模型。'
         )
       }
     }
@@ -793,6 +846,11 @@ export class ModelSettingsService {
   /** 唯一生效入口：校验通过后写状态 / 密钥。UI 与 Main bot 都走这里。 */
   async applyOperation(op: ModelSettingsOperation): Promise<string> {
     this.validateOperation(op)
+    const previousDefault = {
+      providerId: this.cachedSettings.defaultProviderId,
+      modelId: this.cachedSettings.defaultModelId
+    }
+    const previousOverrideCount = Object.keys(this.cachedSettings.overrides).length
     let keys = { ...this.keyCache }
     let plainKeys = { ...this.plainKeys }
     let keyChanged = false
@@ -858,19 +916,51 @@ export class ModelSettingsService {
       else delete overrides[op.botId]
     }
 
-    this.commit({
-      ...this.cachedSettings,
-      boundProviders: bound,
-      overrides,
-      updatedAt: new Date().toISOString()
-    })
+    // 先落到密钥缓存与文件，再 commit：否则 ensureValidity 会拿旧密钥判断可用性，
+    // 移除密钥后的回落 / 失效会被它自己挡掉。
     if (keyChanged) {
       this.writeKeyFile(keys)
       this.keyCache = keys
       this.plainKeys = plainKeys
       this.catalogCache = null
     }
-    return this.describeOperationResult(op)
+    this.commit({
+      ...this.cachedSettings,
+      boundProviders: bound,
+      overrides,
+      updatedAt: new Date().toISOString()
+    })
+    const result = this.describeOperationResult(op)
+    if (op.kind !== 'remove_key' && op.kind !== 'remove_provider') return result
+    // 密钥移除后默认 / 覆盖可能已经回落：把变化写进结果，界面与用户都能看见。
+    const next = this.cachedSettings
+    const defaultChanged =
+      previousDefault.providerId !== next.defaultProviderId ||
+      previousDefault.modelId !== next.defaultModelId
+    const overridesDropped = previousOverrideCount - Object.keys(next.overrides).length
+    const notes: string[] = []
+    if (defaultChanged) {
+      notes.push(
+        next.defaultProviderId
+          ? `默认模型已回落到「${this.providerName(next.defaultProviderId)} / ${this.modelName(
+              next.defaultProviderId,
+              next.defaultModelId
+            )}」。`
+          : '没有可用的默认模型：已回落到本机 PI 默认，请到「设置 → 模型」重新选择。'
+      )
+    }
+    if (!defaultChanged && next.defaultProviderId && !this.getView().defaultAvailable) {
+      notes.push(
+        `默认模型「${this.providerName(next.defaultProviderId)} / ${this.modelName(
+          next.defaultProviderId,
+          next.defaultModelId
+        )}」现在不可用：请到「设置 → 模型」改用其他模型，或补上这家供应商的密钥。`
+      )
+    }
+    if (overridesDropped > 0) {
+      notes.push(`有 ${overridesDropped} 个 bot 的模型覆盖已回到「使用系统默认」。`)
+    }
+    return notes.length > 0 ? `${result}${notes.join('')}` : result
   }
 
   private describeOperationResult(op: ModelSettingsOperation): string {
@@ -1074,7 +1164,12 @@ export class ModelSettingsService {
         keyConfigured: item.keyConfigured,
         preselected: item.preselected
       })),
-      candidates: view.candidates.map((item) => item.label),
+      candidates: view.candidates.map((item) => ({
+        label: item.label,
+        keyConfigured: item.keyConfigured,
+        available: item.available
+      })),
+      defaultAvailable: view.defaultAvailable,
       providers: catalog.providers.map((item) => ({
         id: item.id,
         name: item.name,
