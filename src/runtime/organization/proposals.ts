@@ -6,7 +6,7 @@
  * 并把结果返回给模型。
  */
 import { randomUUID } from 'node:crypto'
-import { MAIN_CONVERSATION_ID, isTaskConversationId } from '../../shared/chat'
+import { MAIN_CONVERSATION_ID, chiefConversationId, isTaskConversationId } from '../../shared/chat'
 import type {
   BotRecord,
   CopyMemberInput,
@@ -276,6 +276,10 @@ export class ProposalService {
   private readonly blockedTasks = new Map<string, { id: string; title: string }>()
   /** 任务会话 + 变更载荷的幂等键：同一任务同一变更只成功出卡一次。 */
   private readonly appliedChanges = new Map<string, string>()
+  /** 原始会话 id → 展示会话 id；任务会话的归属在运行期不会变，算一次即可。 */
+  private readonly presentedIds = new Map<string, string>()
+  /** 应用正在退出：待确认卡留在库里等重启恢复，不能在关闭会话的 abort 里静默取消。 */
+  private shuttingDown = false
 
   constructor(
     private readonly repo: OrganizationRepository,
@@ -291,11 +295,64 @@ export class ProposalService {
   }
 
   getPendingViews(): ProposalView[] {
-    return Array.from(this.pending.values()).map((entry) => cloneProposal(entry.view))
+    return Array.from(this.pending.values()).map((entry) =>
+      cloneProposal(this.presented(entry.view))
+    )
   }
 
   getRecentViews(): ProposalView[] {
-    return this.recent.map(cloneProposal)
+    return this.recent.map((view) => cloneProposal(this.presented(view)))
+  }
+
+  /**
+   * 提案卡片的展示会话必须是用户能打开并操作的会话（NEW-A）。
+   * 委派任务（task:*）里发起的组织 / 应用 / 模型变更，卡片挂回派发者的用户会话
+   * （Main / 应用开发 / 团队 Chief），不再只存在于没有界面入口的后台任务会话里。
+   * 只改展示与冲突提示用的会话 id；SQLite 里仍保存原始任务会话，用于重启后的幂等重建。
+   */
+  private presented(view: ProposalView): ProposalView {
+    const conversationId = this.presentedConversationId(view.conversationId)
+    return conversationId === view.conversationId ? view : { ...view, conversationId }
+  }
+
+  private presentedConversationId(conversationId: string): string {
+    if (!isTaskConversationId(conversationId)) return conversationId
+    const cached = this.presentedIds.get(conversationId)
+    if (cached !== undefined) return cached
+    const resolved = this.resolvePresentedConversationId(conversationId, 0)
+    this.presentedIds.set(conversationId, resolved)
+    return resolved
+  }
+
+  private resolvePresentedConversationId(conversationId: string, depth: number): string {
+    if (!isTaskConversationId(conversationId) || depth > 8) return conversationId
+    const task = this.repo.getTaskByConversation(conversationId)
+    if (!task) return conversationId
+    if (task.dispatcherKind === 'user') {
+      // 用户自己开的直达会话在侧栏有入口；执行者已被删除时会话不可进入，退回 Main。
+      const organization = this.repo.getOrganization(task.organizationId)
+      const openable = organization?.bots.some((bot) => bot.id === task.executorBotId)
+      return openable ? conversationId : MAIN_CONVERSATION_ID
+    }
+    const dispatcher = task.dispatcherBotId ? this.repo.getBot(task.dispatcherBotId) : null
+    if (dispatcher?.isMain) return MAIN_CONVERSATION_ID
+    if (dispatcher && dispatcher.id === APP_DEV_BOT_ID) return APP_DEV_CONVERSATION_ID
+    const organization = this.repo.getOrganization(task.organizationId)
+    const chief = organization?.bots.find((bot) => bot.isChief)
+    if (chief && chief.id === task.dispatcherBotId) {
+      return chiefConversationId(task.organizationId)
+    }
+    if (task.parentTaskId) {
+      const parent = this.repo.getTask(task.parentTaskId)
+      if (parent) return this.resolvePresentedConversationId(parent.conversationId, depth + 1)
+    }
+    // 派发者不是用户能直接对话的角色：退化为 Main，至少保证有一个可达的确认入口。
+    return MAIN_CONVERSATION_ID
+  }
+
+  /** 应用退出前调用：之后由会话关闭引起的 abort 不再把待确认卡写成「已取消」。 */
+  beginShutdown(): void {
+    this.shuttingDown = true
   }
 
   hasPending(): boolean {
@@ -312,6 +369,11 @@ export class ProposalService {
       entry.resolve = resolve
       if (signal) {
         const onAbort = (): void => {
+          // 退出应用会先关会话、再等关闭结束：这时把卡片写成「已取消」等于静默丢弃它。
+          if (this.shuttingDown) {
+            this.detachForRestart(entry)
+            return
+          }
           this.cancelOne(entry, '生成已取消，变更未生效。')
         }
         signal.addEventListener('abort', onAbort, { once: true })
@@ -382,7 +444,7 @@ export class ProposalService {
       throw new ProposalConflictError({
         id: existing.view.id,
         title: existing.view.title,
-        conversationId: existing.view.conversationId
+        conversationId: this.presentedConversationId(existing.view.conversationId)
       })
     }
 
@@ -416,6 +478,24 @@ export class ProposalService {
       `[raya:org] proposal pending id=${view.id} kind=${view.kind} title=${view.title}`
     )
     return entry
+  }
+
+  /**
+   * 只把待确认卡从内存里放下，不改库里的 status：重启后仍能作为待确认恢复，
+   * 用户还能确认 / 取消（NEW-A：pending 不得在关闭路径上静默消失）。
+   */
+  private detachForRestart(entry: PendingProposal): void {
+    if (entry.settled || entry.view.status !== 'pending') return
+    this.pending.delete(entry.view.id)
+    entry.detachAbort?.()
+    entry.detachAbort = null
+    this.settle(entry, {
+      status: 'cancelled',
+      message: '应用已退出，变更仍待确认。',
+      proposal: cloneProposal(entry.view),
+      isError: true
+    })
+    console.log(`[raya:org] proposal kept for restart id=${entry.view.id}`)
   }
 
   async confirm(proposalId: string): Promise<ProposalView> {
@@ -488,7 +568,7 @@ export class ProposalService {
       throw new ProposalConflictError({
         id: existing.view.id,
         title: existing.view.title,
-        conversationId: existing.view.conversationId
+        conversationId: this.presentedConversationId(existing.view.conversationId)
       })
     }
     // 重新校验当前数据；失败时保持 failed 状态，异常由调用方展示。
@@ -592,10 +672,14 @@ export class ProposalService {
    * （含待确认与历史卡），避免重启后幽灵卡片出现。
    */
   clearForConversation(conversationId: string): void {
-    const pending = Array.from(this.pending.values()).filter(
-      (entry) => entry.view.conversationId === conversationId
-    )
+    // 展示在 Main / 应用开发的卡片可能原始归属在任务会话里：两边都算该会话的卡片。
+    const belongs = (view: ProposalView): boolean =>
+      view.conversationId === conversationId ||
+      this.presentedConversationId(view.conversationId) === conversationId
+    const clearedConversations = new Set<string>([conversationId])
+    const pending = Array.from(this.pending.values()).filter((entry) => belongs(entry.view))
     for (const entry of pending) {
+      clearedConversations.add(entry.view.conversationId)
       if (entry.settled || entry.view.status !== 'pending') {
         this.pending.delete(entry.view.id)
         continue
@@ -613,13 +697,18 @@ export class ProposalService {
         isError: true
       })
     }
-    const kept = this.recent.filter((view) => view.conversationId !== conversationId)
+    const kept: ProposalView[] = []
     for (const view of this.recent) {
-      if (view.conversationId === conversationId) this.retryable.delete(view.id)
+      if (!belongs(view)) {
+        kept.push(view)
+        continue
+      }
+      this.retryable.delete(view.id)
+      clearedConversations.add(view.conversationId)
     }
     this.recent.length = 0
     this.recent.push(...kept)
-    this.repo.clearProposals(conversationId)
+    for (const id of clearedConversations) this.repo.clearProposals(id)
     this.emitSnapshot()
     console.log(`[raya:org] proposals cleared conversation=${conversationId}`)
   }

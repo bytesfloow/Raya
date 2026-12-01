@@ -734,6 +734,8 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
 
     case 'runtime-close': {
       // 待确认卡片已写入 SQLite；退出时不得取消或自动应用，重启后仍待用户确认。
+      // 关闭会话会 abort 正在等确认的工具调用，先标记退出，避免把卡片写成「已取消」。
+      proposals?.beginShutdown()
       await manager?.closeAll().catch((error: unknown) => {
         console.error('[raya:runtime] close all conversations failed', error)
       })
@@ -767,6 +769,8 @@ function errorText(error: unknown): string {
 
 function shutdown(reason: string): void {
   console.log(`[raya:runtime] shutdown reason=${reason}`)
+  // 与 runtime-close 同一语义：待确认卡不在退出路径上被静默取消。
+  proposals?.beginShutdown()
   const forceExit = setTimeout(() => process.exit(0), 1_500)
   forceExit.unref()
   void (manager?.closeAll() ?? Promise.resolve())

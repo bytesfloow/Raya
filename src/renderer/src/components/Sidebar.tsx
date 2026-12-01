@@ -13,11 +13,13 @@ import type {
   BotRecord,
   OrganizationSnapshot,
   OrganizationView,
+  ProposalView,
   TaskView
 } from '@shared/organization'
 import type { ActiveView } from '../App'
 import { formatSessionTime } from '../lib/format'
 import { businessOrganizations } from '../lib/organization-view'
+import { PendingProposalsPanel } from './PendingProposalsPanel'
 
 interface SidebarProps {
   snapshot: OrganizationSnapshot | null
@@ -34,6 +36,12 @@ interface SidebarProps {
   onDeleteMember: (bot: BotRecord) => void
   onCopyOrganization: (organization: OrganizationView) => void
   onDeleteOrganization: (organization: OrganizationView) => void
+  proposalBusy: Record<string, boolean>
+  proposalErrors: Record<string, string>
+  canOpenProposal: (proposal: ProposalView) => boolean
+  onOpenProposal: (proposal: ProposalView) => void
+  onConfirmProposal: (proposal: ProposalView) => void
+  onRejectProposal: (proposal: ProposalView) => void
   settingsOpen: boolean
   onOpenSettings: () => void
 }
@@ -90,6 +98,12 @@ export function Sidebar({
   onDeleteMember,
   onCopyOrganization,
   onDeleteOrganization,
+  proposalBusy,
+  proposalErrors,
+  canOpenProposal,
+  onOpenProposal,
+  onConfirmProposal,
+  onRejectProposal,
   settingsOpen,
   onOpenSettings
 }: SidebarProps): JSX.Element {
@@ -331,6 +345,15 @@ export function Sidebar({
             <span className="pending-dot" title={`${appDevPendingCount} 项待确认`} />
           ) : null}
         </button>
+        <PendingProposalsPanel
+          proposals={snapshot?.pendingProposals ?? []}
+          busy={proposalBusy}
+          errors={proposalErrors}
+          canOpen={canOpenProposal}
+          onOpen={onOpenProposal}
+          onConfirm={onConfirmProposal}
+          onReject={onRejectProposal}
+        />
       </div>
 
       {snapshot && organizations.length === 0 ? null : (
