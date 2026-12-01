@@ -617,6 +617,8 @@ input:focus-visible {
 }
 
 .session-item .preview {
+  /* span 默认是行内盒，overflow/text-overflow 不生效；改成块盒才能出省略号。 */
+  display: block;
   font-size: 12px;
   color: var(--text-3);
   line-height: 1.4;
