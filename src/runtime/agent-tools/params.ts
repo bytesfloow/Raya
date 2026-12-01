@@ -6,10 +6,20 @@
  */
 import { ToolArgumentError } from './result'
 
-export function textParam(params: Record<string, unknown>, key: string): string | undefined {
+export interface TextParamOptions {
+  /** 默认去掉首尾空白；文件内容这类原文字段传 false。 */
+  trim?: boolean
+}
+
+export function textParam(
+  params: Record<string, unknown>,
+  key: string,
+  opts: TextParamOptions = {}
+): string | undefined {
   const raw = params[key]
   if (raw === undefined || raw === null) return undefined
   if (typeof raw !== 'string') throw new ToolArgumentError(`${key} 必须是字符串。`)
+  if (opts.trim === false) return raw
   const text = raw.trim()
   return text || undefined
 }
@@ -65,6 +75,9 @@ function expectedNumber(opts: NumberParamOptions): string {
   const head = opts.integer === true ? '整数' : '数字'
   return opts.min === undefined ? head : `不小于 ${opts.min} 的${head}`
 }
+
+/** 1 起算的整数参数（offset / limit 这类）。 */
+export const POSITIVE_INT: NumberParamOptions = { integer: true, min: 1, expected: '正整数' }
 
 export interface StringArrayParamOptions {
   /** 项数上限。 */

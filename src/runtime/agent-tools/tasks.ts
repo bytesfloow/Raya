@@ -9,6 +9,7 @@ import type { AgentIdentity, TaskGateway } from './support'
 import type { TaskToolContext } from '../tasks/context'
 import { ToolArgumentError, textResult, toolFailure, type ToolResult } from './result'
 import {
+  POSITIVE_INT,
   actionParam,
   booleanParam,
   numberParam,
@@ -38,7 +39,6 @@ const WORKSPACE_ACTIONS = ['list', 'read'] as const
 
 const ARCHIVE_CONTENT_MAX_LINES = 400
 const ARCHIVE_CONTENT_MAX_CHARS = 20000
-const POSITIVE_INT = { integer: true, min: 1, expected: '正整数' } as const
 
 /* --------------------------------- 参数读取 --------------------------------- */
 

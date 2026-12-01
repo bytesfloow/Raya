@@ -8,7 +8,13 @@
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { resolveWorkspacePath, WorkspaceAccessError } from '../workspace/paths'
-import { failureResult, textResult, type ToolResult } from '../agent-tools/result'
+import {
+  ToolArgumentError,
+  failureResult,
+  textResult,
+  type ToolResult
+} from '../agent-tools/result'
+import { POSITIVE_INT, numberParam, requiredText, textParam } from '../agent-tools/params'
 
 const MAX_READ_BYTES = 1024 * 1024
 const MAX_WRITE_BYTES = 1024 * 1024
@@ -37,10 +43,13 @@ export interface ComputerToolOptions {
 /** 文件系统错误的 code 直接当稳定错误码用；工作区拒绝用 WORKSPACE_ACCESS_DENIED。 */
 function errorResult(prefix: string, error: unknown): ToolResult {
   const detail = error instanceof Error ? error.message : String(error)
-  const code = (error as ToolError | null)?.code
   if (!(error instanceof WorkspaceAccessError)) {
     console.error(`[raya:computer] ${prefix}: ${detail}`)
   }
+  const code =
+    error instanceof ToolArgumentError
+      ? 'invalid_argument'
+      : (error as ToolError | null)?.code
   return failureResult(`${prefix}：${detail}`, typeof code === 'string' ? code : 'failed')
 }
 
@@ -165,11 +174,13 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
       required: ['path'],
       additionalProperties: false
     },
-    async execute(_toolCallId: string, params: Record<string, any>): Promise<ToolResult> {
+    async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       try {
-        const resolved = await resolveWorkspacePath(workspaceDir, String(params.path ?? ''), {
-          allowRoot: false
-        })
+        const resolved = await resolveWorkspacePath(
+          workspaceDir,
+          requiredText(params, 'path', '相对于工作区根目录的文件路径'),
+          { allowRoot: false }
+        )
         const info = await stat(resolved)
         if (info.isDirectory()) {
           return failureResult('这是一个目录，请用 find_files 搜索目录中的文件。', 'is_directory', {
@@ -192,16 +203,8 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         }
         const text = buffer.toString('utf8')
         const lines = text.split(/\r?\n/)
-        const offsetRaw = params.offset
-        const limitRaw = params.limit
-        const offset =
-          typeof offsetRaw === 'number' && Number.isFinite(offsetRaw)
-            ? Math.max(1, Math.floor(offsetRaw))
-            : 1
-        const limit =
-          typeof limitRaw === 'number' && Number.isFinite(limitRaw)
-            ? Math.max(1, Math.floor(limitRaw))
-            : undefined
+        const offset = numberParam(params, 'offset', POSITIVE_INT) ?? 1
+        const limit = numberParam(params, 'limit', POSITIVE_INT)
         const start = offset - 1
         const selected = limit ? lines.slice(start, start + limit) : lines.slice(start)
         const body = selected.join('\n')
@@ -241,16 +244,17 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
       required: ['path', 'content'],
       additionalProperties: false
     },
-    async execute(_toolCallId: string, params: Record<string, any>): Promise<ToolResult> {
+    async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       if (readonly) {
         return failureResult('当前会话对工作区是只读的，不能写入文件。数据未被修改。', 'readonly')
       }
       try {
-        const resolved = await resolveWorkspacePath(workspaceDir, String(params.path ?? ''), {
-          allowRoot: false
-        })
-        const content =
-          typeof params.content === 'string' ? params.content : String(params.content ?? '')
+        const resolved = await resolveWorkspacePath(
+          workspaceDir,
+          requiredText(params, 'path', '相对于工作区根目录的文件路径'),
+          { allowRoot: false }
+        )
+        const content = textParam(params, 'content', { trim: false }) ?? ''
         const bytes = Buffer.byteLength(content, 'utf8')
         if (bytes > MAX_WRITE_BYTES) {
           return failureResult(
@@ -303,14 +307,16 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
       required: ['path', 'edits'],
       additionalProperties: false
     },
-    async execute(_toolCallId: string, params: Record<string, any>): Promise<ToolResult> {
+    async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       if (readonly) {
         return failureResult('当前会话对工作区是只读的，不能编辑文件。数据未被修改。', 'readonly')
       }
       try {
-        const resolved = await resolveWorkspacePath(workspaceDir, String(params.path ?? ''), {
-          allowRoot: false
-        })
+        const resolved = await resolveWorkspacePath(
+          workspaceDir,
+          requiredText(params, 'path', '相对于工作区根目录的文件路径'),
+          { allowRoot: false }
+        )
         const info = await stat(resolved)
         if (info.isDirectory()) {
           return failureResult('目标是目录，不能编辑。', 'is_directory')
@@ -326,8 +332,8 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         let next = original
         let applied = 0
         for (const raw of edits as Array<Record<string, unknown>>) {
-          const oldText = typeof raw.oldText === 'string' ? raw.oldText : ''
-          const newText = typeof raw.newText === 'string' ? raw.newText : ''
+          const oldText = textParam(raw, 'oldText', { trim: false }) ?? ''
+          const newText = textParam(raw, 'newText', { trim: false }) ?? ''
           if (!oldText) {
             return failureResult('oldText 不能为空。数据未被修改。', 'empty_old_text')
           }
@@ -382,30 +388,24 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
       },
       additionalProperties: false
     },
-    async execute(_toolCallId: string, params: Record<string, any>): Promise<ToolResult> {
+    async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       try {
-        const start = await resolveWorkspacePath(
-          workspaceDir,
-          params.path === undefined || params.path === '' ? '.' : String(params.path),
-          { allowRoot: true }
-        )
+        const start = await resolveWorkspacePath(workspaceDir, textParam(params, 'path') ?? '.', {
+          allowRoot: true
+        })
         const info = await stat(start)
         if (!info.isDirectory()) {
           return failureResult('搜索起点不是目录。', 'not_directory')
         }
-        const pattern =
-          typeof params.pattern === 'string' && params.pattern.trim()
-            ? params.pattern.trim()
-            : '**/*'
+        const pattern = textParam(params, 'pattern') ?? '**/*'
         const matcher = globToRegExp(pattern)
         const results: Array<{ path: string; size: number }> = []
         const state = { visited: 0, truncated: false }
         await collectFiles(workspaceDir, start, matcher, results, state, 0)
-        const limitRaw = params.maxResults
-        const limit =
-          typeof limitRaw === 'number' && Number.isFinite(limitRaw)
-            ? Math.min(MAX_SEARCH_RESULTS, Math.max(1, Math.floor(limitRaw)))
-            : MAX_SEARCH_RESULTS
+        const limit = Math.min(
+          MAX_SEARCH_RESULTS,
+          numberParam(params, 'maxResults', POSITIVE_INT) ?? MAX_SEARCH_RESULTS
+        )
         const visible = results.slice(0, limit)
         const truncated = state.truncated || results.length > visible.length
         const lines =
@@ -445,11 +445,13 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
       required: ['path'],
       additionalProperties: false
     },
-    async execute(_toolCallId: string, params: Record<string, any>): Promise<ToolResult> {
+    async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       try {
-        const resolved = await resolveWorkspacePath(workspaceDir, String(params.path ?? ''), {
-          allowRoot: false
-        })
+        const resolved = await resolveWorkspacePath(
+          workspaceDir,
+          requiredText(params, 'path', '相对于工作区根目录的图片路径'),
+          { allowRoot: false }
+        )
         const info = await stat(resolved)
         if (info.isDirectory()) {
           return failureResult('目标是目录，不是图片。', 'is_directory')
