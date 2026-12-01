@@ -425,6 +425,8 @@ export function ChatPanel({
   )
   const sessionErrorText = session.error?.trim() ?? ''
   const showSessionError = sessionErrorText.length > 0 && !persistentErrorTexts.has(sessionErrorText)
+  // 认证 / 密钥类失败有独立归因：文案点名供应商 + 设置路径，界面再加一枚标记，别和「空回复」混同。
+  const authFailed = session.errorCode === 'auth_failed'
   const showLoading = !loaded && !uncreatedActive
   const starters = isSystem
     ? isAppDev
@@ -493,6 +495,7 @@ export function ChatPanel({
       }
       data-task-id={task?.id ?? ''}
       data-task-status={task?.status ?? ''}
+      data-chat-error-code={session.errorCode ?? ''}
     >
       <header className="chat-head">
         <div>
@@ -576,13 +579,23 @@ export function ChatPanel({
                 if (item.kind === 'message') {
                   const message = item.message
                   if (message.role === 'system') {
+                    const isSessionErrorLine =
+                      message.status === 'error' && message.text.trim() === sessionErrorText
                     return (
                       <div
-                        className={`hint-line${message.status === 'error' ? ' is-error' : ''}`}
+                        className={`hint-line${message.status === 'error' ? ' is-error' : ''}${
+                          isSessionErrorLine && authFailed ? ' is-auth' : ''
+                        }`}
                         key={item.key}
                         data-role="system"
                         data-status={message.status}
+                        data-session-error-code={
+                          isSessionErrorLine ? (session.errorCode ?? '') : undefined
+                        }
                       >
+                        {isSessionErrorLine && authFailed ? (
+                          <span className="error-tag">密钥 / 认证</span>
+                        ) : null}
                         {message.text}
                       </div>
                     )
@@ -684,7 +697,12 @@ export function ChatPanel({
               })}
 
               {showSessionError ? (
-                <div className="hint-line is-error" data-session-error>
+                <div
+                  className={`hint-line is-error${authFailed ? ' is-auth' : ''}`}
+                  data-session-error
+                  data-session-error-code={session.errorCode ?? ''}
+                >
+                  {authFailed ? <span className="error-tag">密钥 / 认证</span> : null}
                   {session.error}
                 </div>
               ) : null}

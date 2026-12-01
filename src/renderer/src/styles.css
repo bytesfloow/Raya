@@ -1284,6 +1284,24 @@ button.system-task-line:hover {
   margin-top: 10px;
 }
 
+/* 认证 / 密钥类失败：比普通提示更醒目，并带一枚可读标记。 */
+.hint-line.is-auth {
+  border-left: 3px solid var(--danger);
+  padding-left: 10px;
+}
+
+.error-tag {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 7px;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--danger);
+  white-space: nowrap;
+}
+
 .card-error {
   margin-top: 12px;
   font-size: 13px;
