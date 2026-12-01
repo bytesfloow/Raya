@@ -99,6 +99,16 @@ function blockKey(text: string): string {
     .trim()
 }
 
+/**
+ * 归档正文里的时间戳来自 Markdown / 事件记录，原样是 ISO（2026-12-01T16:56:48.033Z）。
+ * 页头用本地化日期，正文也必须一致；只改展示，不改归档文件本身。
+ */
+const ISO_TIMESTAMP = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g
+
+function localizeTimestamps(text: string): string {
+  return text.replace(ISO_TIMESTAMP, (iso) => formatArchiveWhen(iso))
+}
+
 /** 每类分节只保留一个，并在合并后的正文里去掉重复段落。 */
 function mergeSections(sections: Section[]): Section[] {
   const merged: Section[] = []
@@ -147,15 +157,16 @@ export function ArchiveView({ detail, onBack, kicker = '归档' }: ArchiveViewPr
               sections.map((section, index) => {
                 const label = sectionLabel(section.title)
                 const isConclusion = label === '结论'
+                const text = localizeTimestamps(section.text)
                 return (
                   <section key={`${label ?? 'body'}-${index}`}>
                     {label ? <h2>{label}</h2> : null}
                     {isConclusion ? (
                       <blockquote>
-                        <MarkdownBody text={section.text} />
+                        <MarkdownBody text={text} />
                       </blockquote>
                     ) : (
-                      <MarkdownBody text={section.text} />
+                      <MarkdownBody text={text} />
                     )}
                   </section>
                 )
