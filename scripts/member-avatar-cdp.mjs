@@ -1,0 +1,276 @@
+/**
+ * NEW-B 回归：点任意团队成员头像必须进入该成员的草稿会话，消息不得落进 Main。
+ *
+ * 现场记录（tmp/fixes/regression-org.md NEW-B）里点击头像后 data-conversation-id 仍是 main。
+ * 干净构建上复现不出：真实原因是测试时成员右键菜单还开着，菜单位于指针处、
+ * 正好盖住头像，点击落在菜单上（菜单不关闭，也不导航）。脚本因此先在每一步前
+ * 清掉右键菜单 / 弹窗，再用真实鼠标（Input.dispatchMouseEvent）点头像。
+ *
+ * 覆盖：
+ *   1. 所有团队 × 所有成员：点击后 data-conversation-id = draft:*、data-uncreated=true；
+ *   2. 已有直达会话的成员：再次点击头像仍开一个新草稿，而不是复用旧会话；
+ *   3. 草稿里发出的第一条消息进入 task:*，Main 的消息数不变。
+ *
+ * 用法（实例由 tmp/e2e/launch.mjs 起，端口取实例的 CDP 端口）：
+ *   node scripts/member-avatar-cdp.mjs --port 9451 [--report tmp/member-avatar.json] [--no-send]
+ *
+ * 说明：本脚本会真的发一条消息、创建一个任务会话（用于验证消息去向）。
+ * 实例是一次性的；不读写用户 AppData。
+ */
+
+const args = process.argv.slice(2)
+function argValue(name, fallback) {
+  const index = args.indexOf(name)
+  return index >= 0 ? args[index + 1] : fallback
+}
+const port = Number(argValue('--port', process.env.RAYA_CDP_PORT ?? 9222))
+const reportPath = argValue('--report', '')
+const sendEnabled = !args.includes('--no-send')
+
+const failures = []
+let checks = 0
+function check(name, ok, detail) {
+  checks += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${detail ?? ''}`)
+  if (!ok) failures.push({ name, detail })
+}
+
+const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json())
+const page = targets.find((t) => t.type === 'page')
+if (!page) throw new Error(`没有找到 Raya renderer 页面（port ${port}）。`)
+
+const socket = new WebSocket(page.webSocketDebuggerUrl)
+await new Promise((resolve, reject) => {
+  socket.addEventListener('open', resolve, { once: true })
+  socket.addEventListener('error', reject, { once: true })
+})
+
+let nextId = 0
+const pending = new Map()
+socket.addEventListener('message', (event) => {
+  const message = JSON.parse(String(event.data))
+  if (!message.id) return
+  const entry = pending.get(message.id)
+  if (!entry) return
+  pending.delete(message.id)
+  if (message.error) entry.reject(new Error(message.error.message))
+  else entry.resolve(message.result)
+})
+
+function cdp(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++nextId
+    pending.set(id, { resolve, reject })
+    socket.send(JSON.stringify({ id, method, params }))
+  })
+}
+
+async function evaluate(expression) {
+  const result = await cdp('Runtime.evaluate', {
+    expression,
+    awaitPromise: true,
+    returnByValue: true
+  })
+  if (result.exceptionDetails) {
+    throw new Error(result.exceptionDetails.exception?.description ?? '页面脚本执行失败')
+  }
+  return result.result.value
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function waitFor(expression, timeoutMs = 10000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (await evaluate(`Boolean(${expression})`)) return true
+    await sleep(150)
+  }
+  return false
+}
+
+/** 真鼠标点击选择器中心；先 scrollIntoView，再取 box。 */
+async function clickSelector(selector) {
+  const box = await evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)})
+    if (!el) return null
+    el.scrollIntoView({ block: 'center', inline: 'center' })
+    const r = el.getBoundingClientRect()
+    if (r.width === 0 || r.height === 0) return null
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2, tag: el.tagName }
+  })()`)
+  if (!box) throw new Error(`找不到可见元素：${selector}`)
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y })
+  await cdp('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: box.x,
+    y: box.y,
+    button: 'left',
+    clickCount: 1
+  })
+  await cdp('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: box.x,
+    y: box.y,
+    button: 'left',
+    clickCount: 1
+  })
+  await sleep(250)
+  return box
+}
+
+async function pressKey(key) {
+  await cdp('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key,
+    windowsVirtualKeyCode: key === 'Escape' ? 27 : 13
+  })
+  await cdp('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key,
+    windowsVirtualKeyCode: key === 'Escape' ? 27 : 13
+  })
+  await sleep(150)
+}
+
+async function typeInto(selector, text) {
+  await evaluate(`document.querySelector(${JSON.stringify(selector)})?.focus()`)
+  await cdp('Input.insertText', { text })
+  await sleep(150)
+}
+
+async function clearLeftovers() {
+  // 右键菜单 / 管理弹窗都可能盖住头像：先把它们关掉，避免复现测试台的假失败。
+  for (let i = 0; i < 3; i += 1) {
+    const open = await evaluate(
+      `Boolean(document.querySelector('[data-member-menu],[data-team-menu],[data-session-menu],[data-mgmt-modal]'))`
+    )
+    if (!open) break
+    await pressKey('Escape')
+  }
+}
+
+function uiState() {
+  return evaluate(`(() => {
+    const el = document.querySelector('[data-chat-phase]')
+    return {
+      conversationId: el?.dataset.conversationId ?? null,
+      uncreated: el?.dataset.uncreated ?? null,
+      agentKind: el?.dataset.agentKind ?? null,
+      messageCount: Number(el?.dataset.messageCount ?? 0),
+      title: document.querySelector('.chat-head h1')?.innerText ?? null,
+      menus: document.querySelectorAll('[role=menu]').length
+    }
+  })()`)
+}
+
+const teams = await evaluate(`(() => [...document.querySelectorAll('[data-team-card]')].map((card) => ({
+  name: card.dataset.orgName,
+  current: card.classList.contains('is-current'),
+  members: [...card.querySelectorAll('[data-member-bot]')].map((bot) => bot.dataset.memberBot)
+})))()`)
+
+check('sidebar-has-teams', teams.length >= 1, `teams=${teams.map((team) => team.name).join('、')}`)
+const totalMembers = teams.reduce((sum, team) => sum + team.members.length, 0)
+check('sidebar-has-members', totalMembers >= 1, `members=${totalMembers}`)
+
+const report = { port, teams, steps: [], draftIds: [], failures }
+
+/* ------------------ 1. 每个团队 × 每个成员：点头像进草稿 ------------------ */
+for (const team of teams) {
+  for (const member of team.members) {
+    await clearLeftovers()
+    const selector = `[data-team-card][data-org-name=${JSON.stringify(team.name)}] [data-member-bot=${JSON.stringify(member)}]`
+    const box = await clickSelector(selector)
+    const state = await uiState()
+    const step = { team: team.name, member, click: box, state }
+    report.steps.push(step)
+    check(
+      `avatar-opens-draft:${team.name}/${member}`,
+      state.uncreated === 'true' &&
+        typeof state.conversationId === 'string' &&
+        state.conversationId.startsWith('draft:') &&
+        (state.title ?? '').includes(member),
+      `cid=${state.conversationId} uncreated=${state.uncreated} title=${state.title}`
+    )
+    if (state.conversationId) report.draftIds.push(state.conversationId)
+  }
+}
+
+/* ------------------ 2/3. 消息去向 + 已有会话仍开新草稿 ------------------ */
+if (sendEnabled) {
+  const firstTeam = teams.find((team) => team.members.length > 0)
+  const firstMember = firstTeam?.members[0]
+  if (!firstTeam || !firstMember) {
+    check('draft-send-needs-a-member', false, 'no member available')
+  } else {
+    await clearLeftovers()
+    await clickSelector('[data-main-bot-entry]')
+    const mainBefore = await uiState()
+    check('main-before-is-main', mainBefore.conversationId === 'main', `cid=${mainBefore.conversationId}`)
+
+    await clearLeftovers()
+    await clickSelector(
+      `[data-team-card][data-org-name=${JSON.stringify(firstTeam.name)}] [data-member-bot=${JSON.stringify(firstMember)}]`
+    )
+    const draftBeforeSend = await uiState()
+    await typeInto('.composer textarea', 'NEW-B 回归：这条消息必须进成员会话，不能进 Main。')
+    await pressKey('Enter')
+    await waitFor(
+      `document.querySelector('[data-chat-phase]')?.dataset.conversationId?.startsWith('task:')`,
+      20000
+    )
+    const afterSend = await uiState()
+    report.send = { draftBeforeSend, afterSend, mainBefore }
+    check(
+      'draft-send-creates-a-task-conversation',
+      typeof afterSend.conversationId === 'string' &&
+        afterSend.conversationId.startsWith('task:'),
+      `cid=${afterSend.conversationId}`
+    )
+    check(
+      'draft-send-does-not-touch-main',
+      afterSend.conversationId !== 'main' && afterSend.messageCount > 0,
+      `cid=${afterSend.conversationId} msgs=${afterSend.messageCount}`
+    )
+
+    await clearLeftovers()
+    await clickSelector('[data-main-bot-entry]')
+    const mainAfter = await uiState()
+    check(
+      'main-message-count-unchanged',
+      mainAfter.conversationId === 'main' && mainAfter.messageCount === mainBefore.messageCount,
+      `before=${mainBefore.messageCount} after=${mainAfter.messageCount}`
+    )
+
+    // 该成员已经有直达会话：再点头像仍应开新草稿，而不是复用旧会话。
+    await clearLeftovers()
+    await clickSelector(
+      `[data-team-card][data-org-name=${JSON.stringify(firstTeam.name)}] [data-member-bot=${JSON.stringify(firstMember)}]`
+    )
+    const secondDraft = await uiState()
+    report.secondDraft = secondDraft
+    check(
+      'existing-history-still-opens-a-new-draft',
+      secondDraft.uncreated === 'true' &&
+        secondDraft.conversationId !== draftBeforeSend.conversationId &&
+        String(secondDraft.conversationId).startsWith('draft:'),
+      `first=${draftBeforeSend.conversationId} second=${secondDraft.conversationId}`
+    )
+
+    // 收尾：取消刚才那条任务会话的生成（不删除任务，避免改动用户数据形态）。
+    if (typeof afterSend.conversationId === 'string' && afterSend.conversationId.startsWith('task:')) {
+      await evaluate(
+        `window.raya.chat.cancel(${JSON.stringify(afterSend.conversationId)}).catch(() => undefined)`
+      )
+    }
+  }
+}
+
+if (reportPath) {
+  const { writeFile } = await import('node:fs/promises')
+  await writeFile(reportPath, JSON.stringify(report, null, 2), 'utf8')
+}
+
+console.log(`\nSUMMARY checks=${checks} passed=${checks - failures.length} failed=${failures.length}`)
+socket.close()
+if (failures.length > 0) process.exitCode = 1
