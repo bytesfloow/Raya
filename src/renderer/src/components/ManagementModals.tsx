@@ -130,12 +130,14 @@ export function ManagementModals({
   }
 
   const targetOrg = candidates.find((org) => org.id === targetOrgId) ?? null
-  const duplicateName = Boolean(
+  // 同名冲突只看「用户这次输入的新名称」在目标团队里是否已存在，不看来源成员名。
+  const typedName = newName.trim()
+  const conflictingName =
     request.kind === 'copy_member' &&
-      targetOrg?.bots.some(
-        (item) => item.name === newName.trim() || item.name === request.bot.name
-      )
-  )
+    typedName.length > 0 &&
+    Boolean(targetOrg?.bots.some((item) => item.name === typedName))
+      ? typedName
+      : null
 
   const orgTasks = (orgId: string): TaskView[] =>
     tasks.filter((task) => task.organizationId === orgId)
@@ -205,9 +207,9 @@ export function ManagementModals({
                 ))}
               </select>
             </label>
-            {duplicateName ? (
+            {conflictingName ? (
               <p className="mgmt-warning" data-mgmt-duplicate>
-                「{targetOrg?.name}」里已有同名成员「{request.bot.name}」，可以改名后再复制。
+                「{targetOrg?.name}」里已有同名成员「{conflictingName}」，可以改名后再复制。
               </p>
             ) : null}
             <label className="compose-field">
