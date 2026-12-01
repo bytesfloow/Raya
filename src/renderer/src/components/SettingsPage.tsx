@@ -148,8 +148,14 @@ export function SettingsPage({
   const groups = useMemo(() => {
     const list: Array<{ label: string; bots: Array<{ id: string; name: string; initials: string }> }> = []
     if (snapshot?.mainBot) {
+      // 系统团队只出现一次：「系统」分组同时容纳系统首席、三位系统管理员与「应用开发」。
+      const systemOrg = snapshot.organizations.find((org) => org.isSystem) ?? null
+      const systemAdmins = (systemOrg?.bots ?? [])
+        .filter((bot) => !bot.isMain)
+        .map((bot) => ({ id: bot.id, name: bot.name, initials: bot.initials }))
       const systemBots = [
         { id: snapshot.mainBot.id, name: snapshot.mainBot.name, initials: snapshot.mainBot.initials },
+        ...systemAdmins,
         ...(snapshot.appDevBot
           ? [
               {
@@ -163,6 +169,7 @@ export function SettingsPage({
       list.push({ label: '系统', bots: systemBots })
     }
     for (const org of snapshot?.organizations ?? []) {
+      if (org.isSystem) continue
       list.push({
         label: org.name,
         bots: org.bots.map((bot) => ({

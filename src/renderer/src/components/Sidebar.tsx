@@ -17,6 +17,7 @@ import type {
 } from '@shared/organization'
 import type { ActiveView } from '../App'
 import { formatSessionTime } from '../lib/format'
+import { businessOrganizations } from '../lib/organization-view'
 
 interface SidebarProps {
   snapshot: OrganizationSnapshot | null
@@ -88,20 +89,22 @@ export function Sidebar({
   const sessionListRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
+  /** 团队列表只含业务团队；系统团队的唯一入口是上面的「系统」分组。 */
+  const organizations = businessOrganizations(snapshot)
   const currentOrganization =
-    snapshot?.organizations.find((org) => org.id === snapshot.currentOrganizationId) ??
-    snapshot?.organizations[0] ??
+    organizations.find((org) => org.id === snapshot?.currentOrganizationId) ??
+    organizations[0] ??
     null
 
   const displayedOrganization = (() => {
     if (!snapshot) return currentOrganization
     if (activeView?.kind === 'chief') {
-      return snapshot.organizations.find((org) => org.id === activeView.organizationId) ?? currentOrganization
+      return organizations.find((org) => org.id === activeView.organizationId) ?? currentOrganization
     }
     if (activeView?.kind === 'task') {
       const task = snapshot.tasks.find((item) => item.id === activeView.taskId)
       return task
-        ? snapshot.organizations.find((org) => org.id === task.organizationId) ?? currentOrganization
+        ? organizations.find((org) => org.id === task.organizationId) ?? currentOrganization
         : currentOrganization
     }
     return currentOrganization
@@ -273,6 +276,7 @@ export function Sidebar({
           <span className="avatar">{snapshot?.mainBot.initials ?? 'MB'}</span>
           <span className="label">
             <span>{snapshot?.mainBot.name ?? 'Main bot'}</span>
+            <span className="nav-sub">{snapshot?.mainBot.title ?? '系统首席'}</span>
           </span>
           {pendingCount > 0 && !mainActive ? (
             <span className="pending-dot" title={`${pendingCount} 项待确认`} />
@@ -294,7 +298,7 @@ export function Sidebar({
         </button>
       </div>
 
-      {snapshot && snapshot.organizations.length === 0 ? null : (
+      {snapshot && organizations.length === 0 ? null : (
       <div className="team-block">
         <div className="team-switch-wrap">
           <button
@@ -312,7 +316,7 @@ export function Sidebar({
           </button>
           {teamOpen ? (
             <div className="team-menu" role="menu" data-team-menu>
-              {(snapshot?.organizations ?? []).map((organization) => {
+              {organizations.map((organization) => {
                 const selected = organization.id === displayedOrganization?.id
                 return (
                   <button
@@ -417,7 +421,7 @@ export function Sidebar({
       </div>
       )}
 
-      {snapshot && snapshot.organizations.length === 0 ? null : (
+      {snapshot && organizations.length === 0 ? null : (
       <>
       <div className="team-session-rule" role="separator" aria-hidden="true" data-session-rule />
 
@@ -487,7 +491,7 @@ export function Sidebar({
       </>
       )}
 
-      <div className={`sidebar-foot${snapshot && snapshot.organizations.length === 0 ? ' foot-bottom' : ''}`}>
+      <div className={`sidebar-foot${snapshot && organizations.length === 0 ? ' foot-bottom' : ''}`}>
         <button type="button" className="foot-account" data-foot-account aria-label="账户" title="账户">
           <span className="avatar" aria-hidden="true">
             <svg viewBox="0 0 16 16">

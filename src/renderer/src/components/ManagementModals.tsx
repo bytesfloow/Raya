@@ -62,7 +62,8 @@ export function ManagementModals({
   const currentOrgId = bot?.organizationId ?? null
 
   const candidates = useMemo(
-    () => organizations.filter((org) => org.id !== currentOrgId),
+    // 成员只能去业务团队：系统团队编制固定，只通过「系统」入口服务用户。
+    () => organizations.filter((org) => !org.isSystem && org.id !== currentOrgId),
     [organizations, currentOrgId]
   )
   const [targetOrgId, setTargetOrgId] = useState('')

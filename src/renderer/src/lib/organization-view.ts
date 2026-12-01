@@ -48,15 +48,26 @@ export interface ChatSubject {
   chiefBotId: string | null
 }
 
-export function fallbackView(snapshot: OrganizationSnapshot | null): FallbackView {
-  return snapshot?.currentOrganizationId
-    ? { kind: 'chief', organizationId: snapshot.currentOrganizationId }
-    : { kind: 'main' }
+/** 业务团队：系统团队不是可切换、可派发的工作团队，不进入团队列表与选择器。 */
+export function businessOrganizations(snapshot: OrganizationSnapshot | null): OrganizationView[] {
+  return (snapshot?.organizations ?? []).filter((org) => !org.isSystem)
 }
 
+export function isBusinessOrganization(organization: OrganizationView | null): boolean {
+  return Boolean(organization && !organization.isSystem)
+}
+
+export function fallbackView(snapshot: OrganizationSnapshot | null): FallbackView {
+  const organization = currentOrganization(snapshot)
+  return organization ? { kind: 'chief', organizationId: organization.id } : { kind: 'main' }
+}
+
+/** 当前团队只可能是业务团队；系统团队的唯一入口是侧栏的「系统」分组。 */
 export function currentOrganization(snapshot: OrganizationSnapshot | null): OrganizationView | null {
   if (!snapshot?.currentOrganizationId) return null
-  return snapshot.organizations.find((org) => org.id === snapshot.currentOrganizationId) ?? null
+  const organization =
+    snapshot.organizations.find((org) => org.id === snapshot.currentOrganizationId) ?? null
+  return isBusinessOrganization(organization) ? organization : null
 }
 
 export function activeTaskOf(
@@ -74,7 +85,10 @@ export function activeOrganizationOf(
 ): OrganizationView | null {
   if (!snapshot) return currentOrganization(snapshot)
   if (activeView?.kind === 'chief' || activeView?.kind === 'draft') {
-    return snapshot.organizations.find((org) => org.id === activeView.organizationId) ?? null
+    const organization =
+      snapshot.organizations.find((org) => org.id === activeView.organizationId) ?? null
+    // 系统团队不走 Chief 窗口：它的首席就是 Main bot，入口只有「系统」分组。
+    return isBusinessOrganization(organization) ? organization : null
   }
   if (task) {
     return snapshot.organizations.find((org) => org.id === task.organizationId) ?? null

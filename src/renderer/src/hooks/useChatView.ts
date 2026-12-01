@@ -11,9 +11,11 @@ import type {
 import {
   activeOrganizationOf,
   activeTaskOf,
+  businessOrganizations,
   chatSubject,
   conversationMeta,
   fallbackView,
+  isBusinessOrganization,
   visibleProposals as collectVisibleProposals,
   visibleTasks as tasksInOrganization,
   type ActiveView,
@@ -73,15 +75,17 @@ export function useChatView({
 
   useEffect(() => {
     if (!snapshot) return
-    if (snapshot.organizations.length > 0) setMainFromEmpty(false)
+    if (businessOrganizations(snapshot).length > 0) setMainFromEmpty(false)
     const current = activeViewRef.current
     if (!current) {
       setActiveView(fallbackView(snapshot))
       return
     }
+    const organizationOf = (organizationId: string): OrganizationView | null =>
+      snapshot.organizations.find((org) => org.id === organizationId) ?? null
     if (
       current.kind === 'chief' &&
-      !snapshot.organizations.some((org) => org.id === current.organizationId)
+      !isBusinessOrganization(organizationOf(current.organizationId))
     ) {
       setActiveView(fallbackView(snapshot))
     }
@@ -90,7 +94,7 @@ export function useChatView({
     }
     if (
       current.kind === 'draft' &&
-      !snapshot.organizations.some((org) => org.id === current.organizationId)
+      !isBusinessOrganization(organizationOf(current.organizationId))
     ) {
       setActiveView(fallbackView(snapshot))
     }
@@ -148,7 +152,7 @@ export function useChatView({
   const draftView = activeView?.kind === 'draft' ? activeView : null
   const { conversationId, kind: chatKind } = conversationMeta(activeView)
 
-  const noTeams = snapshot !== null && snapshot.organizations.length === 0
+  const noTeams = snapshot !== null && businessOrganizations(snapshot).length === 0
   const showNoTeams = noTeams && !mainFromEmpty
 
   const showWorkspace =
