@@ -114,12 +114,19 @@ export class TaskStoreService {
         task.dispatcherKind === 'user'
           ? task
           : { ...task, instructions: '', sessionFile: null }
+      // 执行者被删除后 tasks.executor_bot_id 会被外键置空：这类会话已经失效，
+      // 不能再进入（界面据此把入口从侧栏拿掉），任务本身仍由归档索引保留。
+      const executorExists =
+        task.executorBotId !== null && Boolean(this.repo.getBot(task.executorBotId))
+      const orphaned = task.dispatcherKind === 'user' && !executorExists
       return {
         ...visibleTask,
         organizationName,
-        canOpen: task.dispatcherKind === 'user',
-        canArchiveByUser: task.dispatcherKind === 'user' && task.status !== 'archived',
-        archiveReminder: task.status === 'reported'
+        canOpen: task.dispatcherKind === 'user' && executorExists,
+        canArchiveByUser:
+          task.dispatcherKind === 'user' && task.status !== 'archived' && executorExists,
+        archiveReminder: task.status === 'reported',
+        orphaned
       }
     })
   }

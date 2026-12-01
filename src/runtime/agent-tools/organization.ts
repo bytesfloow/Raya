@@ -185,7 +185,9 @@ function manageBotTool(
       '创建、修改或删除单个 bot。写操作先出确认卡片，用户确认后才写入，返回 status。' +
       'action=create：必填 name、responsibilities；可选 title、team（团队 id 或名称，省略表示当前团队）、unassigned=true（创建未分配 bot）。' +
       'action=update：必填 bot；至少再给 name / title / responsibilities / team / unassigned 之一。团队字段只支持未分配 bot 加入团队，或把成员移出团队。' +
-      'action=delete：必填 bot；可选 reason。' +
+      'action=delete：必填 bot；可选 reason。删除团队成员时卡片标题是「删除成员」，与侧栏右键删除一致；' +
+      '成员还有未归档任务时，工具会立即失败并返回可读原因（请先处理或归档这些任务），不会生成卡片、也不会静默生效。' +
+      '删除成功后，该成员的直达会话会立即失效（不可再进入或发消息），历史归档保留。' +
       '不能创建或删除 Chief，也不能改动 Main bot 与「应用开发」；Chief 由 manage_team 指定。',
     annotations: { destructiveHint: true },
     parameters: {

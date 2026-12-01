@@ -164,6 +164,8 @@ export interface TaskView extends TaskRecord {
   canArchiveByUser: boolean
   /** 已汇报但尚未归档，界面显示归档提醒。 */
   archiveReminder: boolean
+  /** 执行者已被删除（或不再属于该团队）：直达会话已失效，不能进入或发消息。 */
+  orphaned: boolean
 }
 
 export type TaskEventKind = 'dispatched' | 'working' | 'reported' | 'archived' | 'failed' | 'user_archived'

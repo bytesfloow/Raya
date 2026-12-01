@@ -137,7 +137,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   deleteBot(input: DeleteBotInput): void {
-    orgs.deleteBotRecord(this.conn, input)
+    orgs.deleteBotRecord(this.conn, input, (botId) =>
+      tasks.countUnarchivedTasksForBot(this.conn, botId)
+    )
     this.touchRevision()
   }
 

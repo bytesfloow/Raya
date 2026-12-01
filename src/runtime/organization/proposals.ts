@@ -792,22 +792,27 @@ export class ProposalService {
         `「${bot.name}」是所属团队的 Chief，不能直接删除。请先修改该团队的 Chief，再删除这个 bot。`
       )
     }
+    // 与 UI 删除成员共用同一套守卫：有未归档任务时不出卡后的静默 applied。
+    this.assertNoUnarchivedTasks(bot, '删除')
 
-    let organizationName = '未分配'
-    if (bot.organizationId) {
-      const organization = this.repo.getOrganization(bot.organizationId)
-      if (organization) organizationName = organization.name
-    }
-
+    const organizationName = this.organizationName(bot.organizationId)
+    const isMember = bot.organizationId !== null
     return {
-      title: `删除 Bot：${bot.name}`,
-      summary: `从「${organizationName}」删除 bot「${bot.name}」。`,
+      title: isMember ? `删除成员：${bot.name}` : `删除 Bot：${bot.name}`,
+      summary: isMember
+        ? `从「${organizationName}」删除成员「${bot.name}」，并关闭该成员的直达会话。`
+        : `删除不属于任何团队的 bot「${bot.name}」。`,
       changes: [
-        { label: '删除 Bot', before: `${bot.name}（${bot.title}）`, after: '删除' },
+        {
+          label: isMember ? '删除成员' : '删除 Bot',
+          before: `${bot.name}（${bot.title}）`,
+          after: '删除'
+        },
         { label: '所属团队', before: organizationName, after: '—' }
       ],
       warnings: [
-        '删除后不可恢复。',
+        '删除后无法恢复。',
+        '删除后，这个成员的直达会话会立即失效，不能再进入或发消息；历史归档保留。',
         input.reason ? `Main bot 给出的原因：${input.reason}` : 'Main bot 未提供删除原因。'
       ]
     }
@@ -1195,11 +1200,26 @@ export class ProposalService {
       case 'delete_bot': {
         const bot = this.repo.getBot(payload.input.botId)
         const name = bot?.name ?? payload.input.botId
+        const organizationId = bot?.organizationId ?? null
+        const organizationName = this.organizationName(organizationId)
         this.repo.deleteBot(payload.input)
         return {
-          text: `已删除 bot「${name}」。`,
-          affectedOrganizationIds: bot?.organizationId ? [bot.organizationId] : [],
-          notices: []
+          text: organizationId
+            ? `已从「${organizationName}」删除成员 ${name}，该成员的直达会话已关闭。`
+            : `已删除 bot「${name}」。`,
+          affectedOrganizationIds: organizationId ? [organizationId] : [],
+          notices: organizationId
+            ? [
+                {
+                  conversationId: `chief:${organizationId}`,
+                  text: `${name} 已从本团队删除。`
+                },
+                {
+                  conversationId: MAIN_CONVERSATION_ID,
+                  text: `已从「${organizationName}」删除成员 ${name}。`
+                }
+              ]
+            : []
         }
       }
       case 'create_organization': {

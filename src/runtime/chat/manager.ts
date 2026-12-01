@@ -111,7 +111,13 @@ function conversationSubjectVanished(
   const organizationId = organizationIdFromConversation(conversationId)
   if (organizationId) return !repo.getOrganization(organizationId)
   const taskId = taskIdFromConversation(conversationId)
-  if (taskId) return !repo.getTask(taskId)
+  if (taskId) {
+    const task = repo.getTask(taskId)
+    if (!task) return true
+    // 执行者被删除（外键把 executor_bot_id 置空）时，这个直达会话已经没有主人。
+    if (!task.executorBotId) return true
+    return !repo.getOrganization(task.organizationId)?.bots.some((bot) => bot.id === task.executorBotId)
+  }
   return false
 }
 
@@ -164,6 +170,7 @@ export class ConversationManager {
   async send(conversationId: string, text: string): Promise<ChatSessionState> {
     const task = this.requireUserTaskAccess(conversationId)
     if (task) {
+      this.assertTaskExecutorPresent(task)
       if (task.status === 'archived') throw new Error('任务已归档，不能再继续发送消息。')
       if (task.status === 'failed') {
         throw new Error('这个任务已失败结束，请从角色入口新开任务会话。')
@@ -962,6 +969,25 @@ export class ConversationManager {
       )
     }
     return task
+  }
+
+  /**
+   * 成员删除后 tasks.executor_bot_id 会被置空，会话仍在但已经没有可回复的执行者。
+   * 这种直达会话一律拒绝发送，并给出可执行的恢复路径，不再以死者身份回复。
+   */
+  private assertTaskExecutorPresent(task: TaskRecord): void {
+    if (!task.executorBotId) {
+      throw new Error(
+        `这个会话的成员「${task.executorName}」已被删除，不能再发送消息。请到团队里重新选择成员开启新会话。`
+      )
+    }
+    const organization = this.repo.getOrganization(task.organizationId)
+    const executor = organization?.bots.find((bot) => bot.id === task.executorBotId)
+    if (!executor) {
+      throw new Error(
+        `这个会话的成员「${task.executorName}」已不在团队内，不能再发送消息。请到团队里重新选择成员开启新会话。`
+      )
+    }
   }
 
   private resolveDispatchTarget(

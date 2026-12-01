@@ -306,7 +306,11 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
   return requireBot(db, current.id)
 }
 
-export function deleteBotRecord(db: DatabaseSync, input: DeleteBotInput): void {
+export function deleteBotRecord(
+  db: DatabaseSync,
+  input: DeleteBotInput,
+  countUnarchivedTasks: UnarchivedTaskCounter
+): void {
   const bot = requireBot(db, input.botId)
   ensureNotSystemBuiltin(bot, '删除')
   if (bot.isChief) {
@@ -314,6 +318,8 @@ export function deleteBotRecord(db: DatabaseSync, input: DeleteBotInput): void {
       `「${bot.name}」是所属团队的 Chief，不能直接删除。请先修改该团队的 Chief，再删除这个 bot。`
     )
   }
+  // 与 UI 删除成员同一套守卫：有未归档任务时拒绝，避免任务变成 executor_bot_id 为空的孤儿。
+  ensureNoUnarchivedTasks(countUnarchivedTasks(bot.id), '删除')
 
   db.prepare('DELETE FROM bots WHERE id = ?').run(bot.id)
 }
