@@ -46,6 +46,9 @@ interface ChatPanelProps {
   } | null
 }
 
+/** 发送后这么短的窗口内，同位置的点击按发送处理，不当作「停止」。 */
+const STOP_GRACE_MS = 500
+
 const CHIEF_STARTERS = [
   '请 Chief 安排「多级派发与级联汇报验证」',
   '介绍一下这个团队里有谁'
@@ -138,6 +141,7 @@ export function ChatPanel({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const activeRef = useRef(true)
   const hasLiveStateRef = useRef(false)
+  const lastSendAtRef = useRef(0)
 
   const isBusy = session.phase === 'streaming' || session.phase === 'cancelling'
   const isMain = kind === 'main'
@@ -242,6 +246,8 @@ export function ChatPanel({
   const sendMessage = useCallback(async (): Promise<void> => {
     const text = draft.trim()
     if (!text || sending || isReadOnly) return
+    // 按钮会在状态变成 streaming 后变成「停止」；记下发送时刻，让紧随其后的点击不被当成停止。
+    lastSendAtRef.current = Date.now()
     setSending(true)
     setCommandError(null)
     setDraft('')
@@ -262,6 +268,9 @@ export function ChatPanel({
   }, [conversationId, draft, sending, isReadOnly, uncreatedActive])
 
   const cancelGeneration = useCallback(async (): Promise<void> => {
+    // 双击发送时第二击会落在同位置的停止按钮上：发送后极短窗口内的点击一律忽略。
+    // 真实的长生成在 500ms 之后仍可随时停止。
+    if (Date.now() - lastSendAtRef.current < STOP_GRACE_MS) return
     setCommandError(null)
     try {
       const next = await window.raya.chat.cancel(conversationId)
