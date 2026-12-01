@@ -1,0 +1,167 @@
+/**
+ * 持久化层的外部契约：数据访问接口本身，以及门面与 store 之间的入参类型。
+ * 这里只有类型，没有 SQL —— 实现见 index.ts 与各 store。
+ */
+import type { ChatKind, ChatMessage } from '../shared/chat'
+import type { AppRecord, AppRegistrationRecord, CreateAppInput } from '../shared/apps'
+import type {
+  ArchiveRecord,
+  BotRecord,
+  CopyMemberInput,
+  CopyOrganizationInput,
+  CreateBotInput,
+  CreateOrganizationInput,
+  DeleteBotInput,
+  DeleteMemberInput,
+  DeleteOrganizationInput,
+  MoveMemberInput,
+  OrganizationView,
+  TaskEventKind,
+  TaskEventView,
+  TaskRecord,
+  TaskStatus,
+  UpdateBotInput,
+  UpdateOrganizationInput
+} from '../shared/organization'
+import type { ConversationRecord, ProposalRecord } from './rows'
+
+export interface CreateTaskRecordInput {
+  /** 可选：任务 id 由上层生成，便于与任务会话 id 对齐。 */
+  id?: string
+  organizationId: string
+  parentTaskId: string | null
+  dispatcherKind: 'user' | 'bot'
+  dispatcherBotId: string | null
+  dispatcherName: string
+  executorBotId: string
+  executorName: string
+  title: string
+  instructions: string
+  conversationId: string
+}
+
+export interface TaskRecordPatch {
+  status?: TaskStatus
+  sessionFile?: string | null
+  archiveId?: string | null
+  reportedAt?: string | null
+  archivedAt?: string | null
+  title?: string
+  instructions?: string
+}
+
+export interface CreateTaskEventInput {
+  taskId: string
+  organizationId: string
+  kind: TaskEventKind
+  message: string
+  dispatcherConversationId: string
+  dispatcherName: string
+  executorName: string
+}
+
+export interface CreateArchiveRecordInput {
+  taskId: string
+  organizationId: string
+  title: string
+  summary: string
+  filePath: string
+  archivedByUserId: boolean
+  archivedByBotId: string | null
+}
+
+export interface UpsertConversationInput {
+  id: string
+  kind: ChatKind
+  organizationId: string | null
+}
+
+export interface PersistenceOpenResult {
+  status: 'ready' | 'error'
+  driver: string
+  databasePath: string
+  message: string
+}
+
+export interface SnapshotBase {
+  mainBot: BotRecord
+  appDevBot: BotRecord
+  organizations: OrganizationView[]
+  unassignedBots: BotRecord[]
+  currentOrganizationId: string | null
+  revision: number
+}
+
+export interface OrganizationRepository {
+  readonly driver: string
+  readonly databasePath: string
+  open(): Promise<PersistenceOpenResult>
+  close(): Promise<void>
+  health(): PersistenceOpenResult
+  getSnapshotBase(): SnapshotBase
+  getBot(botId: string): BotRecord | null
+  getOrganization(organizationId: string): OrganizationView | null
+  listOrganizations(): OrganizationView[]
+  getCurrentOrganizationId(): string | null
+  setCurrentOrganization(organizationId: string): void
+  /** 复用 app_state 保存不含密钥的模型设置 JSON。 */
+  getAppStateValue(key: string): string | null
+  setAppStateValue(key: string, value: string): void
+  createBot(input: CreateBotInput): BotRecord
+  updateBot(input: UpdateBotInput): BotRecord
+  deleteBot(input: DeleteBotInput): void
+  createOrganization(input: CreateOrganizationInput): OrganizationView
+  updateOrganization(input: UpdateOrganizationInput): OrganizationView
+  /** 普通成员跨团队移动；历史任务与归档按原团队保留。 */
+  moveMember(input: MoveMemberInput): BotRecord
+  /** 复制出一名全新成员（新 bot），不带走任何任务与会话。 */
+  copyMember(input: CopyMemberInput): BotRecord
+  deleteMember(input: DeleteMemberInput): void
+  /** 复制整个团队的编制；对话、任务与工作区不带走。 */
+  copyOrganization(input: CopyOrganizationInput): OrganizationView
+  deleteOrganization(input: DeleteOrganizationInput): void
+
+  /* --------------------------- 任务 / 消息 / 归档 --------------------------- */
+
+  listTasks(): TaskRecord[]
+  getTask(taskId: string): TaskRecord | null
+  getTaskByConversation(conversationId: string): TaskRecord | null
+  createTask(input: CreateTaskRecordInput): TaskRecord
+  updateTask(taskId: string, patch: TaskRecordPatch): TaskRecord
+  /** 删除用户直达对话的任务索引；关联消息 / 事件 / 归档由外键级联清理。 */
+  deleteTask(taskId: string): void
+  listTaskMessages(taskId: string): ChatMessage[]
+  upsertTaskMessage(taskId: string, message: ChatMessage): void
+  addTaskEvent(input: CreateTaskEventInput): TaskEventView
+  listTaskEvents(limit?: number): TaskEventView[]
+  createArchive(input: CreateArchiveRecordInput): ArchiveRecord
+  getArchive(archiveId: string): ArchiveRecord | null
+  listArchives(): ArchiveRecord[]
+
+  upsertConversation(input: UpsertConversationInput): ConversationRecord
+  getConversation(conversationId: string): ConversationRecord | null
+  setConversationSessionFile(conversationId: string, sessionFile: string | null): void
+  listConversationMessages(conversationId: string): ChatMessage[]
+  upsertConversationMessage(conversationId: string, message: ChatMessage): void
+  clearConversationMessages(conversationId: string): void
+
+  upsertProposal(record: ProposalRecord): void
+  listProposals(conversationId?: string): ProposalRecord[]
+  getProposal(id: string): ProposalRecord | null
+  clearProposals(conversationId: string): void
+
+  /* ------------------------------- 应用注册 ------------------------------- */
+
+  listApps(): AppRecord[]
+  getApp(appId: string): AppRecord | null
+  getAppByCommand(command: string): AppRecord | null
+  /** 官方应用不可删除；自定义应用可下线。 */
+  upsertApp(input: CreateAppInput): AppRecord
+  deleteApp(appId: string): void
+  listAppRegistrations(appId?: string): AppRegistrationRecord[]
+  listEnabledAppsForBot(botId: string): AppRecord[]
+  /** 按 bot 开通应用；同一 bot 再次开通会恢复为 active。 */
+  grantApp(appId: string, botId: string, grantedBy?: string): AppRegistrationRecord
+  /** 取消注册；该 bot 的执行器随即不能再调用。 */
+  revokeApp(appId: string, botId: string, revokedBy?: string): AppRegistrationRecord
+}
