@@ -8,8 +8,9 @@ interface ProposalsOptions {
 
 export interface ProposalsState {
   proposalBusy: boolean
-  proposalError: string | null
-  setProposalError: (message: string | null) => void
+  /** 按 proposalId 隔离的错误：新卡片不会带上上一张卡的错误。 */
+  proposalErrors: Record<string, string>
+  clearProposalErrors: () => void
   confirmProposal: (proposal: ProposalView) => Promise<void>
   rejectProposal: (proposal: ProposalView) => Promise<void>
 }
@@ -17,17 +18,34 @@ export interface ProposalsState {
 /** 提案卡片的确认 / 拒绝，以及卡片上的忙碌与错误提示。 */
 export function useProposals({ setSnapshot }: ProposalsOptions): ProposalsState {
   const [proposalBusy, setProposalBusy] = useState(false)
-  const [proposalError, setProposalError] = useState<string | null>(null)
+  const [proposalErrors, setProposalErrors] = useState<Record<string, string>>({})
+
+  const clearProposalErrors = useCallback((): void => {
+    setProposalErrors({})
+  }, [])
+
+  const dropError = useCallback((proposalId: string): void => {
+    setProposalErrors((current) => {
+      if (!(proposalId in current)) return current
+      const next = { ...current }
+      delete next[proposalId]
+      return next
+    })
+  }, [])
+
+  const putError = useCallback((proposalId: string, message: string): void => {
+    setProposalErrors((current) => ({ ...current, [proposalId]: message }))
+  }, [])
 
   const confirmProposal = useCallback(
     async (proposal: ProposalView): Promise<void> => {
       setProposalBusy(true)
-      setProposalError(null)
+      dropError(proposal.id)
       try {
         const next = await window.raya.org.confirmProposal(proposal.id)
         setSnapshot(next)
       } catch (error) {
-        setProposalError(humanizeIpcError(error))
+        putError(proposal.id, humanizeIpcError(error))
         try {
           const next = await window.raya.org.getSnapshot()
           setSnapshot(next)
@@ -38,24 +56,30 @@ export function useProposals({ setSnapshot }: ProposalsOptions): ProposalsState 
         setProposalBusy(false)
       }
     },
-    [setSnapshot]
+    [dropError, putError, setSnapshot]
   )
 
   const rejectProposal = useCallback(
     async (proposal: ProposalView): Promise<void> => {
       setProposalBusy(true)
-      setProposalError(null)
+      dropError(proposal.id)
       try {
         const next = await window.raya.org.rejectProposal(proposal.id)
         setSnapshot(next)
       } catch (error) {
-        setProposalError(humanizeIpcError(error))
+        putError(proposal.id, humanizeIpcError(error))
       } finally {
         setProposalBusy(false)
       }
     },
-    [setSnapshot]
+    [dropError, putError, setSnapshot]
   )
 
-  return { proposalBusy, proposalError, setProposalError, confirmProposal, rejectProposal }
+  return {
+    proposalBusy,
+    proposalErrors,
+    clearProposalErrors,
+    confirmProposal,
+    rejectProposal
+  }
 }

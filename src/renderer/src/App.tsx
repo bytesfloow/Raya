@@ -60,7 +60,7 @@ export default function App(): JSX.Element {
       else if (scope === 'deleteNotice') tasks.setDeleteNotice(null)
       else {
         chat.setActionError(null)
-        proposals.setProposalError(null)
+        proposals.clearProposalErrors()
         tasks.setTaskError(null)
       }
     },
@@ -68,7 +68,7 @@ export default function App(): JSX.Element {
       archive.setArchiveError,
       archive.setArchiveNotice,
       chat.setActionError,
-      proposals.setProposalError,
+      proposals.clearProposalErrors,
       tasks.setDeleteNotice,
       tasks.setTaskConversationError,
       tasks.setTaskError
@@ -145,7 +145,7 @@ export default function App(): JSX.Element {
           taskEvents={chat.taskEvents}
           proposals={chat.visibleProposals}
           proposalBusy={proposals.proposalBusy}
-          proposalError={proposals.proposalError}
+          proposalErrors={proposals.proposalErrors}
           onConfirmProposal={(proposal) => void proposals.confirmProposal(proposal)}
           onRejectProposal={(proposal) => void proposals.rejectProposal(proposal)}
           onArchiveTask={(item) => void tasks.archiveTask(item)}

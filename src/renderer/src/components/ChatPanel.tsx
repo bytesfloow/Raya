@@ -28,7 +28,8 @@ interface ChatPanelProps {
   taskEvents: TaskEventView[]
   proposals: ProposalView[]
   proposalBusy: boolean
-  proposalError: string | null
+  /** 按 proposalId 取错误：卡片之间互不串味。 */
+  proposalErrors: Record<string, string>
   onConfirmProposal: (proposal: ProposalView) => void
   onRejectProposal: (proposal: ProposalView) => void
   onArchiveTask: (task: TaskView) => void
@@ -113,7 +114,7 @@ export function ChatPanel({
   taskEvents,
   proposals,
   proposalBusy,
-  proposalError,
+  proposalErrors,
   onConfirmProposal,
   onRejectProposal,
   onArchiveTask,
@@ -630,7 +631,11 @@ export function ChatPanel({
                       key={item.key}
                       proposal={item.proposal}
                       busy={proposalBusy && item.proposal.status === 'pending'}
-                      error={item.proposal.status === 'pending' ? proposalError : null}
+                      error={
+                        item.proposal.status === 'pending'
+                          ? (proposalErrors[item.proposal.id] ?? null)
+                          : null
+                      }
                       onConfirm={onConfirmProposal}
                       onReject={onRejectProposal}
                     />
