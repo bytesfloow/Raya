@@ -160,7 +160,16 @@ export function ManagementModals({
         : '删除'
 
   return (
-    <div className="compose-backdrop" data-mgmt-backdrop>
+    <div
+      className="compose-backdrop"
+      data-mgmt-backdrop
+      // 点遮罩空白处等于「取消」；点弹窗内部（事件目标是 section 及其子节点）不关闭。
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (busy) return
+        onCancel()
+      }}
+    >
       <section
         className="compose-sheet confirm-sheet mgmt-sheet"
         role="dialog"
