@@ -1115,17 +1115,41 @@ export class ConversationManager {
 
     if (task.status === 'failed') return
 
-    if (
-      task.dispatcherKind === 'user' &&
-      (task.status === 'dispatched' || task.status === 'working')
-    ) {
-      const reported = this.tasks.markStatus(task.id, 'reported')
-      this.tasks.recordEvent(
-        reported,
-        'reported',
-        truncate(result.finalText || '执行者完成了任务。', 1200)
-      )
-      service?.updateTaskState(reported)
+    if (task.dispatcherKind === 'user') {
+      if (task.status === 'dispatched' || task.status === 'working') {
+        const reported = this.tasks.markStatus(task.id, 'reported')
+        this.tasks.recordEvent(
+          reported,
+          'reported',
+          truncate(result.finalText || '执行者完成了任务。', 1200)
+        )
+        service?.updateTaskState(reported)
+      } else if (task.status === 'reported') {
+        service?.updateTaskState(task)
+      }
+      return
+    }
+
+    // bot 派发的任务必须明确收口：执行者结束运行却没有 report_task 时，
+    // 以前会永远停在 working（派发者既看不到失败也不会收到通知）。
+    if (task.status === 'dispatched' || task.status === 'working') {
+      const detail =
+        result.status === 'cancelled'
+          ? '任务运行被取消，未完成汇报。'
+          : truncate(
+              result.finalText || '执行者结束了任务运行但没有调用 report_task。',
+              1200
+            )
+      const failed = this.tasks.markStatus(task.id, 'failed')
+      this.tasks.recordEvent(failed, 'failed', `任务未完成汇报：${detail}`)
+      void this.notifyDispatcher(
+        failed,
+        `【任务未收口】执行者「${failed.executorName}」的任务「${failed.title}」结束了运行但没有汇报：${detail}`,
+        `系统通知：你派给「${failed.executorName}」的任务「${failed.title}」（taskId=${failed.id}）结束了运行但没有调用 report_task，已标记为 failed。请向用户如实说明，并决定是否重新派发。`
+      ).catch((error: unknown) => {
+        console.error('[raya:tasks] notify unreported task failed', error)
+      })
+      service?.updateTaskState(failed)
       return
     }
 
