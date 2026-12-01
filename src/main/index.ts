@@ -22,6 +22,27 @@ const runtimeSupervisor = new RuntimeSupervisor(
   databasePath
 )
 
+/**
+ * 同一 user-data-dir 只允许一个实例：两个写者各自缓存会话状态，会把同一轮对话的
+ * 消息顺序写成交错的。锁文件跟着 user-data-dir 走，所以不同 --user-data-dir
+ * （例如多开测试台）仍然可以并行启动。
+ */
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+
+if (!hasSingleInstanceLock) {
+  console.log('[raya:main] another instance owns this user-data-dir, quitting')
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    const [existing] = BrowserWindow.getAllWindows()
+    if (!existing) return
+    if (existing.isMinimized()) existing.restore()
+    if (!existing.isVisible()) existing.show()
+    existing.focus()
+    console.log('[raya:main] second instance rejected; focused the existing window')
+  })
+}
+
 let quitting = false
 
 function createWindow(): BrowserWindow {
@@ -329,6 +350,12 @@ function broadcastOrganization(): void {
 }
 
 void app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) {
+    // 已经有一个实例在跑：本实例不建窗口、不拉 runtime，直接退出。
+    console.log('[raya:main] skipping startup without the single-instance lock')
+    app.quit()
+    return
+  }
   console.log(
     `[raya:main] app ready name=${app.getName()} version=${app.getVersion()} db=${databasePath} workspaces=${workspaceDir}`
   )
