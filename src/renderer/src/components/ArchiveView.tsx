@@ -75,8 +75,56 @@ function sectionLabel(title: string | null): string | null {
   return title
 }
 
+/** 把一段正文拆成段落块（空行分隔）。 */
+function splitBlocks(text: string): string[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+}
+
+/**
+ * 段落去重用的归一化键：归档正文里同一条内容会出现两次
+ * （会话记录里的消息 + 事件列表里的「[汇报] 时间戳：同一段文字」），
+ * 去掉小标题 / 列表符号 / 事件标签 / 时间戳之后应当得到同一个键。
+ */
+function blockKey(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+.*$/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '')
+    .replace(/^\s*\[[^\]]+\]\s*/gm, '')
+    .replace(/\d{4}-\d{2}-\d{2}[T ][\d:.]+Z?/g, '')
+    .replace(/^\s*[：:]\s*/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** 每类分节只保留一个，并在合并后的正文里去掉重复段落。 */
+function mergeSections(sections: Section[]): Section[] {
+  const merged: Section[] = []
+  const seen = new Set<string>()
+  for (const section of sections) {
+    const label = sectionLabel(section.title)
+    const kept: string[] = []
+    for (const block of splitBlocks(section.text)) {
+      const key = blockKey(block)
+      if (key) {
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      kept.push(block)
+    }
+    if (kept.length === 0) continue
+    const text = kept.join('\n\n')
+    const existing = merged.findIndex((item) => sectionLabel(item.title) === label)
+    if (existing === -1) merged.push({ ...section, text })
+    else merged[existing] = { ...merged[existing], text: `${merged[existing].text}\n\n${text}` }
+  }
+  return merged
+}
+
 export function ArchiveView({ detail, onBack, kicker = '归档' }: ArchiveViewProps): JSX.Element {
-  const sections = parseSections(detail.content)
+  const sections = mergeSections(parseSections(detail.content))
   const when = formatArchiveWhen(detail.createdAt)
   const byline = [detail.executorName, detail.organizationName, when].filter(Boolean).join('  ·  ')
 
