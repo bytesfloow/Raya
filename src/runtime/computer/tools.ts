@@ -142,14 +142,6 @@ async function collectFiles(
   }
 }
 
-export const COMPUTER_TOOL_NAMES = [
-  'read_file',
-  'write_file',
-  'edit_file',
-  'find_files',
-  'read_image'
-] as const
-
 export function createComputerTools(options: ComputerToolOptions): unknown[] {
   const workspaceDir = path.resolve(options.workspaceDir)
   const readonly = options.access === 'readonly'

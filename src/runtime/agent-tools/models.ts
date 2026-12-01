@@ -14,9 +14,6 @@ export interface ModelToolOptions {
 
 export const READ_MODELS_TOOL_NAME = 'read_models'
 
-/** 装配顺序同时也是 toolNamesForRole 的顺序。 */
-export const MODEL_TOOL_NAMES = [READ_MODELS_TOOL_NAME] as const
-
 const READ_ACTIONS = ['catalog', 'get'] as const
 
 function describeCatalog(modelSettings: ModelSettingsService): Record<string, unknown> {

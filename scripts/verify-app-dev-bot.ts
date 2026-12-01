@@ -26,7 +26,7 @@ import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
-import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
+import { createToolsForRole } from '../src/runtime/computer/toolset.ts'
 import type { SessionBackend } from '../src/runtime/chat/backend.ts'
 import { CustomAppService, CustomAppError, assertSafeAppId } from '../src/runtime/apps/custom.ts'
 import { deleteCustomApp, listAppAdminViews } from '../src/runtime/apps/service.ts'
@@ -41,6 +41,32 @@ const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
 const APPS_ROOT = join(WORK_DIR, 'apps')
 const EVIDENCE_PATH = join(OUTPUT_DIR, 'evidence.json')
 const RUN_LOG_PATH = join(OUTPUT_DIR, 'verify-run.log')
+
+/** createToolsForRole 的装配顺序；写死一份，免得断言跟着实现走。 */
+const MAIN_TOOL_ORDER = [
+  'read_file',
+  'write_file',
+  'edit_file',
+  'find_files',
+  'read_image',
+  'read_organization',
+  'manage_bot',
+  'manage_team',
+  'manage_member',
+  'read_apps',
+  'manage_app_access',
+  'read_models'
+]
+const APP_DEV_TOOL_ORDER = [
+  'read_file',
+  'write_file',
+  'edit_file',
+  'find_files',
+  'read_image',
+  'read_apps',
+  'manage_app',
+  'test_app'
+]
 
 interface Check {
   name: string
@@ -372,8 +398,8 @@ async function main(): Promise<void> {
     }
     record(
       'app-tools-role-clipped',
-      JSON.stringify([...appDevTools.keys()]) === JSON.stringify(toolNamesForRole('app_dev')) &&
-        JSON.stringify([...mainTools.keys()]) === JSON.stringify(toolNamesForRole('main')) &&
+      JSON.stringify([...appDevTools.keys()]) === JSON.stringify(APP_DEV_TOOL_ORDER) &&
+        JSON.stringify([...mainTools.keys()]) === JSON.stringify(MAIN_TOOL_ORDER) &&
         appDevTools.has('read_apps') &&
         appDevTools.has('manage_app') &&
         appDevTools.has('test_app') &&

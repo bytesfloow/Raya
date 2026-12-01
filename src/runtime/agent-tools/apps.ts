@@ -11,10 +11,12 @@ import type { OrganizationRepository } from '../../persistence'
 import {
   CUSTOM_APP_ENTRY_PREFIX,
   OFFICIAL_RAYA_APP_ID,
+  canDeleteApp,
+  isSystemApp,
   type AppRecord
 } from '../../shared/apps'
 import type { ProposalService } from '../organization/proposals'
-import { CustomAppError, type CustomAppService } from '../apps/custom'
+import { CustomAppError, MAX_ARGV_ITEMS, type CustomAppService } from '../apps/custom'
 import { LookupError, resolveAppRef, resolveBot } from './support'
 import {
   ToolArgumentError,
@@ -45,23 +47,10 @@ export const MANAGE_APP_ACCESS_TOOL_NAME = 'manage_app_access'
 export const MANAGE_APP_TOOL_NAME = 'manage_app'
 export const TEST_APP_TOOL_NAME = 'test_app'
 
-/** 装配顺序同时也是 toolNamesForRole 的顺序。 */
-export const MAIN_APP_TOOL_NAMES = [
-  READ_APPS_TOOL_NAME,
-  MANAGE_APP_ACCESS_TOOL_NAME
-] as const
-
-export const APP_DEV_APP_TOOL_NAMES = [
-  READ_APPS_TOOL_NAME,
-  MANAGE_APP_TOOL_NAME,
-  TEST_APP_TOOL_NAME
-] as const
-
 const READ_ACTIONS = ['list', 'show'] as const
 const ACCESS_ACTIONS = ['grant', 'revoke'] as const
 const BIND_ACTIONS = ['create', 'update'] as const
-const MAX_TEST_ARGS = 63
-const APP_ARGS = { max: MAX_TEST_ARGS, example: '["--city","上海"]' }
+const APP_ARGS = { max: MAX_ARGV_ITEMS, example: '["--city","上海"]' }
 
 /* --------------------------------- 参数读取 --------------------------------- */
 
@@ -99,8 +88,8 @@ function listAppEntries(repo: OrganizationRepository): AppListEntry[] {
     status: app.status,
     entry: app.entry,
     version: app.version,
-    isSystem: app.kind === 'official',
-    canDelete: app.kind !== 'official',
+    isSystem: isSystemApp(app.kind),
+    canDelete: canDeleteApp(app.kind),
     activeGrantCount: registrations.filter(
       (item) => item.appId === app.id && item.status === 'active'
     ).length
@@ -135,8 +124,8 @@ async function describeAppDetail(
     }
     return {
       app: registered,
-      isSystem: registered.kind === 'official',
-      canDelete: registered.kind !== 'official',
+      isSystem: isSystemApp(registered.kind),
+      canDelete: canDeleteApp(registered.kind),
       registrationCount: repo.listAppRegistrations(registered.id).length,
       controlled,
       manifest
@@ -261,7 +250,7 @@ async function runAppSelfTest(
 
 /* ---------------------------------- 工具实现 ---------------------------------- */
 
-function readAppsTool(options: AppToolOptions): unknown {
+export function createReadAppsTool(options: AppToolOptions): unknown {
   return {
     name: READ_APPS_TOOL_NAME,
     label: '读取应用清单',
@@ -314,7 +303,7 @@ function readAppsTool(options: AppToolOptions): unknown {
   }
 }
 
-function manageAppAccessTool(options: AppToolOptions): unknown {
+export function createManageAppAccessTool(options: AppToolOptions): unknown {
   return {
     name: MANAGE_APP_ACCESS_TOOL_NAME,
     label: '开通或取消应用',
@@ -458,7 +447,7 @@ function testAppTool(options: AppToolOptions): unknown {
         args: {
           type: 'array',
           items: { type: 'string' },
-          maxItems: MAX_TEST_ARGS,
+          maxItems: MAX_ARGV_ITEMS,
           description: '可选：传给应用的参数，例如 ["--city","上海"]。'
         }
       },
@@ -493,15 +482,6 @@ function testAppTool(options: AppToolOptions): unknown {
       }
     }
   }
-}
-
-/** read_apps 由 main 与 app_dev 共用，两个角色的参数与输出完全一致。 */
-export function createReadAppsTool(options: AppToolOptions): unknown {
-  return readAppsTool(options)
-}
-
-export function createManageAppAccessTool(options: AppToolOptions): unknown {
-  return manageAppAccessTool(options)
 }
 
 /** 应用开发 bot 的提交与自测两个工具。 */

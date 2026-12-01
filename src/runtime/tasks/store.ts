@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { truncate } from '../../shared/text'
 import type { ChatMessage } from '../../shared/chat'
 import { chiefConversationId, taskConversationId } from '../../shared/chat'
 import type {
@@ -21,10 +22,7 @@ import type {
   TaskStatus,
   TaskView
 } from '../../shared/organization'
-import type {
-  CreateTaskRecordInput,
-  OrganizationRepository
-} from '../../persistence'
+import { nowIso, type CreateTaskRecordInput, type OrganizationRepository } from '../../persistence'
 
 export interface TaskStoreOptions {
   repo: OrganizationRepository
@@ -53,15 +51,6 @@ export interface ArchiveResult {
   task: TaskRecord
   archive: ArchiveRecord
   content: string
-}
-
-function nowIso(): string {
-  return new Date().toISOString()
-}
-
-function truncate(text: string, max: number): string {
-  const trimmed = text.trim()
-  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
 }
 
 function statusLabel(status: TaskStatus): string {

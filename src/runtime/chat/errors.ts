@@ -2,6 +2,8 @@
  * 把 PI SDK / provider 抛出的错误转换成界面可直接展示的简体中文提示。
  * 保留一小段原始信息，方便排查；不记录或回显任何凭证。
  */
+import { truncate } from '../../shared/text'
+
 const MAX_RAW_LENGTH = 360
 
 function rawMessage(error: unknown): string {
@@ -12,11 +14,6 @@ function rawMessage(error: unknown): string {
   } catch {
     return String(error)
   }
-}
-
-function truncate(text: string): string {
-  const compact = text.replace(/\s+/g, ' ').trim()
-  return compact.length > MAX_RAW_LENGTH ? `${compact.slice(0, MAX_RAW_LENGTH)}…` : compact
 }
 
 export function isAbortError(error: unknown): boolean {
@@ -30,7 +27,7 @@ export function isAbortError(error: unknown): boolean {
 }
 
 export function describeSessionError(error: unknown, subject = '会话'): string {
-  const raw = truncate(rawMessage(error))
+  const raw = truncate(rawMessage(error), MAX_RAW_LENGTH, { compact: true })
   const lower = raw.toLowerCase()
 
   if (

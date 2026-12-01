@@ -12,6 +12,7 @@
 import type { OrganizationRepository } from '../../persistence'
 import type { CustomAppManifest } from '../../shared/apps'
 import {
+  MAX_ARGV_ITEMS,
   buildArgsFromParameters,
   type CustomAppService,
   type ValidatedCustomApp
@@ -24,9 +25,10 @@ import {
   toolErrorResult,
   type ToolResult
 } from './result'
+import { stringArrayParam } from './params'
 
-/** 与受控运行器一致的 argv 上限。 */
-const MAX_ARGV_ITEMS = 63
+/** 没有 parameters 的应用：模型给的 args 原样透传。 */
+const RAW_ARGS = { max: MAX_ARGV_ITEMS, example: '["--ping"]' }
 /** 单个 bot 的应用工具超过这个数时只告警、不截断：它是上下文预算的早期信号。 */
 const TOOL_COUNT_WARN_THRESHOLD = 20
 
@@ -97,24 +99,6 @@ function toolDescription(manifest: CustomAppManifest): string {
   )
 }
 
-/** 没有 parameters 的应用：模型给的 args 原样透传。 */
-function rawArgs(params: Record<string, unknown>): string[] {
-  const raw = params.args
-  if (raw === undefined || raw === null) return []
-  if (!Array.isArray(raw)) {
-    throw new ToolArgumentError('args 必须是字符串数组，例如 ["--ping"]。')
-  }
-  if (raw.length > MAX_ARGV_ITEMS) {
-    throw new ToolArgumentError(`args 最多 ${MAX_ARGV_ITEMS} 项。`)
-  }
-  return raw.map((item) => {
-    if (typeof item !== 'string') {
-      throw new ToolArgumentError('args 的每一项都必须是字符串。')
-    }
-    return item
-  })
-}
-
 function buildTool(options: CustomAppToolsOptions, validated: ValidatedCustomApp): unknown {
   const { manifest } = validated
   const name = customAppToolName(manifest.command)
@@ -162,7 +146,7 @@ function buildTool(options: CustomAppToolsOptions, validated: ValidatedCustomApp
         try {
           argv = current.manifest.parameters
             ? buildArgsFromParameters(current.manifest, params)
-            : rawArgs(params)
+            : stringArrayParam(params, 'args', RAW_ARGS)
         } catch (error) {
           if (error instanceof ToolArgumentError) return argumentErrorResult(error.message)
           return toolErrorResult(`运行应用「${target}」`, target, error)

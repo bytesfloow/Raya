@@ -87,13 +87,6 @@ export interface OrganizationToolOptions {
   proposals: ProposalService
 }
 
-export const ORGANIZATION_TOOL_NAMES = [
-  'read_organization',
-  'manage_bot',
-  'manage_team',
-  'manage_member'
-] as const
-
 /* --------------------------------- 参数读取 --------------------------------- */
 
 /** bot 的 id 或名称列表；不做逗号切分，也不接受 JSON 字符串。 */

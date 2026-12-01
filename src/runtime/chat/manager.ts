@@ -28,14 +28,13 @@ import type {
   TaskStatus,
   TaskView
 } from '../../shared/organization'
-import type { OrganizationRepository } from '../../persistence'
-import type { AppliedProposal, ProposalPayload } from '../organization/proposals'
+import { nowIso, type OrganizationRepository } from '../../persistence'
+import type { AppliedProposal, ProposalPayload, ProposalService } from '../organization/proposals'
 import type { SessionBackend } from './backend'
 import { buildChiefSystemPrompt, buildTaskSystemPrompt } from './prompts'
 import { ConversationService } from './service'
 import { buildMainBotSystemPrompt } from '../main-bot/prompt'
 import { buildAppDevSystemPrompt } from '../app-dev/prompt'
-import type { ProposalService } from '../organization/proposals'
 import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
@@ -43,6 +42,7 @@ import { createToolsForRole } from '../computer/toolset'
 import type { AgentRole, AgentIdentity, AgentServices, TaskListItem } from '../agent-tools/support'
 import type { CustomAppService } from '../apps/custom'
 import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
+import { truncate } from '../../shared/text'
 import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
 import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
 import type { ArchiveResult, TaskStoreService } from '../tasks/store'
@@ -63,15 +63,6 @@ interface ConversationManagerOptions {
 export interface UserTaskStartResult {
   task: TaskView
   state: ChatSessionState
-}
-
-function nowIso(): string {
-  return new Date().toISOString()
-}
-
-function truncate(text: string, max: number): string {
-  const trimmed = text.trim()
-  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
 }
 
 function defaultTitle(instructions: string): string {

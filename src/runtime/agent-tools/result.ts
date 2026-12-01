@@ -7,7 +7,7 @@
  * 返回体只回必要字段：状态、变更是否生效、可读说明，不回显整块组织快照。
  */
 
-export type ProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed' | 'cancelled'
+import type { ProposalStatus } from '../../shared/organization'
 
 export interface ProposalOutcome {
   status: ProposalStatus

@@ -21,7 +21,7 @@ import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { AppCatalogService } from '../src/runtime/apps/catalog.ts'
 import { CustomAppService } from '../src/runtime/apps/custom.ts'
-import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
+import { createToolsForRole } from '../src/runtime/computer/toolset.ts'
 import { buildMainBotSystemPrompt } from '../src/runtime/main-bot/prompt.ts'
 import { buildAppDevSystemPrompt } from '../src/runtime/app-dev/prompt.ts'
 import { buildChiefSystemPrompt } from '../src/runtime/chat/prompts.ts'
@@ -291,8 +291,7 @@ async function main(): Promise<void> {
       'role-tool-assembly-and-counts',
       Object.entries(assembled).every(
         ([role, names]) =>
-          JSON.stringify(names) === JSON.stringify(expected[role as AgentIdentity['role']]) &&
-          JSON.stringify(names) === JSON.stringify(toolNamesForRole(role as AgentIdentity['role']))
+          JSON.stringify(names) === JSON.stringify(expected[role as AgentIdentity['role']])
       ) &&
         assembled.main.length === 12 &&
         assembled.chief.length === 10 &&

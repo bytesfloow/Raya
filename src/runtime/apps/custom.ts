@@ -39,6 +39,8 @@ const PARAMETER_ENUM_LIMIT = 20
 const DEFAULT_TIMEOUT_MS = 15_000
 const MAX_TIMEOUT_MS = 60_000
 const MAX_OUTPUT_BYTES = 512 * 1024
+/** 一次调用最多接受的 argv 项数；工具层的 schema 与运行器共用这个上限。 */
+export const MAX_ARGV_ITEMS = 63
 const TRASH_DIR = '.trash'
 
 export class CustomAppError extends Error {
@@ -561,11 +563,11 @@ export class CustomAppService {
   ): Promise<CustomAppRunResult> {
     const validated = typeof app === 'string' ? await this.validate(app) : app
     const runArgs = args.map((value) => String(value))
-    if (runArgs.length > 63) {
+    if (runArgs.length > MAX_ARGV_ITEMS) {
       return {
         exitCode: 2,
         stdout: '',
-        stderr: '自定义应用参数过多，最多 63 个参数。\n',
+        stderr: `自定义应用参数过多，最多 ${MAX_ARGV_ITEMS} 个参数。\n`,
         timedOut: false,
         truncated: false
       }

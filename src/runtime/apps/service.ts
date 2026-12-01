@@ -6,6 +6,7 @@
  * - 自定义应用先清空全部开通关系，再移除登记；
  * - 应用目录移入受控 appsRoot/.trash，运行器只解析 appsRoot/{appId}，因此不会再执行。
  */
+import { canDeleteApp, isSystemApp } from '../../shared/apps'
 import type {
   AppAdminView,
   AppGrantView,
@@ -78,8 +79,8 @@ export function listAppAdminViews(repo: OrganizationRepository): AppAdminView[] 
     return {
       view: {
         ...app,
-        isSystem: app.kind === 'official',
-        canDelete: app.kind !== 'official',
+        isSystem: isSystemApp(app.kind),
+        canDelete: canDeleteApp(app.kind),
         activeGrantCount: summary.active.length,
         revocationCount: summary.revoked,
         activeGrants

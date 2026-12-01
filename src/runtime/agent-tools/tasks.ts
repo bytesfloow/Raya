@@ -17,16 +17,6 @@ import {
   textParam
 } from './params'
 
-export const CHIEF_TASK_TOOL_NAMES = [
-  'dispatch_task',
-  'read_tasks',
-  'archive_task',
-  'read_archives',
-  'read_task_workspace'
-] as const
-
-export const WORKER_TASK_TOOL_NAMES = ['report_task', 'read_tasks'] as const
-
 export interface TaskToolOptions {
   identity: AgentIdentity
   gateway: TaskGateway
@@ -576,10 +566,4 @@ export function createTaskTools(options: TaskToolOptions): unknown[] {
     default:
       return []
   }
-}
-
-export function taskToolNamesForRole(role: AgentIdentity['role']): readonly string[] {
-  if (role === 'chief') return CHIEF_TASK_TOOL_NAMES
-  if (role === 'worker') return WORKER_TASK_TOOL_NAMES
-  return []
 }

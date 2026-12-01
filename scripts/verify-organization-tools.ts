@@ -15,7 +15,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
-import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
+import { createToolsForRole } from '../src/runtime/computer/toolset.ts'
 import { OFFICIAL_RAYA_APP_ID } from '../src/shared/apps.ts'
 import type { AgentIdentity } from '../src/runtime/agent-tools/support.ts'
 import type { BotRecord, OrganizationView } from '../src/shared/organization.ts'
@@ -25,6 +25,22 @@ const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-organization-tools')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+
+/** createToolsForRole({ role: 'main' }) 的装配顺序；写死一份，免得断言跟着实现走。 */
+const MAIN_TOOL_ORDER = [
+  'read_file',
+  'write_file',
+  'edit_file',
+  'find_files',
+  'read_image',
+  'read_organization',
+  'manage_bot',
+  'manage_team',
+  'manage_member',
+  'read_apps',
+  'manage_app_access',
+  'read_models'
+]
 
 interface Check {
   name: string
@@ -149,7 +165,7 @@ async function main(): Promise<void> {
     const names = assembled.map((tool) => tool.name)
     record(
       'main-tools-assembled',
-      names.join(',') === toolNamesForRole('main').join(',') &&
+      names.join(',') === MAIN_TOOL_ORDER.join(',') &&
         [
           'read_organization',
           'manage_bot',

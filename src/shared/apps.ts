@@ -101,6 +101,15 @@ export interface DeleteAppResult {
   filesMoved: boolean
 }
 
+/** 官方 raya 是唯一的系统应用：不可删除、不可编辑。 */
+export function isSystemApp(kind: AppKind): boolean {
+  return kind === 'official'
+}
+
+export function canDeleteApp(kind: AppKind): boolean {
+  return kind !== 'official'
+}
+
 /** 应用命令名：官方固定为 raya；自定义应用使用自己的稳定命令名。 */
 export const APP_COMMAND_PATTERN = /^[a-z][a-z0-9-]{1,31}$/
 

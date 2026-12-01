@@ -79,6 +79,7 @@ import type {
 import { initializeDatabase } from './schema'
 
 export { SCHEMA_VERSION } from './schema'
+export { nowIso } from './db'
 export type { ConversationRecord, ProposalRecord }
 
 export interface CreateTaskRecordInput {
