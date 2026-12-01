@@ -92,6 +92,11 @@ export interface ProposalView {
   resolvedAt: string | null
   /** 确认 / 拒绝后的结果说明。 */
   resultText: string | null
+  /**
+   * 确认执行失败的提案可以用同一个 id 再次 confirm（重新校验后执行），不会新建提案；
+   * 界面据此显示「重试」。不可重试的失败（例如重启后缺少密钥载荷）为 false。
+   */
+  retryable: boolean
 }
 
 export interface StorageInfo {

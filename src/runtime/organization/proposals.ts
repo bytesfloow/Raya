@@ -151,7 +151,8 @@ function viewFromRecord(record: ProposalRecord): ProposalView {
     status: record.status,
     createdAt: record.createdAt,
     resolvedAt: record.resolvedAt,
-    resultText: record.resultText
+    resultText: record.resultText,
+    retryable: false
   }
 }
 
@@ -198,6 +199,11 @@ function pushChange(
 export class ProposalService {
   private readonly pending = new Map<string, PendingProposal>()
   private readonly recent: ProposalView[] = []
+  /**
+   * 可重试的失败提案载荷（同 id 重试，不新建卡片）。只在内存：
+   * model_settings 的密钥在落盘时已被剔除，重启后不再列入可重试。
+   */
+  private readonly retryable = new Map<string, ProposalPayload>()
 
   constructor(
     private readonly repo: OrganizationRepository,
@@ -273,7 +279,8 @@ export class ProposalService {
       status: 'pending',
       createdAt: new Date().toISOString(),
       resolvedAt: null,
-      resultText: null
+      resultText: null,
+      retryable: false
     }
     const entry: PendingProposal = {
       view,
@@ -293,7 +300,7 @@ export class ProposalService {
   }
 
   async confirm(proposalId: string): Promise<ProposalView> {
-    const entry = this.pending.get(proposalId)
+    const entry = this.pending.get(proposalId) ?? this.reviveFailed(proposalId)
     if (!entry) throw new Error('该变更不存在，或已经被处理。')
 
     entry.detachAbort?.()
@@ -309,6 +316,8 @@ export class ProposalService {
       const resultText = applied.text
       view.status = 'applied'
       view.resultText = resultText
+      view.retryable = false
+      this.retryable.delete(view.id)
       this.persistSafely(view, entry.payload)
       this.recent.unshift(view)
       this.emitSnapshot()
@@ -329,18 +338,58 @@ export class ProposalService {
       const detail = error instanceof Error ? error.message : String(error)
       view.status = 'failed'
       view.resultText = `执行失败：${detail}`
+      // 失败卡不丢弃载荷：同一个 proposalId 可以再次 confirm，重新校验后执行。
+      view.retryable = true
+      this.retryable.set(view.id, entry.payload)
       this.persistSafely(view, entry.payload)
       this.recent.unshift(view)
       this.emitSnapshot()
       console.error(`[raya:org] proposal failed id=${view.id}: ${detail}`)
       this.settle(entry, {
         status: 'failed',
-        message: `执行失败：${detail}。数据没有发生变化。`,
+        message: `执行失败：${detail}${detail.endsWith('。') ? '' : '。'}数据没有发生变化。`,
         proposal: cloneProposal(view),
         isError: true
       })
       return cloneProposal(view)
     }
+  }
+
+  /**
+   * 失败卡重试：同一个 proposalId 重新进入待确认并重新校验 / 执行，不新建提案。
+   * 校验失败（例如任务仍未归档）会原地报出原因，卡片保持 failed 且仍可再试。
+   */
+  private reviveFailed(proposalId: string): PendingProposal | null {
+    const payload = this.retryable.get(proposalId)
+    const view = this.recent.find((item) => item.id === proposalId)
+    if (!payload || !view || view.status !== 'failed') return null
+    if (this.pending.size > 0) {
+      const existing = Array.from(this.pending.values())[0]
+      throw new ProposalConflictError({ id: existing.view.id, title: existing.view.title })
+    }
+    // 重新校验当前数据；失败时保持 failed 状态，异常由调用方展示。
+    const preview = this.buildPreview(payload)
+    view.title = preview.title
+    view.summary = preview.summary
+    view.changes = preview.changes
+    view.warnings = preview.warnings
+    view.status = 'pending'
+    view.resolvedAt = null
+    view.resultText = null
+    view.retryable = false
+    const entry: PendingProposal = {
+      view,
+      payload,
+      resolve: null,
+      settled: false,
+      restored: true,
+      detachAbort: null
+    }
+    this.persist(view, payload)
+    this.pending.set(view.id, entry)
+    this.emitSnapshot()
+    console.log(`[raya:org] proposal retry id=${view.id} kind=${view.kind} title=${view.title}`)
+    return entry
   }
 
   async reject(proposalId: string): Promise<ProposalView> {
@@ -353,6 +402,8 @@ export class ProposalService {
     view.status = 'rejected'
     view.resolvedAt = new Date().toISOString()
     view.resultText = '用户拒绝，变更未生效。'
+    view.retryable = false
+    this.retryable.delete(proposalId)
     this.persistSafely(view, entry.payload)
     this.recent.unshift(view)
     this.emitSnapshot()
@@ -384,6 +435,8 @@ export class ProposalService {
     entry.view.status = 'cancelled'
     entry.view.resolvedAt = new Date().toISOString()
     entry.view.resultText = reason
+    entry.view.retryable = false
+    this.retryable.delete(entry.view.id)
     this.persistSafely(entry.view, entry.payload)
     this.recent.unshift(entry.view)
     entry.detachAbort?.()
@@ -425,6 +478,9 @@ export class ProposalService {
       })
     }
     const kept = this.recent.filter((view) => view.conversationId !== conversationId)
+    for (const view of this.recent) {
+      if (view.conversationId === conversationId) this.retryable.delete(view.id)
+    }
     this.recent.length = 0
     this.recent.push(...kept)
     this.repo.clearProposals(conversationId)
@@ -484,6 +540,15 @@ export class ProposalService {
     for (const record of records) {
       const view = viewFromRecord(record)
       if (record.status !== 'pending') {
+        // 失败卡可以重试：只在内存里恢复可重试载荷；模型设置的密钥已在落盘时剔除，
+        // 重启后不再列入可重试，避免用残缺载荷重新执行。
+        if (record.status === 'failed' && record.kind !== 'model_settings') {
+          const payload = parsePayload(record.payloadJson)
+          if (payload) {
+            view.retryable = true
+            this.retryable.set(view.id, payload)
+          }
+        }
         settled.push(view)
         continue
       }

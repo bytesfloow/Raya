@@ -52,9 +52,9 @@ async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
 
-  const repo = createOrganizationRepository(DB_PATH)
+  let repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const proposals = new ProposalService(repo, () => undefined, () => undefined)
+  let proposals = new ProposalService(repo, () => undefined, () => undefined)
 
   try {
     const team = repo.createOrganization({
@@ -155,6 +155,77 @@ async function main(): Promise<void> {
     )
 
     /* ---------------- BUG-ORG-4：失败卡用同一 id 重试 ---------------- */
+    const retryTeam = repo.createOrganization({
+      name: '失败重试验收团队',
+      description: '回归：失败卡原地重试',
+      newChief: { name: '重试首席', title: '总指挥', responsibilities: '协调' },
+      newMembers: [{ name: '重试执行', title: '执行', responsibilities: '执行任务' }]
+    })
+    const retryMember = retryTeam.bots.find((bot) => !bot.isChief)!
+    const failingCall = proposals.propose(
+      { kind: 'delete_member', input: { botId: retryMember.id } },
+      undefined,
+      MAIN_CONVERSATION_ID
+    )
+    const failingView = await pendingView(proposals)
+    // 卡片已经建好之后再产生未归档任务：确认时会重新校验并安全失败。
+    const lateTaskId = 'task-verify-retry-late'
+    repo.createTask({
+      id: lateTaskId,
+      organizationId: retryTeam.id,
+      parentTaskId: null,
+      dispatcherKind: 'user',
+      dispatcherBotId: null,
+      dispatcherName: '用户',
+      executorBotId: retryMember.id,
+      executorName: retryMember.name,
+      title: '确认前才出现的任务',
+      instructions: '',
+      conversationId: `task:${lateTaskId}`
+    })
+    const failedView = await proposals.confirm(failingView.id)
+    const failureOutcome = await failingCall
+    record(
+      'failed-card-is-marked-retryable',
+      failedView.status === 'failed' &&
+        failedView.retryable === true &&
+        failureOutcome.status === 'failed' &&
+        /未归档任务/.test(failureOutcome.message) &&
+        Boolean(repo.getBot(retryMember.id)),
+      `status=${failedView.status} retryable=${failedView.retryable} message=${failureOutcome.message}`
+    )
+
+    // 重启后失败卡仍是可重试状态（载荷从 SQLite 恢复）。
+    await repo.close()
+    repo = createOrganizationRepository(DB_PATH)
+    await repo.open()
+    proposals = new ProposalService(repo, () => undefined, () => undefined)
+    const restoredFailed = proposals
+      .getRecentViews()
+      .find((view) => view.id === failedView.id)
+    record(
+      'failed-card-is-retryable-after-restart',
+      restoredFailed?.status === 'failed' && restoredFailed?.retryable === true,
+      `restoredRetryable=${String(restoredFailed?.retryable)} status=${restoredFailed?.status ?? 'none'}`
+    )
+
+    // 处理掉阻塞原因（归档任务）后，用同一个 proposalId 重试即可生效。
+    repo.updateTask(lateTaskId, { status: 'archived' })
+    const retried = await proposals.confirm(failedView.id)
+    record(
+      'retry-same-proposal-applies',
+      retried.status === 'applied' &&
+        retried.id === failedView.id &&
+        repo.getBot(retryMember.id) === null,
+      `status=${retried.status} id=${retried.id} botExists=${Boolean(repo.getBot(retryMember.id))}`
+    )
+    const deleteRows = repo.listProposals().filter((row) => row.kind === 'delete_member')
+    record(
+      'retry-does-not-create-a-new-proposal',
+      deleteRows.length === 1 && deleteRows[0]?.id === failedView.id,
+      `rows=${deleteRows.map((row) => `${row.id}:${row.status}`).join(',')}`
+    )
+
     await writeFile(
       join(OUTPUT_DIR, 'verification.json'),
       JSON.stringify(
