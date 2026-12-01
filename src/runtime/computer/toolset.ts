@@ -1,5 +1,5 @@
 /**
- * 按角色装配常驻工具：电脑操作工具 + 组织管理工具（仅 main）+ 受约束 CLI 执行器。
+ * 按角色装配常驻工具：电脑操作工具 + 组织管理工具（仅 main）+ 任务工具（chief / worker）+ CLI 执行器（main / app_dev）。
  */
 import { COMPUTER_TOOL_NAMES, createComputerTools } from './tools'
 import { RUN_RAYA_CLI_TOOL_NAME, createRunRayaCliTool } from '../apps/tool'
@@ -7,7 +7,8 @@ import {
   ORGANIZATION_TOOL_NAMES,
   createOrganizationTools
 } from '../agent-tools/organization'
-import type { RayaBotRole, RayaCliIdentity, RayaCliServices } from '../apps/types'
+import { createTaskTools, taskToolNamesForRole } from '../agent-tools/tasks'
+import type { RayaBotRole, RayaCliIdentity, RayaCliServices, RayaTaskGateway } from '../apps/types'
 
 export interface RayaToolsetOptions {
   role: RayaBotRole
@@ -15,6 +16,13 @@ export interface RayaToolsetOptions {
   access: 'readwrite' | 'readonly'
   cliServices: RayaCliServices
   identity: RayaCliIdentity
+}
+
+function requireTaskGateway(services: RayaCliServices): RayaTaskGateway {
+  if (!services.tasks) {
+    throw new Error('装配任务工具需要 cliServices.tasks；当前运行时没有注入任务服务。')
+  }
+  return services.tasks
 }
 
 export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
@@ -30,12 +38,12 @@ export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
     case 'chief':
       return [
         ...createComputerTools({ workspaceDir, access }),
-        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+        ...createTaskTools({ identity, gateway: requireTaskGateway(cliServices) })
       ]
     case 'worker':
       return [
         ...createComputerTools({ workspaceDir, access }),
-        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+        ...createTaskTools({ identity, gateway: requireTaskGateway(cliServices) })
       ]
     case 'app_dev':
       return [
@@ -50,9 +58,9 @@ export function toolNamesForRole(role: RayaBotRole): string[] {
     case 'main':
       return [...COMPUTER_TOOL_NAMES, ...ORGANIZATION_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
     case 'chief':
-      return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+      return [...COMPUTER_TOOL_NAMES, ...taskToolNamesForRole('chief')]
     case 'worker':
-      return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+      return [...COMPUTER_TOOL_NAMES, ...taskToolNamesForRole('worker')]
     case 'app_dev':
       return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
   }

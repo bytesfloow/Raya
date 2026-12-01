@@ -211,11 +211,14 @@ async function main(): Promise<void> {
     record(
       'prompt-short-catalog',
       chiefPrompt.includes('echo-app') &&
-        chiefPrompt.includes('查看帮助：运行 run_raya_cli，argv 为 ["raya","-h"]') &&
+        chiefPrompt.includes('- raya：') &&
+        !chiefPrompt.includes('run_raya_cli') &&
+        chiefPrompt.includes('dispatch_task') &&
+        chiefPrompt.includes('read_task_workspace') &&
         !chiefPrompt.includes('raya task dispatch --to') &&
         !chiefPrompt.includes('raya bot create --name') &&
         !mainPrompt.includes('echo-app'),
-      `chiefCatalogLine=${renderAppCatalog(chiefCatalog).split('\n')[0]}`
+      `chiefCatalogLine=${renderAppCatalog(chiefCatalog, { helpTool: null }).split('\n')[0]}`
     )
 
     repo.revokeApp(echoApp.id, chief.id, 'verify')
@@ -468,17 +471,49 @@ async function main(): Promise<void> {
     )
 
     /* ------------------------- 常驻工具收窄 ------------------------- */
+    const manager = new ConversationManager({
+      repo,
+      proposals,
+      tasks: taskStore,
+      workspaceRoot: WORKSPACE_ROOT,
+      backend: {
+        async create() {
+          return {
+            id: 'fake-session',
+            modelLabel: 'fake/verification',
+            sessionFile: null,
+            async send() {
+              return 'fake ok'
+            },
+            async cancel() {},
+            async setModel() {},
+            async close() {}
+          }
+        }
+      } as any,
+      emitChat: () => undefined
+    })
+    const taskServices: RayaCliServices = { repo, proposals, tasks: manager }
     const resident = createToolsForRole({
       role: 'worker',
       workspaceDir: join(WORKSPACE_ROOT, 'resident-check'),
       access: 'readwrite',
-      cliServices: services,
+      cliServices: taskServices,
       identity: workerIdentity
     }) as Array<{ name: string; parameters?: unknown }>
     const residentNames = resident.map((item) => item.name)
-    const expectedNames = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image', 'run_raya_cli']
+    const computerNames = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image']
+    const expectedNames = [...computerNames, 'report_task', 'read_tasks']
     const organizationNames = ['read_organization', 'manage_bot', 'manage_team', 'manage_member']
-    const mainNames = [...expectedNames.slice(0, 5), ...organizationNames, 'run_raya_cli']
+    const mainNames = [...computerNames, ...organizationNames, 'run_raya_cli']
+    const chiefNames = [
+      ...computerNames,
+      'dispatch_task',
+      'read_tasks',
+      'archive_task',
+      'read_archives',
+      'read_task_workspace'
+    ]
     const oldNames = [
       'raya_run_command',
       'raya_dispatch_task',
@@ -492,9 +527,12 @@ async function main(): Promise<void> {
     record(
       'resident-tools-narrowed',
       JSON.stringify(residentNames) === JSON.stringify(expectedNames) &&
-        toolNamesForRole('worker').length === 6 &&
+        JSON.stringify(toolNamesForRole('worker')) === JSON.stringify(expectedNames) &&
+        JSON.stringify(toolNamesForRole('chief')) === JSON.stringify(chiefNames) &&
+        !toolNamesForRole('worker').includes('run_raya_cli') &&
+        !toolNamesForRole('chief').includes('run_raya_cli') &&
         !residentNames.some((name) => oldNames.includes(name)),
-      `tools=${residentNames.join(',')}`
+      `chief=${toolNamesForRole('chief').join(',')} worker=${residentNames.join(',')}`
     )
 
     const computerDir = join(WORKSPACE_ROOT, 'computer-check')
@@ -559,28 +597,6 @@ async function main(): Promise<void> {
     )
 
     /* ------------------------- 运行时接线：实际 tools 数组 ------------------------- */
-    const manager = new ConversationManager({
-      repo,
-      proposals,
-      tasks: taskStore,
-      workspaceRoot: WORKSPACE_ROOT,
-      backend: {
-        async create() {
-          return {
-            id: 'fake-session',
-            modelLabel: 'fake/verification',
-            sessionFile: null,
-            async send() {
-              return 'fake ok'
-            },
-            async cancel() {},
-            async setModel() {},
-            async close() {}
-          }
-        }
-      } as any,
-      emitChat: () => undefined
-    })
     const mainService = await (manager as any).createService('main')
     const chiefService = await (manager as any).createService(chiefConversationId(minimal!.id))
     const userTask = await manager.startUserTask({
@@ -599,7 +615,7 @@ async function main(): Promise<void> {
         promptHasEchoApp: (mainService as any).systemPrompt.includes('echo-app')
       },
       chief: {
-        expected: expectedNames,
+        expected: chiefNames,
         toolNames: (chiefService as any).toolNames,
         customTools: ((chiefService as any).customTools as Array<{ name: string }>).map((item) => item.name),
         promptHasShortCatalog: (chiefService as any).systemPrompt.includes('可用应用'),
@@ -620,7 +636,12 @@ async function main(): Promise<void> {
     )
     record(
       'runtime-tools-array',
-      wiringOk && wiring.main.promptHasEchoApp === false && wiring.chief.promptHasEchoApp === false,
+      wiringOk &&
+        wiring.main.promptHasEchoApp === false &&
+        wiring.chief.promptHasEchoApp === false &&
+        !wiring.chief.customTools.includes('run_raya_cli') &&
+        !wiring.task.customTools.includes('run_raya_cli') &&
+        wiring.main.customTools.includes('run_raya_cli'),
       `main=${wiring.main.toolNames.join(',')} chief=${wiring.chief.toolNames.join(',')} task=${wiring.task.toolNames.join(',')}`
     )
     await writeFile(join(OUTPUT_DIR, 'runtime-tools.json'), JSON.stringify(wiring, null, 2), 'utf8')
@@ -772,6 +793,135 @@ async function main(): Promise<void> {
         workspaceRead.exitCode === 0 &&
         (workspaceRead.payload?.data?.content ?? '').includes('CLI 工作区验收'),
       `list=${workspaceList.exitCode} read=${workspaceRead.exitCode}`
+    )
+
+    /* ------------------------- 任务工具：覆盖 chief / worker 原有 CLI 能力 ------------------------- */
+    const toolCall = async (
+      tools: Map<string, any>,
+      name: string,
+      params: Record<string, unknown>
+    ) => {
+      const tool = tools.get(name)
+      if (!tool) throw new Error(`工具不存在：${name}`)
+      const result = await tool.execute(`call-${name}`, params)
+      const text = result.content[0]?.text ?? ''
+      let data: any = null
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = text
+      }
+      return { result, data }
+    }
+    const byNameOf = (role: 'chief' | 'worker', identity: RayaCliIdentity, workspaceDir: string) =>
+      new Map(
+        (
+          createToolsForRole({
+            role,
+            workspaceDir,
+            access: role === 'chief' ? 'readonly' : 'readwrite',
+            cliServices: cliServices,
+            identity
+          }) as Array<{ name: string }>
+        ).map((tool) => [tool.name, tool])
+      )
+    const chiefTools = byNameOf('chief', chiefIdentity, join(WORKSPACE_ROOT, 'chief-tools'))
+    const dispatch = await toolCall(chiefTools, 'dispatch_task', {
+      to: worker.name,
+      title: '工具验收任务',
+      instructions: '写一份交付物到工作区。'
+    })
+    const toolTaskId = dispatch.data?.taskId as string
+    const toolTaskDir = taskWorkspaceDir(WORKSPACE_ROOT, minimal!.id, toolTaskId)
+    await mkdir(toolTaskDir, { recursive: true })
+    await writeFile(join(toolTaskDir, 'deliverable.md'), '# deliverable\n工具工作区验收\n', 'utf8')
+
+    const workerToolIdentity: RayaCliIdentity = {
+      ...workerIdentity,
+      conversationId: dispatch.data?.conversationId,
+      taskId: toolTaskId,
+      dispatcherKind: 'bot'
+    }
+    const workerTools2 = byNameOf(
+      'worker',
+      workerToolIdentity,
+      join(WORKSPACE_ROOT, 'worker-tools')
+    )
+    const report = await toolCall(workerTools2, 'report_task', { summary: '工具汇报：交付物已写好。' })
+    const append = await toolCall(chiefTools, 'dispatch_task', {
+      to: worker.name,
+      title: '工具验收追加',
+      instructions: '在同一任务里补充一行。',
+      append: true
+    })
+    const chiefTasks = await toolCall(chiefTools, 'read_tasks', {})
+    const workspaceListing = await toolCall(chiefTools, 'read_task_workspace', {
+      action: 'list',
+      task: toolTaskId
+    })
+    const workspaceFile = await toolCall(chiefTools, 'read_task_workspace', {
+      action: 'read',
+      task: toolTaskId,
+      path: 'deliverable.md'
+    })
+    const archive = await toolCall(chiefTools, 'archive_task', {
+      task: toolTaskId,
+      note: '工具验收归档'
+    })
+    const archives = await toolCall(chiefTools, 'read_archives', { action: 'list' })
+    const archiveView = await toolCall(chiefTools, 'read_archives', { action: 'view', task: toolTaskId })
+    const workerTaskList = await toolCall(workerTools2, 'read_tasks', {})
+    record(
+      'task-tools-cover-cli-capabilities',
+      Boolean(toolTaskId) &&
+        dispatch.data?.status === 'dispatched' &&
+        report.data?.status === 'reported' &&
+        append.data?.taskId === toolTaskId &&
+        append.data?.appended === true &&
+        chiefTasks.data?.scope === 'dispatched' &&
+        chiefTasks.data?.tasks?.some(
+          (task: any) =>
+            task.taskId === toolTaskId && (task.latestReport ?? '').includes('工具汇报')
+        ) &&
+        workspaceListing.data?.entries?.some((entry: any) => entry.name === 'deliverable.md') &&
+        (workspaceFile.data?.content ?? '').includes('工具工作区验收') &&
+        archive.data?.archiveId &&
+        archives.data?.archives?.some((item: any) => item.archiveId === archive.data.archiveId) &&
+        (archiveView.data?.content ?? '').includes('工具汇报：交付物已写好。') &&
+        workerTaskList.data?.scope === 'executing' &&
+        workerTaskList.data?.tasks?.some((task: any) => task.taskId === toolTaskId) &&
+        !workerTools2.has('dispatch_task') &&
+        !chiefTools.has('report_task'),
+      `task=${toolTaskId} dispatch=${dispatch.data?.status} report=${report.data?.status} append=${append.data?.taskId === toolTaskId} workspace=${workspaceFile.data?.returnedLines} archive=${archive.data?.archiveId}`
+    )
+    record(
+      'task-tool-role-guards',
+      (await toolCall(chiefTools, 'read_tasks', { scope: 'bogus' })).result.isError === true &&
+        (await toolCall(chiefTools, 'archive_task', { task: 'not-exist' })).result.isError === true,
+      'invalid-scope-and-missing-task-are-errors'
+    )
+
+    await writeFile(
+      join(OUTPUT_DIR, 'task-tools.json'),
+      JSON.stringify(
+        {
+          chief: [...chiefTools.keys()],
+          worker: [...workerTools2.keys()],
+          dispatch: dispatch.result.details,
+          report: report.result.details,
+          append: append.result.details,
+          tasks: chiefTasks.data,
+          workspaceListing: workspaceListing.result.details,
+          workspaceFile: workspaceFile.result.details,
+          archive: archive.result.details,
+          archives: archives.data,
+          archiveView: archiveView.result.details,
+          workerTasks: workerTaskList.data
+        },
+        null,
+        2
+      ),
+      'utf8'
     )
 
     await writeFile(

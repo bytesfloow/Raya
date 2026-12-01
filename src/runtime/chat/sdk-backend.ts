@@ -23,7 +23,13 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   write_file: '正在写入文件…',
   edit_file: '正在编辑文件…',
   find_files: '正在搜索文件…',
-  read_image: '正在读取图片…'
+  read_image: '正在读取图片…',
+  dispatch_task: '正在派发任务…',
+  report_task: '正在汇报任务…',
+  read_tasks: '正在查看任务…',
+  archive_task: '正在归档任务…',
+  read_archives: '正在查看任务归档…',
+  read_task_workspace: '正在查看任务工作区…'
 }
 
 export class SdkSessionBackend implements SessionBackend {

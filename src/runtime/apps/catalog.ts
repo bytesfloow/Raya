@@ -26,13 +26,22 @@ export class AppCatalogService {
   }
 }
 
-/** 生成系统提示词中的短目录；不在目录里写任何子命令或完整 help。 */
-export function renderAppCatalog(apps: AppCatalogEntry[]): string {
+/**
+ * 生成系统提示词中的短目录；不在目录里写任何子命令或完整 help。
+ * helpTool 为空表示该角色没有 CLI 通道（chief / worker），只列应用，不写帮助入口。
+ */
+export function renderAppCatalog(
+  apps: AppCatalogEntry[],
+  options: { helpTool?: string | null } = {}
+): string {
   if (apps.length === 0) return '- 当前 bot 没有开通任何应用。'
+  const helpTool = options.helpTool === undefined ? 'run_raya_cli' : options.helpTool
   return apps
-    .map(
-      (app) =>
-        `- ${app.command}：${app.description.replace(/[。.]\s*$/, '')}。查看帮助：运行 run_raya_cli，argv 为 ${JSON.stringify(app.helpArgv)}。`
-    )
+    .map((app) => {
+      const summary = app.description.replace(/[。.]\s*$/, '')
+      return helpTool
+        ? `- ${app.command}：${summary}。查看帮助：运行 ${helpTool}，argv 为 ${JSON.stringify(app.helpArgv)}。`
+        : `- ${app.command}：${summary}。`
+    })
     .join('\n')
 }

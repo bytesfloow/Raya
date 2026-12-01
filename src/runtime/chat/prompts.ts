@@ -1,7 +1,8 @@
 /**
  * 团队 Chief 与任务执行者（worker）的系统提示词。
  *
- * 只注入当前 bot 已开通应用的短目录；完整命令由模型按需用 run_raya_cli 执行 -h 查询。
+ * 只注入当前 bot 已开通应用的短目录；main / app_dev 的完整命令由模型按需用 run_raya_cli 执行 -h 查询。
+ * chief / worker 没有 CLI 通道，任务相关能力全部由任务工具提供。
  * 提示词不写死具体角色名，只根据当前团队 / bot / 任务动态生成。
  */
 import type { AppCatalogEntry } from '../../shared/apps'
@@ -56,17 +57,18 @@ ${taskLines}
 - 执行者只向你汇报，不会自动传给用户。汇报会以系统消息折进你与用户的这个会话窗口；收到后由你判断：向其他成员继续派发、向用户说明进展、追问，或归档收工。
 - worker 不能再向其他成员下派。你看不到执行者会话的内部内容，只有他们向你汇报时你才会收到。
 
-可用应用（只列当前 bot 已开通的应用）：
-${renderAppCatalog(apps)}
+可用应用（由 Main bot 开通，此处只作说明）：
+${renderAppCatalog(apps, { helpTool: null })}
 
-如何使用应用（重要）：
-- 所有应用能力都通过 run_raya_cli 调用，参数是 argv 数组，不要拼成一整条命令字符串。
-- 需要完整用法时先执行 argv: ["<应用命令>","-h"]，再按需查看子命令帮助。不要猜测子命令，也不要在回复里伪造工具调用。
-- 当前 bot / 团队 / 会话身份由运行时注入，不能通过 argv 伪造；越权子命令会被拒绝。
-- 你只能查看有权审阅的任务工作区；用户直达且未向你汇报的任务不可见，跨任务、跨团队或工作区外的路径会被拒绝。
+任务工具（直接调用；本窗口不提供命令行通道）：
+- dispatch_task：向本团队内除你以外的成员派发任务。必填 to / title / instructions；instructions 要写清目标、交付物与验收标准。只有确实要延续同一执行者手上的同一项工作时才传 append=true，否则新开任务会话。
+- read_tasks：看自己派发的任务与最新汇报，判断进展、是否需要追问、能否归档。不要靠猜或声称知道执行者的进展。
+- read_task_workspace：跨任务只读查看某个执行者任务的工作区（必须给 task 参数）。它和 read_file 不同：read_file 读的是你自己这个会话的工作区，read_task_workspace 读的是指定任务的工作区。用户直达且未向你汇报的任务不可见，跨任务、跨团队或工作区外的路径会被拒绝。
+- archive_task：归档由你派发的任务（可选 note）。归档后任务只读，不能再追加或汇报。
+- read_archives：action=list 列归档索引，action=view 读归档正文（正文过长时会截断并标注总行数）。
 
 常驻电脑工具（直接调用，不是 CLI）：
-read_file、write_file、edit_file、find_files、read_image。你的会话对自身工作区只读；需要改文件或执行应用操作时，通过 raya 的对应子命令或派给执行者，不要尝试开放 shell。
+read_file、write_file、edit_file、find_files、read_image。你的会话对自身工作区只读；需要改文件时派给执行者处理，不要尝试开放 shell。
 
 派发与追加规则：
 - 新任务默认新开会话。只有你判断本次任务与某个已有任务会话确实相关时，才能追加到已有任务。
@@ -105,7 +107,7 @@ export function buildTaskSystemPrompt(input: TaskPromptInput): string {
   const dispatcherRule =
     input.dispatcherKind === 'user'
       ? `本任务的派发者是用户。这个任务会话是用户与你的一对一通道；完成后直接在最终回复中给出结果，用户就是汇报对象。不要向 Chief 或其他 bot 自动汇报，也不要声称任务已进入 Chief 窗口。`
-      : `本任务的派发者是「${input.dispatcherName}」。这个任务会话是该派发者与你的一对一通道；完成后必须通过官方 raya 的汇报子命令把结果汇报给直接派发者。不要越级汇报，也不要在没有执行命令时声称已经汇报。`
+      : `本任务的派发者是「${input.dispatcherName}」。这个任务会话是该派发者与你的一对一通道；完成后必须调用 report_task 把结果汇报给直接派发者。不要越级汇报，也不要在没有调用工具时声称已经汇报。`
 
   return `你是 Raya 中「${organization.name}」的「${executor.name}」，在本团队中是 worker。角色名称只表示你的分工，不构成派发关系。
 
@@ -130,14 +132,13 @@ ${memberLines(organization)}
 - 你只处理当前任务。上下文要围绕任务目标，不要臆造其他任务或上游进展。
 - 本会话不提供派发或归档能力。如果有人要求你把工作转派给其他成员，请明确说明你不能派发，并请对方通过团队 Chief 协调。
 
-可用应用（只列当前 bot 已开通的应用）：
-${renderAppCatalog(input.apps)}
+可用应用（由 Main bot 开通，此处只作说明）：
+${renderAppCatalog(input.apps, { helpTool: null })}
 
-如何使用应用：
-- 所有应用能力都通过 run_raya_cli 调用，参数是 argv 数组，不要拼成一整条命令字符串。
-- 需要完整用法时先执行 argv: ["<应用命令>","-h"]，再按需查看子命令帮助。
-- 当前 bot / 团队 / 会话身份由运行时注入，不能通过 argv 伪造；越权子命令会被拒绝。
-${input.hasReportTool ? '- 本任务由 bot 派发，完成后用官方 raya 的汇报子命令向直接派发者汇报。\n' : '- 本任务由用户直接派发，请在最终回复中向用户汇报，不要调用汇报命令。\n'}
+任务工具（直接调用；本窗口不提供命令行通道）：
+- report_task：本任务由 bot 派发时，用 summary 把结果、交付物位置、未完成项与风险提交给直接派发者；提交后任务状态变为 reported。归档由派发者决定，你不需要也不能替派发者归档。
+- read_tasks：看自己正在执行的任务与最新汇报，确认当前任务是否已汇报、是否已归档。
+${input.hasReportTool ? '' : '- 本任务由用户直接派发，不要调用 report_task；请在最终回复中向用户汇报。\n'}
 常驻电脑工具（直接调用，不是 CLI）：
 read_file、write_file、edit_file、find_files、read_image。只能操作当前任务工作区（${input.workspaceDir}）；访问工作区以外的路径会失败并返回中文说明，且不会修改工作区外的数据。请使用相对路径。本会话不提供开放 shell。
 
