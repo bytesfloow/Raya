@@ -149,6 +149,11 @@ export function ManagementModals({
       : ''
   const directCount = deleteOrgTasks.filter((task) => task.dispatcherKind === 'user').length
 
+  // 复制成员 / 复制团队都必须填名称：空名时主按钮置灰并给出可读提示，不再静默无反应。
+  const nameRequired =
+    request.kind === 'copy_member' || request.kind === 'copy_organization'
+  const nameMissing = nameRequired && typedName.length === 0
+
   const blocked = request.kind === 'blocked'
   const danger =
     request.kind === 'delete_member' || request.kind === 'delete_organization'
@@ -283,6 +288,11 @@ export function ManagementModals({
           </>
         ) : null}
 
+        {nameMissing ? (
+          <p className="mgmt-warning" data-mgmt-name-empty>
+            名称不能为空，填写后才能{confirmLabel}。
+          </p>
+        ) : null}
         {error ? <div className="compose-error" data-mgmt-error>{error}</div> : null}
         <div className="compose-actions">
           {blocked ? (
@@ -310,7 +320,7 @@ export function ManagementModals({
                 type="button"
                 data-mgmt-confirm
                 onClick={confirm}
-                disabled={busy}
+                disabled={busy || nameMissing}
               >
                 {busy ? '处理中…' : confirmLabel}
               </button>
