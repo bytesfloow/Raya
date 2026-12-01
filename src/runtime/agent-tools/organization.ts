@@ -34,6 +34,13 @@ import {
   type ProposalOutcome,
   type ToolResult
 } from './result'
+import {
+  actionParam,
+  booleanParam,
+  requiredText,
+  stringArrayParam,
+  textParam
+} from './params'
 
 function botBrief(bot: BotRecord): Record<string, unknown> {
   return {
@@ -89,59 +96,8 @@ export const ORGANIZATION_TOOL_NAMES = [
 
 /* --------------------------------- 参数读取 --------------------------------- */
 
-function actionParam(
-  params: Record<string, unknown>,
-  allowed: readonly string[]
-): string {
-  const raw = params.action
-  if (typeof raw !== 'string' || !allowed.includes(raw)) {
-    throw new ToolArgumentError(`action 必须是 ${allowed.join(' / ')} 之一。`)
-  }
-  return raw
-}
-
-function textParam(params: Record<string, unknown>, key: string): string | undefined {
-  const raw = params[key]
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw !== 'string') throw new ToolArgumentError(`${key} 必须是字符串。`)
-  const text = raw.trim()
-  return text || undefined
-}
-
-function requiredText(
-  params: Record<string, unknown>,
-  key: string,
-  label: string
-): string {
-  const text = textParam(params, key)
-  if (!text) throw new ToolArgumentError(`缺少必填参数 ${key}（${label}）。`)
-  return text
-}
-
-function booleanParam(params: Record<string, unknown>, key: string): boolean {
-  const raw = params[key]
-  if (raw === undefined || raw === null) return false
-  if (typeof raw !== 'boolean') throw new ToolArgumentError(`${key} 必须是 true / false。`)
-  return raw
-}
-
-/** 字符串数组 = bot 的 id 或名称列表；不做逗号切分，也不接受 JSON 字符串。 */
-function textListParam(
-  params: Record<string, unknown>,
-  key: string
-): string[] | undefined {
-  const raw = params[key]
-  if (raw === undefined || raw === null) return []
-  if (!Array.isArray(raw)) {
-    throw new ToolArgumentError(`${key} 必须是字符串数组，例如 ["数据管家"]。`)
-  }
-  return raw.map((item) => {
-    if (typeof item !== 'string' || !item.trim()) {
-      throw new ToolArgumentError(`${key} 的每一项都必须是非空字符串（bot 的 id 或名称）。`)
-    }
-    return item.trim()
-  })
-}
+/** bot 的 id 或名称列表；不做逗号切分，也不接受 JSON 字符串。 */
+const BOT_REF_LIST = { example: '["数据管家"]', itemHint: 'bot 的 id 或名称' }
 
 function draftFrom(raw: unknown, label: string): NewBotDraft {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -461,7 +417,7 @@ function manageTeamTool(
           if (newChief) input.newChief = newChief
           const newMembers = draftListParam(params, 'newMembers')
           if (newMembers.length > 0) input.newMembers = newMembers
-          const existingMembers = textListParam(params, 'existingMembers')
+          const existingMembers = stringArrayParam(params, 'existingMembers', BOT_REF_LIST)
           if (existingMembers && existingMembers.length > 0) {
             input.existingMemberBotIds = existingMembers.map((ref) => resolveBot(repo, ref).id)
           }
@@ -474,8 +430,8 @@ function manageTeamTool(
           const name = textParam(params, 'name')
           const description = textParam(params, 'description')
           const chief = textParam(params, 'chief')
-          const addMembers = textListParam(params, 'addMembers')
-          const removeMembers = textListParam(params, 'removeMembers')
+          const addMembers = stringArrayParam(params, 'addMembers', BOT_REF_LIST)
+          const removeMembers = stringArrayParam(params, 'removeMembers', BOT_REF_LIST)
           if (
             name === undefined &&
             description === undefined &&

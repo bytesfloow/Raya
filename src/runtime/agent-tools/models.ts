@@ -6,6 +6,7 @@
  */
 import type { ModelSettingsService } from '../settings/model-settings'
 import { ToolArgumentError, textResult, toolFailure, type ToolResult } from './result'
+import { actionParam } from './params'
 
 export interface ModelToolOptions {
   modelSettings?: ModelSettingsService
@@ -30,14 +31,6 @@ function describeCatalog(modelSettings: ModelSettingsService): Record<string, un
     truncated: provider.models.length > 40
   }))
   return { providers, source: catalog.source }
-}
-
-function actionParam(params: Record<string, unknown>): string {
-  const raw = params.action
-  if (typeof raw !== 'string' || !READ_ACTIONS.includes(raw as (typeof READ_ACTIONS)[number])) {
-    throw new ToolArgumentError(`action 必须是 ${READ_ACTIONS.join(' / ')} 之一。`)
-  }
-  return raw
 }
 
 function requireModelSettings(options: ModelToolOptions): ModelSettingsService {
@@ -76,7 +69,7 @@ export function createReadModelsTool(options: ModelToolOptions): unknown {
       params: Record<string, unknown>
     ): Promise<ToolResult> {
       try {
-        const action = actionParam(params)
+        const action = actionParam(params, READ_ACTIONS)
         const settings = requireModelSettings(options)
         const payload =
           action === 'catalog' ? describeCatalog(settings) : settings.describeForBot()

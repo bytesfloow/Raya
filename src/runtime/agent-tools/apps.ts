@@ -24,6 +24,12 @@ import {
   type ProposalOutcome,
   type ToolResult
 } from './result'
+import {
+  actionParam,
+  requiredText,
+  stringArrayParam,
+  textParam
+} from './params'
 
 export interface AppToolOptions {
   repo: OrganizationRepository
@@ -55,55 +61,9 @@ const READ_ACTIONS = ['list', 'show'] as const
 const ACCESS_ACTIONS = ['grant', 'revoke'] as const
 const BIND_ACTIONS = ['create', 'update'] as const
 const MAX_TEST_ARGS = 63
+const APP_ARGS = { max: MAX_TEST_ARGS, example: '["--city","上海"]' }
 
 /* --------------------------------- 参数读取 --------------------------------- */
-
-function actionParam(
-  params: Record<string, unknown>,
-  allowed: readonly string[]
-): string {
-  const raw = params.action
-  if (typeof raw !== 'string' || !allowed.includes(raw)) {
-    throw new ToolArgumentError(`action 必须是 ${allowed.join(' / ')} 之一。`)
-  }
-  return raw
-}
-
-function textParam(params: Record<string, unknown>, key: string): string | undefined {
-  const raw = params[key]
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw !== 'string') throw new ToolArgumentError(`${key} 必须是字符串。`)
-  const text = raw.trim()
-  return text || undefined
-}
-
-function requiredText(
-  params: Record<string, unknown>,
-  key: string,
-  label: string
-): string {
-  const text = textParam(params, key)
-  if (!text) throw new ToolArgumentError(`缺少必填参数 ${key}（${label}）。`)
-  return text
-}
-
-/** 自定义应用的运行参数：字符串数组，不做逗号切分，也不接受 JSON 字符串。 */
-function argsParam(params: Record<string, unknown>): string[] {
-  const raw = params.args
-  if (raw === undefined || raw === null) return []
-  if (!Array.isArray(raw)) {
-    throw new ToolArgumentError('args 必须是字符串数组，例如 ["--city","上海"]。')
-  }
-  if (raw.length > MAX_TEST_ARGS) {
-    throw new ToolArgumentError(`args 最多 ${MAX_TEST_ARGS} 项。`)
-  }
-  return raw.map((item) => {
-    if (typeof item !== 'string') {
-      throw new ToolArgumentError('args 的每一项都必须是字符串。')
-    }
-    return item
-  })
-}
 
 function requireCustomApps(options: AppToolOptions): CustomAppService {
   if (!options.customApps) {
@@ -518,7 +478,7 @@ function testAppTool(options: AppToolOptions): unknown {
           options.repo,
           requireCustomApps(options),
           ref,
-          argsParam(params),
+          stringArrayParam(params, 'args', APP_ARGS),
           signal
         )
         return textResult(JSON.stringify(result, null, 2), {

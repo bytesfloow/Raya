@@ -8,6 +8,13 @@ import type { ArchiveDetail, ArchiveView, TaskStatus } from '../../shared/organi
 import type { AgentIdentity, TaskGateway } from './support'
 import type { TaskToolContext } from '../tasks/context'
 import { ToolArgumentError, textResult, toolFailure, type ToolResult } from './result'
+import {
+  actionParam,
+  booleanParam,
+  numberParam,
+  requiredText,
+  textParam
+} from './params'
 
 export const CHIEF_TASK_TOOL_NAMES = [
   'dispatch_task',
@@ -31,6 +38,7 @@ const WORKSPACE_ACTIONS = ['list', 'read'] as const
 
 const ARCHIVE_CONTENT_MAX_LINES = 400
 const ARCHIVE_CONTENT_MAX_CHARS = 20000
+const POSITIVE_INT = { integer: true, min: 1, expected: '正整数' } as const
 
 /* --------------------------------- 参数读取 --------------------------------- */
 
@@ -46,48 +54,6 @@ function contextFor(identity: AgentIdentity): TaskToolContext {
     currentTaskId: identity.taskId,
     dispatcherKind: identity.dispatcherKind
   }
-}
-
-function actionParam(
-  params: Record<string, unknown>,
-  key: string,
-  allowed: readonly string[]
-): string {
-  const raw = params[key]
-  if (typeof raw !== 'string' || !allowed.includes(raw)) {
-    throw new ToolArgumentError(`${key} 必须是 ${allowed.join(' / ')} 之一。`)
-  }
-  return raw
-}
-
-function textParam(params: Record<string, unknown>, key: string): string | undefined {
-  const raw = params[key]
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw !== 'string') throw new ToolArgumentError(`${key} 必须是字符串。`)
-  const text = raw.trim()
-  return text || undefined
-}
-
-function requiredText(params: Record<string, unknown>, key: string, label: string): string {
-  const text = textParam(params, key)
-  if (!text) throw new ToolArgumentError(`缺少必填参数 ${key}（${label}）。`)
-  return text
-}
-
-function booleanParam(params: Record<string, unknown>, key: string): boolean {
-  const raw = params[key]
-  if (raw === undefined || raw === null) return false
-  if (typeof raw !== 'boolean') throw new ToolArgumentError(`${key} 必须是 true / false。`)
-  return raw
-}
-
-function positiveIntParam(params: Record<string, unknown>, key: string): number | undefined {
-  const raw = params[key]
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
-    throw new ToolArgumentError(`${key} 必须是正整数。`)
-  }
-  return raw
 }
 
 function scopeParam(
@@ -457,7 +423,7 @@ function readArchivesTool(
       let action: string | null = null
       let archiveRef: string | null = null
       try {
-        action = actionParam(params, 'action', ARCHIVE_ACTIONS)
+        action = actionParam(params, ARCHIVE_ACTIONS)
         archiveRef = textParam(params, 'archive') ?? textParam(params, 'task') ?? null
         if (identity.role !== 'chief') {
           throw new ToolArgumentError('只有团队 Chief 可以查看任务归档。')
@@ -531,7 +497,7 @@ function readTaskWorkspaceTool(
       let action: string | null = null
       let taskId: string | null = null
       try {
-        action = actionParam(params, 'action', WORKSPACE_ACTIONS)
+        action = actionParam(params, WORKSPACE_ACTIONS)
         taskId = textParam(params, 'task') ?? null
         if (identity.role !== 'chief') {
           throw new ToolArgumentError('只有团队 Chief 可以查看任务工作区。')
@@ -566,8 +532,8 @@ function readTaskWorkspaceTool(
           target,
           requiredText(params, 'path', '相对任务工作区根目录的文件路径'),
           {
-            offset: positiveIntParam(params, 'offset'),
-            limit: positiveIntParam(params, 'limit')
+            offset: numberParam(params, 'offset', POSITIVE_INT),
+            limit: numberParam(params, 'limit', POSITIVE_INT)
           }
         )
         return textResult(
