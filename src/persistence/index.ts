@@ -2,6 +2,7 @@
  * 持久化门面：连接、revision 与事务留在这里，SQL 按聚合根分散到各 store。
  * 事务不下沉是因为 SQLite 不支持嵌套 BEGIN：跨表写入必须由同一个事务包住。
  */
+import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { AppRecord, AppRegistrationRecord, CreateAppInput } from '../shared/apps'
 import type { ChatMessage } from '../shared/chat'
@@ -26,6 +27,7 @@ import type { ConversationRecord, ProposalRecord } from './rows'
 import { initializeDatabase } from './schema'
 
 export { SCHEMA_VERSION } from './schema'
+export { DRIVER } from './db'
 export { nowIso } from './db'
 export type {
   CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
@@ -48,6 +50,8 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
   async open(): Promise<PersistenceOpenResult> {
     try {
+      // 先看文件本身，再让 SQLite 动它：损坏/只读的文件不能被本程序写过。
+      assertSqliteFileUsable(this.databasePath)
       const db = new DatabaseSync(this.databasePath)
       this.db = db
       db.exec('PRAGMA foreign_keys = ON;')
@@ -304,4 +308,45 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
 export function createOrganizationRepository(databasePath: string): OrganizationRepository {
   return new SqliteOrganizationRepository(databasePath)
+}
+
+const SQLITE_HEADER = 'SQLite format 3\u0000'
+
+/**
+ * 打开前校验磁盘上的数据库文件。
+ *
+ * - 非零长度但不是 SQLite 格式：直接报错，避免在损坏的文件上做任何写入；
+ * - 只读文件：直接报错，避免 SQLite 先建 -wal / -shm 再失败，留下垃圾；
+ * - 文件不存在：交给 SQLite 新建。
+ */
+function assertSqliteFileUsable(databasePath: string): void {
+  if (databasePath === ':memory:') return
+
+  let size: number
+  try {
+    size = statSync(databasePath).size
+  } catch {
+    return
+  }
+  if (size === 0) return
+  if (size < 100) {
+    throw new Error(`文件只有 ${size} 字节，不是有效的 SQLite 数据库`)
+  }
+
+  const fd = openSync(databasePath, 'r')
+  try {
+    const header = Buffer.alloc(16)
+    const read = readSync(fd, header, 0, 16, 0)
+    if (read !== 16 || header.toString('latin1') !== SQLITE_HEADER) {
+      throw new Error('文件头不是 SQLite 格式，可能已损坏或被其他程序覆盖')
+    }
+  } finally {
+    closeSync(fd)
+  }
+
+  try {
+    accessSync(databasePath, constants.W_OK)
+  } catch {
+    throw new Error('数据库文件是只读的，无法写入：请恢复文件读写权限后重试')
+  }
 }

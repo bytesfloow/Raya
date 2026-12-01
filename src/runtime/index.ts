@@ -17,7 +17,7 @@ import { join, resolve } from 'node:path'
 import type { MessagePortMain } from 'electron'
 import type { ChatEvent, ChatSessionState } from '../shared/chat'
 import type { OrganizationSnapshot } from '../shared/organization'
-import { createOrganizationRepository, type OrganizationRepository } from '../persistence'
+import { DRIVER, type OrganizationRepository } from '../persistence'
 import {
   RUNTIME_PROTOCOL_VERSION,
   type ChatAckMessage,
@@ -33,6 +33,7 @@ import {
   type AppsAckMessage
 } from '../shared/runtime-protocol'
 import { SdkSessionBackend } from './chat/sdk-backend'
+import { openPrimaryStorage } from './storage/primary'
 import { ConversationManager } from './chat/manager'
 import {
   ProposalService,
@@ -71,6 +72,8 @@ let modelSettings: ModelSettingsService | null = null
 let customApps: CustomAppService | null = null
 let storageStatus: RuntimeReadyMessage['storageStatus'] = 'error'
 let storageMessage = 'SQLite 尚未初始化。'
+/** 存储打不开时的可读说明；有值时所有需要数据库的请求都直接把它报给界面。 */
+let storageFailure: string | null = null
 let warmupStarted = false
 
 function post(message: unknown): void {
@@ -152,6 +155,7 @@ function postChatEvent(event: ChatEvent): void {
 }
 
 function requireRepo(): OrganizationRepository {
+  if (storageFailure) throw new Error(storageFailure)
   if (!repo) throw new Error('SQLite 尚未初始化。')
   return repo
 }
@@ -210,63 +214,23 @@ function postAppsAck(
 }
 
 async function bootstrap(): Promise<void> {
-  const primary = createOrganizationRepository(databasePath)
-  try {
-    await primary.open()
-    repo = primary
-    storageStatus = 'ready'
-    storageMessage = primary.health().message
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    console.error(`[raya:runtime] SQLite 打开失败，使用内存库兜底：${detail}`)
-    const fallback = createOrganizationRepository(':memory:')
-    await fallback.open()
-    repo = fallback
-    storageStatus = 'error'
-    storageMessage = `SQLite 文件打开失败，本轮使用内存兜底，重启后数据会丢失。原因：${detail}`
+  // 只有显式内存模式才允许用内存库；否则打不开就如实报错，不假扮成功。
+  const opened = await openPrimaryStorage(databasePath, { memory: explicitMemoryMode() })
+  repo = opened.repo
+  storageStatus = opened.status
+  storageMessage = opened.message
+  if (!repo) {
+    storageFailure = opened.message
+    console.error(`[raya:runtime] ${opened.message}`)
+  } else {
+    await initServices(repo)
   }
 
-  await mkdir(workspaceRoot, { recursive: true }).catch((error: unknown) => {
-    console.error(`[raya:runtime] 创建工作目录失败 path=${workspaceRoot}`, error)
-  })
-
-  // 界面纸面确认框的提案只在本次会话内有效；重启后不恢复幽灵弹窗。
-  repo.clearProposals(UI_PROPOSAL_CONVERSATION_ID)
-  customApps = new CustomAppService(appsRoot)
-  await customApps.ensureRoot().catch((error: unknown) => {
-    console.error(`[raya:runtime] 创建受控应用目录失败 path=${appsRoot}`, error)
-  })
-  modelSettings = await ModelSettingsService.create(repo, databasePath)
-  proposals = new ProposalService(
-    repo,
-    () => emitSnapshot(),
-    (payload: ProposalPayload, applied: AppliedProposal) =>
-      manager?.handleProposalApplied(payload, applied),
-    modelSettings,
-    customApps
-  )
-  taskStore = createTaskStoreService({
-    repo,
-    workspaceRoot,
-    onChanged: () => emitSnapshot()
-  })
-  manager = new ConversationManager({
-    repo,
-    proposals,
-    tasks: taskStore,
-    backend: new SdkSessionBackend(),
-    workspaceRoot,
-    appsRoot,
-    emitChat: postChatEvent,
-    modelSettings,
-    customApps
-  })
-  startAcceptFixtures(proposals)
-
   console.log(
-    `[raya:runtime] boot pid=${process.pid} version=${runtimeVersion} storage=${storageStatus} db=${repo.databasePath} workspace=${workspaceRoot}`
+    `[raya:runtime] boot pid=${process.pid} version=${runtimeVersion} storage=${storageStatus} db=${databasePath} workspace=${workspaceRoot}`
   )
 
+  // 握手与消息循环不依赖数据库：存储坏了也要能回答请求，界面才能显示错误。
   runtimePort!.on('message', (event) => {
     void handleMessage(event.data as MainToRuntimeMessage)
   })
@@ -278,7 +242,7 @@ async function bootstrap(): Promise<void> {
     runtimeVersion,
     pid: process.pid,
     startedAt,
-    storageDriver: repo.driver,
+    storageDriver: repo?.driver ?? DRIVER,
     storageStatus,
     storageMessage
   }
@@ -288,6 +252,52 @@ async function bootstrap(): Promise<void> {
   console.log(
     `[raya:runtime] ready protocol=${RUNTIME_PROTOCOL_VERSION} main_bot=idle storage=${storageStatus}`
   )
+}
+
+/** `:memory:` 或测试开关；其余情况一律要求真实数据库可用。 */
+function explicitMemoryMode(): boolean {
+  return (
+    process.env.RAYA_DB_PATH?.trim() === ':memory:' || process.env.RAYA_DB_MEMORY === '1'
+  )
+}
+
+async function initServices(activeRepo: OrganizationRepository): Promise<void> {
+  await mkdir(workspaceRoot, { recursive: true }).catch((error: unknown) => {
+    console.error(`[raya:runtime] 创建工作目录失败 path=${workspaceRoot}`, error)
+  })
+
+  // 界面纸面确认框的提案只在本次会话内有效；重启后不恢复幽灵弹窗。
+  activeRepo.clearProposals(UI_PROPOSAL_CONVERSATION_ID)
+  customApps = new CustomAppService(appsRoot)
+  await customApps.ensureRoot().catch((error: unknown) => {
+    console.error(`[raya:runtime] 创建受控应用目录失败 path=${appsRoot}`, error)
+  })
+  modelSettings = await ModelSettingsService.create(activeRepo, databasePath)
+  proposals = new ProposalService(
+    activeRepo,
+    () => emitSnapshot(),
+    (payload: ProposalPayload, applied: AppliedProposal) =>
+      manager?.handleProposalApplied(payload, applied),
+    modelSettings,
+    customApps
+  )
+  taskStore = createTaskStoreService({
+    repo: activeRepo,
+    workspaceRoot,
+    onChanged: () => emitSnapshot()
+  })
+  manager = new ConversationManager({
+    repo: activeRepo,
+    proposals,
+    tasks: taskStore,
+    backend: new SdkSessionBackend(),
+    workspaceRoot,
+    appsRoot,
+    emitChat: postChatEvent,
+    modelSettings,
+    customApps
+  })
+  startAcceptFixtures(proposals)
 }
 
 /** 第一次 ping/pong 之后预热 Main bot 会话，避免 SDK 首次加载影响启动健康检查。 */
