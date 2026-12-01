@@ -307,8 +307,19 @@ export function ChatPanel({
     const eventTaskIds = new Set(taskEvents.map((event) => event.taskId))
     const seenEventIds = new Set<string>()
 
+    // 上一轮的失败红字不该粘在新一轮的对话里：以最近一次成功回复为界，清掉更早的错误行。
+    let lastSuccessAt = ''
+    for (const message of session.messages) {
+      if (message.role === 'assistant' && message.status === 'complete' && message.text.trim()) {
+        if (message.createdAt > lastSuccessAt) lastSuccessAt = message.createdAt
+      }
+    }
+
     for (const message of session.messages) {
       if (message.role === 'system' && !message.text.trim()) continue
+      if (message.role === 'system' && message.status === 'error' && lastSuccessAt) {
+        if (message.createdAt < lastSuccessAt) continue
+      }
       if (message.role === 'system') {
         const systemNotice = parseSystemNotice(message.text)
         if (systemNotice) {
@@ -416,7 +427,16 @@ export function ChatPanel({
     return items
   }, [session.messages, isSystem, isChief, proposals, taskEvents, tasks, chiefBotId, organizationId, conversationId])
 
-  const hasVisibleContent = timeline.some((item) => item.kind !== 'day')
+  const hasVisibleContent = timeline.some((item) => {
+    if (item.kind === 'day') return false
+    if (item.kind === 'message') {
+      const message = item.message
+      if (message.role === 'assistant' && message.status === 'cancelled' && !message.text.trim()) {
+        return false
+      }
+    }
+    return true
+  })
   // 取消是终态：界面落定后回到 ready（气泡自己保留「已取消」标记）。
   const displayPhase = session.phase === 'cancelled' ? 'ready' : session.phase
   // 失败时 runtime 既写入持久 system 消息又设置 session.error：同一文案只展示一次。
@@ -426,7 +446,16 @@ export function ChatPanel({
       .map((message) => message.text.trim())
   )
   const sessionErrorText = session.error?.trim() ?? ''
-  const showSessionError = sessionErrorText.length > 0 && !persistentErrorTexts.has(sessionErrorText)
+  // 新一轮开始（已有更新的用户消息 / 正在生成）或已经成功回复时，不再展示上一轮的错误。
+  const turnMovedPastError =
+    lastMessage !== undefined &&
+    (lastMessage.role === 'user' ||
+      (lastMessage.role === 'assistant' &&
+        (lastMessage.status === 'streaming' || lastMessage.status === 'complete')))
+  const showSessionError =
+    sessionErrorText.length > 0 &&
+    !persistentErrorTexts.has(sessionErrorText) &&
+    !turnMovedPastError
   // 认证 / 密钥类失败有独立归因：文案点名供应商 + 设置路径，界面再加一枚标记，别和「空回复」混同。
   const authFailed = session.errorCode === 'auth_failed'
   const showLoading = !loaded && !uncreatedActive
@@ -605,6 +634,10 @@ export function ChatPanel({
                     )
                   }
                   const isAssistant = message.role === 'assistant'
+                  // 首个 token 之前就取消：不渲染空气泡（消息本身仍留在会话状态里）。
+                  if (isAssistant && message.status === 'cancelled' && !message.text.trim()) {
+                    return null
+                  }
                   return (
                     <div
                       className={`msg${isAssistant ? '' : ' you'}`}
