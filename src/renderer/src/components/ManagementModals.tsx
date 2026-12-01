@@ -69,6 +69,8 @@ export function ManagementModals({
   const [targetOrgId, setTargetOrgId] = useState('')
   const [newName, setNewName] = useState('')
 
+  // 只在打开新弹窗时预填一次。快照刷新会让 candidates 每次都是新数组引用，
+  // 若跟着它重置，用户正在输入的名称会被持续覆盖。
   useEffect(() => {
     if (request.kind === 'move_member' || request.kind === 'copy_member') {
       setTargetOrgId(candidates[0]?.id ?? '')
@@ -77,7 +79,7 @@ export function ManagementModals({
     if (request.kind === 'copy_organization') {
       setNewName(`${request.organization.name}（副本）`)
     }
-  }, [request, candidates])
+  }, [request])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
