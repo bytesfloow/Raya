@@ -128,7 +128,9 @@ export function Sidebar({
   /** 活动会话：只看当前团队、用户自己发起、未归档的直达对话，按最近活动时间扁平排列。 */
   const directTasks = useMemo(() => {
     const list = (snapshot?.tasks ?? []).filter((task) => {
-      if (task.dispatcherKind !== 'user' || !task.canOpen || task.status === 'archived') return false
+      if (task.dispatcherKind !== 'user' || task.status === 'archived') return false
+      // 成员被删除的会话仍列出来（用户要能看见并理解发生了什么），但不能进入。
+      if (!task.canOpen && !task.orphaned) return false
       if (displayedOrganization && task.organizationId !== displayedOrganization.id) return false
       return true
     })
@@ -467,12 +469,21 @@ export function Sidebar({
                 !settingsOpen && activeView?.kind === 'task' && activeView.taskId === task.id
               return (
                 <div
-                  className={`session-item${isActive ? ' active' : ''}`}
+                  className={`session-item${isActive ? ' active' : ''}${
+                    task.orphaned ? ' is-orphaned' : ''
+                  }`}
                   key={task.id}
                   role="button"
                   tabIndex={0}
                   data-session-id={task.id}
                   data-task-id={task.id}
+                  data-session-orphaned={task.orphaned ? 'true' : 'false'}
+                  aria-disabled={task.orphaned ? 'true' : undefined}
+                  title={
+                    task.orphaned
+                      ? `成员「${task.executorName}」已被删除，这个会话不能再打开`
+                      : undefined
+                  }
                   aria-current={isActive ? 'true' : undefined}
                   onClick={() => onSelectTask(task)}
                   onKeyDown={(event) => handleSessionKey(event, task)}

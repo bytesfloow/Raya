@@ -485,6 +485,12 @@ input:focus-visible {
   background: var(--bg-hover);
 }
 
+/* 孤儿会话（成员已删除）：可见但不可进入。 */
+.session-item.is-orphaned {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .nav-item.active,
 .session-item.active {
   background: var(--bg-active);

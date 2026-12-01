@@ -85,7 +85,9 @@ export function useTasks({
       setActionError(null)
       if (!task.canOpen) {
         setActionError(
-          `这是由「${task.dispatcherName}」开启的任务会话，用户不能进入，也不能在其中插话。`
+          task.orphaned
+            ? `这个会话的成员「${task.executorName}」已被删除，会话不能再打开；历史记录不会丢。`
+            : `这是由「${task.dispatcherName}」开启的任务会话，用户不能进入，也不能在其中插话。`
         )
         return
       }
@@ -264,6 +266,15 @@ export function useTasks({
     async (taskId: string): Promise<void> => {
       const organizationId = activeOrganization?.id
       if (!organizationId) return
+      const target = (snapshot?.tasks ?? []).find((task) => task.id === taskId) ?? null
+      if (target && (!target.canOpen || target.orphaned)) {
+        setTaskConversationError(
+          target.orphaned
+            ? `这个任务的执行者「${target.executorName}」已被删除，任务会话不能再打开。`
+            : `这个任务由「${target.dispatcherName}」派发，只有派发者可以查看会话。`
+        )
+        return
+      }
       setTaskConversationError(null)
       setTaskConversationLoading(taskId)
       try {
@@ -275,7 +286,7 @@ export function useTasks({
         setTaskConversationLoading(null)
       }
     },
-    [activeOrganization]
+    [activeOrganization, snapshot]
   )
 
   return {

@@ -152,7 +152,9 @@ export function ChatPanel({
   const isSystem = isMain || isAppDev
   const isTask = kind === 'task'
   const isChief = kind === 'chief'
-  const isReadOnly = Boolean(session.readOnlyReason)
+  // 成员被删除后会话成孤儿（orphaned）：历史仍可读，但不能再发消息。
+  const orphaned = Boolean(task?.orphaned)
+  const isReadOnly = Boolean(session.readOnlyReason) || orphaned
   const canSend = draft.trim().length > 0 && !isBusy && !sending && !isReadOnly
   const lastMessage = session.messages[session.messages.length - 1]
   const lastMessageText = lastMessage?.text ?? ''
@@ -451,8 +453,10 @@ export function ChatPanel({
         ? '由你直接发起'
         : `${organizationName ?? '团队'}的对话入口`
 
-  const composerPlaceholder = isReadOnly
-    ? (session.readOnlyReason ?? '当前任务只读')
+  const composerPlaceholder = orphaned
+    ? '成员已被删除，不能再发送消息'
+    : isReadOnly
+      ? (session.readOnlyReason ?? '当前任务只读')
     : isBusy
       ? `${subjectName} 正在回复…`
       : `给 ${subjectName} 发消息…`
@@ -707,7 +711,13 @@ export function ChatPanel({
                 </div>
               ) : null}
               {commandError ? <div className="hint-line is-error">{commandError}</div> : null}
-              {isReadOnly ? <div className="hint-line">{session.readOnlyReason}</div> : null}
+              {orphaned ? (
+                <div className="hint-line is-error" data-task-orphaned>
+                  这个会话的成员已被删除，不能再发送消息；历史消息仍可查看。
+                </div>
+              ) : isReadOnly ? (
+                <div className="hint-line">{session.readOnlyReason}</div>
+              ) : null}
             </div>
           )}
 
