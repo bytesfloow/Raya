@@ -104,6 +104,8 @@ export function Sidebar({
 
   /** 团队列表只含业务团队；系统团队的唯一入口是上面的「系统」分组。 */
   const organizations = businessOrganizations(snapshot)
+  // 快照未到时不要渲染「还没有直达会话」这类与真实数据相反的空态，改用骨架占位。
+  const loading = snapshot === null
   const currentOrganization =
     organizations.find((org) => org.id === snapshot?.currentOrganizationId) ??
     organizations[0] ??
@@ -314,6 +316,13 @@ export function Sidebar({
       <div className="team-block">
         <div className="nav-label">团队</div>
         <nav className="team-cards" aria-label="团队，点击卡片切换">
+          {loading ? (
+            <div className="side-skeleton" data-sidebar-skeleton aria-hidden="true">
+              <span className="sk-line" />
+              <span className="sk-line is-mid" />
+              <span className="sk-line is-short" />
+            </div>
+          ) : null}
           {organizations.map((organization) => {
             const organizationChief = organization.bots.find((bot) => bot.isChief) ?? null
             const members = organization.bots
@@ -437,9 +446,17 @@ export function Sidebar({
         ) : null}
 
         {directTasks.length === 0 ? (
-          <div className="session-empty" data-session-empty>
-            还没有直达会话。请点其他成员开始一轮。
-          </div>
+          loading ? (
+            <div className="side-skeleton" data-sidebar-skeleton aria-hidden="true">
+              <span className="sk-line" />
+              <span className="sk-line is-mid" />
+              <span className="sk-line is-short" />
+            </div>
+          ) : (
+            <div className="session-empty" data-session-empty>
+              还没有直达会话。请点其他成员开始一轮。
+            </div>
+          )
         ) : (
           <div className="session-list" ref={sessionListRef} data-session-list>
             {visibleTasks.map((task) => {

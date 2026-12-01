@@ -653,6 +653,30 @@ input:focus-visible {
   line-height: 1.6;
 }
 
+/* 快照未到位时的侧栏骨架：不展示与真实数据相反的空态文案。 */
+.side-skeleton {
+  padding: 8px 4px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.side-skeleton .sk-line {
+  display: block;
+  height: 10px;
+  border-radius: 4px;
+  background: var(--line);
+  opacity: 0.6;
+}
+
+.side-skeleton .sk-line.is-mid {
+  width: 72%;
+}
+
+.side-skeleton .sk-line.is-short {
+  width: 44%;
+}
+
 .session-filter-empty {
   padding: 8px 10px;
   font-size: 12px;
