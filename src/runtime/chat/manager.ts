@@ -233,6 +233,10 @@ export class ConversationManager {
    * - 应用开通 / 登记 → 工具集变了；
    * - 团队与成员结构 → 谁是 Chief、谁属于哪个团队变了（角色与名册）。
    *
+   * 系统团队是第三种来源：它的成员角色由 system_role 决定（见 agentRoleForBot），
+   * 所以只要变更触及系统团队（改成员资料、成员进出、换系统首席），整队都要重建——
+   * 否则旧会话会继续用旧角色 / 旧工具集。
+   *
    * 不要把这里改回 kind 白名单：新增 proposal kind 时，先问「它改谁的角色或工具集」，
    * 再决定要不要在这里加分支；忘了加时下面的 default 会告警。
    */
@@ -250,6 +254,14 @@ export class ConversationManager {
     }
     const addChiefsOf = (organizationIds: Iterable<string>): void => {
       for (const organizationId of organizationIds) addChiefOf(organizationId)
+    }
+    const isSystemOrganization = (organizationId: string | null | undefined): boolean =>
+      Boolean(organizationId) &&
+      this.repo.getOrganization(organizationId as string)?.isSystem === true
+    /** 系统团队的角色与工具由 system_role 决定：触及它就重建整队。 */
+    const addSystemTeamBots = (): void => {
+      const systemOrganization = this.repo.listOrganizations().find((org) => org.isSystem)
+      for (const bot of systemOrganization?.bots ?? []) affected.add(bot.id)
     }
 
     switch (payload.kind) {
@@ -272,6 +284,13 @@ export class ConversationManager {
         affected.add(payload.input.botId)
         addChiefOf(this.repo.getBot(payload.input.botId)?.organizationId ?? null)
         addChiefsOf(affectedOrganizationIds)
+        // 系统管理员的角色由 system_role 决定：资料变更也要让整队拿到新角色 / 职责。
+        if (
+          isSystemOrganization(payload.input.organizationId) ||
+          isSystemOrganization(this.repo.getBot(payload.input.botId)?.organizationId)
+        ) {
+          addSystemTeamBots()
+        }
         return affected
       case 'delete_bot':
         // 被删除的 bot 丢弃自己的会话；原团队 Chief 名册变了。
@@ -280,6 +299,7 @@ export class ConversationManager {
         return affected
       case 'update_organization': {
         // 换 Chief、增删成员：整个团队的每个人都换了角色或名册。
+        // 对系统团队同样成立：换系统首席或成员进出都会重建整队。
         const organization = this.repo.getOrganization(payload.input.organizationId)
         for (const bot of organization?.bots ?? []) affected.add(bot.id)
         addChiefsOf(affectedOrganizationIds)
@@ -289,6 +309,13 @@ export class ConversationManager {
         // 成员换了团队；原团队与目标团队的 Chief 名册都变了。
         affected.add(payload.input.botId)
         addChiefsOf([payload.input.toOrganizationId, ...affectedOrganizationIds])
+        // 成员进出系统团队：系统团队的角色与工具由 system_role 决定，整队重建。
+        if (
+          isSystemOrganization(payload.input.toOrganizationId) ||
+          affectedOrganizationIds.some((organizationId) => isSystemOrganization(organizationId))
+        ) {
+          addSystemTeamBots()
+        }
         return affected
       case 'copy_member':
         // 复制出来的是新 bot，没有旧会话；只有目标团队 Chief 名册变了。

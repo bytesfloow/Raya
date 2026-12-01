@@ -3,7 +3,8 @@
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * - 使用项目内 tmp/verify-organization-tools/runtime-tmp 下的隔离 SQLite 与 workspace；
- * - 工具从生产同一入口 createToolsForRole 取：组织工具属 org_admin，应用 / 模型工具属 chief；
+ * - 工具从生产同一入口 createToolsForRole 取：组织工具属 org_admin，应用工具属 tool_admin，
+ *   模型工具属 provider_admin，系统首席只持有任务与电脑工具；
  * - 确认 / 拒绝由 ProposalService 模拟用户点确认卡片，写入路径不变。
  *
  * 运行：
@@ -27,35 +28,44 @@ const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
 
 /** createToolsForRole 的装配顺序；写死一份，免得断言跟着实现走。 */
+const COMPUTER_TOOL_ORDER = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image']
+const TASK_MEMBER_ORDER = ['report_task', 'read_tasks']
+
 const ORG_ADMIN_TOOL_ORDER = [
-  'read_file',
-  'write_file',
-  'edit_file',
-  'find_files',
-  'read_image',
-  'report_task',
-  'read_tasks',
+  ...COMPUTER_TOOL_ORDER,
   'read_organization',
   'manage_bot',
   'manage_team',
-  'manage_member'
+  'manage_member',
+  ...TASK_MEMBER_ORDER
 ]
 
-/** 应用与模型工具本批还在系统首席（chief）身上。 */
+/** 系统首席只派发与收口：应用 / 模型 / 组织工具已拆给三位管理员。 */
 const CHIEF_TOOL_ORDER = [
-  'read_file',
-  'write_file',
-  'edit_file',
-  'find_files',
-  'read_image',
+  ...COMPUTER_TOOL_ORDER,
   'dispatch_task',
   'read_tasks',
   'archive_task',
   'read_archives',
-  'read_task_workspace',
+  'read_task_workspace'
+]
+
+/** 工具管理员：应用域写入者。 */
+const TOOL_ADMIN_TOOL_ORDER = [
+  ...COMPUTER_TOOL_ORDER,
   'read_apps',
+  'manage_app',
   'manage_app_access',
-  'read_models'
+  'test_app',
+  ...TASK_MEMBER_ORDER
+]
+
+/** 供应商管理员：模型域写入者，只读目录 + 改分配，没有写密钥的入口。 */
+const PROVIDER_ADMIN_TOOL_ORDER = [
+  ...COMPUTER_TOOL_ORDER,
+  'read_models',
+  'manage_model',
+  ...TASK_MEMBER_ORDER
 ]
 
 interface Check {
@@ -200,20 +210,81 @@ async function main(): Promise<void> {
     const tools = new Map([...assembled, ...chiefAssembled].map((tool) => [tool.name, tool]))
     const names = assembled.map((tool) => tool.name)
     const chiefNames = chiefAssembled.map((tool) => tool.name)
+    const systemTeamForTools = repo.listOrganizations().find((item) => item.isSystem)!
+    const toolAdminBot = systemTeamForTools.bots.find((bot) => bot.systemRole === 'tool_admin')!
+    const providerAdminBot = systemTeamForTools.bots.find((bot) => bot.systemRole === 'provider_admin')!
+    const roleTools = async (role: 'tool_admin' | 'provider_admin', bot: BotRecord): Promise<string[]> =>
+      (
+        (await createToolsForRole({
+          role,
+          workspaceDir: join(WORKSPACE_ROOT, 'main'),
+          access: 'readwrite',
+          services: { repo, proposals, modelSettings: modelSettings as never, tasks: taskGatewayStub },
+          identity: {
+            botId: bot.id,
+            botName: bot.name,
+            role,
+            organizationId: systemTeamForTools.id,
+            conversationId: 'main',
+            taskId: null,
+            dispatcherKind: null
+          }
+        })) as Tool[]
+      ).map((tool) => tool.name)
+    const toolAdminNames = await roleTools('tool_admin', toolAdminBot)
+    const providerAdminNames = await roleTools('provider_admin', providerAdminBot)
+    // 应用 / 模型工具现在只在对应管理员身上：把它们合进调用表，才能验它们的行为。
+    const adminTools = new Map([
+      ...((await createToolsForRole({
+        role: 'tool_admin',
+        workspaceDir: join(WORKSPACE_ROOT, 'main'),
+        access: 'readwrite',
+        services: { repo, proposals, modelSettings: modelSettings as never, tasks: taskGatewayStub },
+        identity: {
+          botId: toolAdminBot.id,
+          botName: toolAdminBot.name,
+          role: 'tool_admin',
+          organizationId: systemTeamForTools.id,
+          conversationId: 'main',
+          taskId: null,
+          dispatcherKind: null
+        }
+      })) as Tool[]),
+      ...((await createToolsForRole({
+        role: 'provider_admin',
+        workspaceDir: join(WORKSPACE_ROOT, 'main'),
+        access: 'readwrite',
+        services: { repo, proposals, modelSettings: modelSettings as never, tasks: taskGatewayStub },
+        identity: {
+          botId: providerAdminBot.id,
+          botName: providerAdminBot.name,
+          role: 'provider_admin',
+          organizationId: systemTeamForTools.id,
+          conversationId: 'main',
+          taskId: null,
+          dispatcherKind: null
+        }
+      })) as Tool[])
+    ].map((tool) => [tool.name, tool]))
+    for (const [name, tool] of adminTools) if (!tools.has(name)) tools.set(name, tool)
     record(
       'role-tools-assembled',
       names.join(',') === ORG_ADMIN_TOOL_ORDER.join(',') &&
         chiefNames.join(',') === CHIEF_TOOL_ORDER.join(',') &&
+        toolAdminNames.join(',') === TOOL_ADMIN_TOOL_ORDER.join(',') &&
+        providerAdminNames.join(',') === PROVIDER_ADMIN_TOOL_ORDER.join(',') &&
         ['read_organization', 'manage_bot', 'manage_team', 'manage_member'].every((name) =>
           names.includes(name)
         ) &&
-        ['read_apps', 'manage_app_access', 'read_models'].every((name) =>
-          chiefNames.includes(name)
+        // 系统首席不再持有应用 / 模型 / 组织工具。
+        ['read_apps', 'manage_app_access', 'manage_app', 'test_app', 'read_models', 'manage_model', 'manage_bot'].every(
+          (name) => !chiefNames.includes(name)
         ) &&
         !names.includes('read_apps') &&
-        !chiefNames.includes('manage_app') &&
-        !chiefNames.includes('test_app'),
-      `orgAdmin=${names.join(',')} chief=${chiefNames.join(',')}`
+        !names.includes('read_models') &&
+        !toolAdminNames.includes('manage_model') &&
+        !providerAdminNames.includes('manage_app'),
+      `orgAdmin=${names.join(',')} chief=${chiefNames.join(',')} toolAdmin=${toolAdminNames.length} providerAdmin=${providerAdminNames.length}`
     )
 
     /** 调工具；decision 非空时模拟用户在确认卡片上点确认 / 拒绝。 */

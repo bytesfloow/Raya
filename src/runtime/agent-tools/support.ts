@@ -50,6 +50,19 @@ export function agentRoleForBot(bot: BotRecord): AgentRole {
   return bot.isChief ? 'chief' : 'worker'
 }
 
+/**
+ * 团队内除 Chief 以外的成员：普通 worker 与三位系统管理员。
+ * 决定「谁能汇报、谁拿 report_task / read_tasks」时只看这一处。
+ */
+export function isTeamMemberRole(role: AgentRole): boolean {
+  return (
+    role === 'worker' ||
+    role === 'provider_admin' ||
+    role === 'tool_admin' ||
+    role === 'org_admin'
+  )
+}
+
 export interface AgentIdentity {
   botId: string
   botName: string

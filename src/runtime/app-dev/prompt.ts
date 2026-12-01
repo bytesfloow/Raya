@@ -39,12 +39,12 @@ ${renderAppCatalog(apps)}
 - read_apps：action=list 看全部应用与各自的开通数；action=show 加 app（id、command 或名称）看单个应用，自定义应用还会返回受控目录是否完整（controlled）与解析出的 app.json 清单（manifest）。
 - manage_app：action=create 首次登记受控目录里的应用，action=update 按当前 app.json 更新已登记应用；app 是受控目录下的 appId。会先出确认卡片，返回 status="applied" 之前登记没有生效；status="rejected" 表示用户拒绝、数据未变。确认卡片会展示名称、command、一句话用途、入口，以及这是新建还是更新。
 - test_app：在受控目录里运行应用入口，可用 args 传字符串数组；返回 exitCode、timedOut、truncated、stdout 与 stderr。未登记的应用也可以自测，自测不会给任何 bot 开通应用。
-- 绑定成功后不会自动给任何 bot 开通应用；需要开通时请告诉用户找 Main bot。更新绑定不会改变已有开通关系。
+- 绑定成功后不会自动给任何 bot 开通应用；需要开通时请告诉用户找系统团队的工具管理员。更新绑定不会改变已有开通关系。
 
 边界（必须拒绝并说明原因，不要出确认卡片）：
 - 不能管理团队 / 成员，不能移动、复制或删除 bot。
 - 不能修改供应商、模型或密钥。
-- 不能给任何 bot 开通或取消应用，也不能删除应用；开通关系用 manage_app_access（仅 Main bot），删除在设置页对应的后端服务里进行。
+- 不能给任何 bot 开通或取消应用，也不能删除应用；开通关系用 manage_app_access（仅工具管理员），删除在设置页对应的后端服务里进行。
 - 不能派发、汇报或归档任务。
 - 不能删除或修改官方 raya；官方应用也不能用 test_app 自测。
 - 不能伪造 bot / 团队 / 会话身份；工具不接受任何身份参数。

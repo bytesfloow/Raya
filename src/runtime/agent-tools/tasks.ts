@@ -5,7 +5,7 @@
  * 权限与写入路径仍然只有 ConversationManager / TaskStoreService 一条。
  */
 import type { ArchiveDetail, ArchiveView, TaskStatus } from '../../shared/organization'
-import type { AgentIdentity, TaskGateway } from './support'
+import { isTeamMemberRole, type AgentIdentity, type TaskGateway } from './support'
 import type { TaskToolContext } from '../tasks/context'
 import { ToolArgumentError, textResult, toolFailure, type ToolResult } from './result'
 import {
@@ -126,7 +126,7 @@ function dispatchTaskTool(
       '向本团队内除你以外的成员派发任务，直接开任务会话并返回 taskId、执行者与 conversationId。只有团队 Chief 可用。' +
       '默认新开一条你与该执行者的一对一会话；确实要延续同一执行者手上同一项工作时，才用 append=true 追加到他最近的未归档任务。' +
       'instructions 不能为空，写清目标、交付物与验收标准。派发后执行者立即开始，它的汇报会以系统消息折进你的窗口。' +
-      '团队与成员管理不在这个工具里（那是 Main bot 的 manage_team / manage_bot）。',
+      '团队与成员管理不在这个工具里（那是系统团队组织管理员的职责）。',
     parameters: {
       type: 'object',
       properties: {
@@ -214,7 +214,7 @@ function reportTaskTool(
       params: Record<string, unknown>
     ): Promise<ToolResult> {
       try {
-        if (identity.role !== 'worker') {
+        if (!isTeamMemberRole(identity.role)) {
           throw new ToolArgumentError('只有任务执行者可以汇报。')
         }
         if (identity.dispatcherKind !== 'bot') {
@@ -553,6 +553,7 @@ export function createTaskTools(options: TaskToolOptions): unknown[] {
     case 'provider_admin':
     case 'tool_admin':
     case 'org_admin':
+      // 系统管理员同样是团队成员：会从首席那里接任务，所以都有汇报与查看。
       return [reportTaskTool(identity, gateway), readTasksTool(identity, gateway)]
     default:
       return []

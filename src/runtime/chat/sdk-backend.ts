@@ -33,7 +33,8 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   manage_app_access: '正在提交应用开通变更…',
   manage_app: '正在提交应用登记…',
   test_app: '正在运行自定义应用…',
-  read_models: '正在读取模型设置…'
+  read_models: '正在读取模型设置…',
+  manage_model: '正在提交模型分配变更…'
 }
 
 export class SdkSessionBackend implements SessionBackend {

@@ -43,41 +43,29 @@ const EVIDENCE_PATH = join(OUTPUT_DIR, 'evidence.json')
 const RUN_LOG_PATH = join(OUTPUT_DIR, 'verify-run.log')
 
 /** createToolsForRole 的装配顺序；写死一份，免得断言跟着实现走。 */
+const COMPUTER_TOOL_ORDER = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image']
+const TASK_MEMBER_ORDER = ['report_task', 'read_tasks']
+
+/** 系统首席只派发与收口，不再挂应用 / 模型 / 组织工具。 */
 const CHIEF_TOOL_ORDER = [
-  'read_file',
-  'write_file',
-  'edit_file',
-  'find_files',
-  'read_image',
+  ...COMPUTER_TOOL_ORDER,
   'dispatch_task',
   'read_tasks',
   'archive_task',
   'read_archives',
-  'read_task_workspace',
-  'read_apps',
-  'manage_app_access',
-  'read_models'
+  'read_task_workspace'
 ]
-/** 系统管理员（组织管理员）拿组织工具，不拿应用工具。 */
-const ORG_ADMIN_TOOL_ORDER = [
-  'read_file',
-  'write_file',
-  'edit_file',
-  'find_files',
-  'read_image',
-  'report_task',
-  'read_tasks',
-  'read_organization',
-  'manage_bot',
-  'manage_team',
-  'manage_member'
+/** 应用开通关系现在只属于工具管理员；它也带汇报 / 查看两个团队工具。 */
+const TOOL_ADMIN_TOOL_ORDER = [
+  ...COMPUTER_TOOL_ORDER,
+  'read_apps',
+  'manage_app',
+  'manage_app_access',
+  'test_app',
+  ...TASK_MEMBER_ORDER
 ]
 const APP_DEV_TOOL_ORDER = [
-  'read_file',
-  'write_file',
-  'edit_file',
-  'find_files',
-  'read_image',
+  ...COMPUTER_TOOL_ORDER,
   'read_apps',
   'manage_app',
   'test_app'
@@ -368,7 +356,7 @@ async function main(): Promise<void> {
       ) => Promise<{ content: Array<{ text: string }>; details: Record<string, unknown>; isError?: boolean }>
     }
     const toolsFor = async (
-      role: 'chief' | 'app_dev' | 'org_admin',
+      role: 'chief' | 'app_dev' | 'org_admin' | 'tool_admin',
       identity: AgentIdentity
     ): Promise<Map<string, Tool>> =>
       new Map(
@@ -384,6 +372,11 @@ async function main(): Promise<void> {
       )
     const appDevTools = await toolsFor('app_dev', appDevIdentity)
     const mainTools = await toolsFor('chief', systemChiefIdentity)
+    const toolAdminTools = await toolsFor('tool_admin', {
+      ...botIdentity(mainBot, 'chief', 'main'),
+      role: 'tool_admin',
+      botId: repo.listOrganizations().find((item) => item.isSystem)!.bots.find((bot) => bot.systemRole === 'tool_admin')!.id
+    })
     const toolCall = async (
       tools: Map<string, Tool>,
       name: string,
@@ -416,6 +409,7 @@ async function main(): Promise<void> {
       'app-tools-role-clipped',
       JSON.stringify([...appDevTools.keys()]) === JSON.stringify(APP_DEV_TOOL_ORDER) &&
         JSON.stringify([...mainTools.keys()]) === JSON.stringify(CHIEF_TOOL_ORDER) &&
+        JSON.stringify([...toolAdminTools.keys()]) === JSON.stringify(TOOL_ADMIN_TOOL_ORDER) &&
         appDevTools.has('read_apps') &&
         appDevTools.has('manage_app') &&
         appDevTools.has('test_app') &&
@@ -423,17 +417,31 @@ async function main(): Promise<void> {
         !appDevTools.has('read_organization') &&
         !appDevTools.has('read_models') &&
         !appDevTools.has('dispatch_task') &&
-        mainTools.has('read_apps') &&
-        mainTools.has('manage_app_access') &&
-        !mainTools.has('read_organization') &&
-        !mainTools.has('manage_bot') &&
-        mainTools.has('read_models') &&
-        mainTools.has('dispatch_task') &&
+        // 开通关系在工具管理员身上（自动持有汇报工具）；系统首席完全碰不到。
+        toolAdminTools.has('read_apps') &&
+        toolAdminTools.has('manage_app') &&
+        toolAdminTools.has('manage_app_access') &&
+        toolAdminTools.has('test_app') &&
+        toolAdminTools.has('report_task') &&
+        !toolAdminTools.has('read_organization') &&
+        !toolAdminTools.has('read_models') &&
+        !toolAdminTools.has('manage_model') &&
+        !toolAdminTools.has('dispatch_task') &&
+        !mainTools.has('read_apps') &&
+        !mainTools.has('manage_app_access') &&
         !mainTools.has('manage_app') &&
         !mainTools.has('test_app') &&
+        !mainTools.has('read_models') &&
+        !mainTools.has('read_organization') &&
+        !mainTools.has('manage_bot') &&
+        mainTools.has('dispatch_task') &&
         !mainTools.has('read_file_workspace'),
-      `appDev=${[...appDevTools.keys()].join(',')} systemChief=${[...mainTools.keys()].join(',')}`,
-      { appDevTools: [...appDevTools.keys()], mainTools: [...mainTools.keys()] }
+      `appDev=${[...appDevTools.keys()].join(',')} toolAdmin=${[...toolAdminTools.keys()].join(',')} systemChief=${[...mainTools.keys()].join(',')}`,
+      {
+        appDevTools: [...appDevTools.keys()],
+        toolAdminTools: [...toolAdminTools.keys()],
+        mainTools: [...mainTools.keys()]
+      }
     )
     record(
       'role-clipping-did-not-change-data',
@@ -550,15 +558,15 @@ async function main(): Promise<void> {
       { appShow: appShow.data }
     )
 
-    /* ------------------------- 开通 / 撤销 ------------------------- */
+    /* ------------------------- 开通 / 撤销（工具管理员） ------------------------- */
     const grantFlow = await toolCall(
-      mainTools,
+      toolAdminTools,
       'manage_app_access',
       { action: 'grant', app: 'weather-cli', bot: worker.name },
       'confirm'
     )
     record(
-      'main-bot-grant-through-confirmation',
+      'tool-admin-grant-through-confirmation',
       grantFlow.pendingKind === 'grant_app' &&
         grantFlow.pendingConversationId === 'main' &&
         grantFlow.result.details.status === 'applied' &&
@@ -591,7 +599,7 @@ async function main(): Promise<void> {
     )
 
     const revokeFlow = await toolCall(
-      mainTools,
+      toolAdminTools,
       'manage_app_access',
       { action: 'revoke', app: 'weather-cli', bot: worker.name },
       'confirm'
@@ -800,7 +808,7 @@ async function main(): Promise<void> {
     )
     // 重新开通一次，确保删除时确实有注册关系需要清理。
     const regrant = await toolCall(
-      mainTools,
+      toolAdminTools,
       'manage_app_access',
       { action: 'grant', app: 'weather-cli', bot: worker.name },
       'confirm'

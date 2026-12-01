@@ -367,7 +367,7 @@ export function createManageAppAccessTool(options: AppToolOptions): unknown {
   }
 }
 
-function manageAppTool(options: AppToolOptions): unknown {
+export function createManageAppTool(options: AppToolOptions): unknown {
   return {
     name: MANAGE_APP_TOOL_NAME,
     label: '提交应用绑定',
@@ -420,7 +420,7 @@ function manageAppTool(options: AppToolOptions): unknown {
   }
 }
 
-function testAppTool(options: AppToolOptions): unknown {
+export function createTestAppTool(options: AppToolOptions): unknown {
   return {
     name: TEST_APP_TOOL_NAME,
     label: '自测自定义应用',
@@ -476,7 +476,7 @@ function testAppTool(options: AppToolOptions): unknown {
   }
 }
 
-/** 应用开发 bot 的提交与自测两个工具。 */
+/** 应用开发 bot 的提交与自测两个工具（顺序：manage_app、test_app）。 */
 export function createAppDevAppTools(options: AppToolOptions): unknown[] {
-  return [manageAppTool(options), testAppTool(options)]
+  return [createManageAppTool(options), createTestAppTool(options)]
 }

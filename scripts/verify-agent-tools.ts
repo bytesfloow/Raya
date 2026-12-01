@@ -70,14 +70,16 @@ const CHIEF_TASK_NAMES = [
   'read_task_workspace'
 ]
 const WORKER_TASK_NAMES = ['report_task', 'read_tasks']
-const APP_ADMIN_NAMES = ['read_apps', 'manage_app_access', 'read_models']
+const APP_ADMIN_NAMES = ['read_apps', 'manage_app', 'manage_app_access', 'test_app']
+const MODEL_ADMIN_NAMES = ['read_models', 'manage_model']
 
-const CHIEF_NAMES = [...COMPUTER_NAMES, ...CHIEF_TASK_NAMES, ...APP_ADMIN_NAMES]
+/** 系统首席只派发与收口：不再挂应用 / 模型 / 组织工具。 */
+const CHIEF_NAMES = [...COMPUTER_NAMES, ...CHIEF_TASK_NAMES]
 const APP_DEV_NAMES = [...COMPUTER_NAMES, 'read_apps', 'manage_app', 'test_app']
 const WORKER_NAMES = [...COMPUTER_NAMES, ...WORKER_TASK_NAMES]
-/** 系统管理员都是系统团队的 worker；组织管理员额外拿组织管理工具。 */
-const ADMIN_NAMES = WORKER_NAMES
-const ORG_ADMIN_NAMES = [...COMPUTER_NAMES, ...WORKER_TASK_NAMES, ...ORGANIZATION_NAMES]
+const PROVIDER_ADMIN_NAMES = [...COMPUTER_NAMES, ...MODEL_ADMIN_NAMES, ...WORKER_TASK_NAMES]
+const TOOL_ADMIN_NAMES = [...COMPUTER_NAMES, ...APP_ADMIN_NAMES, ...WORKER_TASK_NAMES]
+const ORG_ADMIN_NAMES = [...COMPUTER_NAMES, ...ORGANIZATION_NAMES, ...WORKER_TASK_NAMES]
 
 function botIdentity(
   bot: BotRecord,
@@ -259,6 +261,9 @@ async function main(): Promise<void> {
     const appDevBot = snapshot.appDevBot
     const orgAdmin = systemTeam.bots.find((bot) => bot.systemRole === 'org_admin')
     if (!orgAdmin) throw new Error('系统管理员缺失。')
+    const providerAdmin = systemTeam.bots.find((bot) => bot.systemRole === 'provider_admin')
+    const toolAdmin = systemTeam.bots.find((bot) => bot.systemRole === 'tool_admin')
+    if (!providerAdmin || !toolAdmin) throw new Error('供应商 / 工具管理员缺失。')
     const chief = minimal.bots.find((bot) => bot.isChief)
     const worker = minimal.bots.find((bot) => !bot.isChief && !bot.isMain)
     if (!chief || !worker) throw new Error('种子成员缺失。')
@@ -267,6 +272,8 @@ async function main(): Promise<void> {
     const identities = {
       chief: botIdentity(mainBot, 'chief', 'main'),
       org_admin: botIdentity(orgAdmin, 'org_admin', 'main'),
+      provider_admin: botIdentity(providerAdmin, 'provider_admin', 'main'),
+      tool_admin: botIdentity(toolAdmin, 'tool_admin', 'main'),
       app_dev: botIdentity(appDevBot, 'app_dev', APP_DEV_CONVERSATION_ID),
       worker: botIdentity(worker, 'worker', `task:verify-${worker.id}`, {
         taskId: `verify-${worker.id}`,
@@ -278,8 +285,8 @@ async function main(): Promise<void> {
       org_admin: ORG_ADMIN_NAMES,
       app_dev: APP_DEV_NAMES,
       worker: WORKER_NAMES,
-      provider_admin: ADMIN_NAMES,
-      tool_admin: ADMIN_NAMES
+      provider_admin: PROVIDER_ADMIN_NAMES,
+      tool_admin: TOOL_ADMIN_NAMES
     }
     const assembled: Record<string, string[]> = {}
     for (const role of [
@@ -290,13 +297,7 @@ async function main(): Promise<void> {
       'provider_admin',
       'tool_admin'
     ] as const) {
-      const identity =
-        role === 'provider_admin' || role === 'tool_admin'
-          ? {
-              ...botIdentity(mainBot, role, 'main'),
-              botId: systemTeam.bots.find((bot) => bot.systemRole === role)?.id ?? mainBot.id
-            }
-          : identities[role]
+      const identity = identities[role]
       const tools = (await createToolsForRole({
         role,
         workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, role),
@@ -312,12 +313,12 @@ async function main(): Promise<void> {
         ([role, names]) =>
           JSON.stringify(names) === JSON.stringify(expected[role as AgentIdentity['role']])
       ) &&
-        assembled.chief.length === 13 &&
+        assembled.chief.length === 10 &&
         assembled.org_admin.length === 11 &&
         assembled.app_dev.length === 8 &&
         assembled.worker.length === 7 &&
-        assembled.provider_admin.length === 7 &&
-        assembled.tool_admin.length === 7,
+        assembled.provider_admin.length === 9 &&
+        assembled.tool_admin.length === 11,
       Object.entries(assembled)
         .map(([role, names]) => `${role}=${names.length}`)
         .join(' '),
@@ -328,19 +329,25 @@ async function main(): Promise<void> {
       'role-tool-isolation',
       !assembled.chief.includes('manage_app') &&
         !assembled.chief.includes('test_app') &&
+        !assembled.chief.includes('manage_app_access') &&
+        !assembled.chief.includes('read_apps') &&
+        !assembled.chief.includes('read_models') &&
+        !assembled.chief.includes('manage_model') &&
         !assembled.chief.includes('manage_bot') &&
         !assembled.chief.includes('report_task') &&
         assembled.chief.includes('dispatch_task') &&
-        assembled.chief.includes('manage_app_access') &&
         !assembled.org_admin.includes('manage_app') &&
         !assembled.org_admin.includes('read_apps') &&
         !assembled.org_admin.includes('read_models') &&
+        !assembled.org_admin.includes('manage_model') &&
         !assembled.org_admin.includes('dispatch_task') &&
         assembled.org_admin.includes('report_task') &&
         assembled.org_admin.includes('manage_bot') &&
         !assembled.app_dev.includes('manage_app_access') &&
         !assembled.app_dev.includes('read_organization') &&
         !assembled.app_dev.includes('read_models') &&
+        !assembled.app_dev.includes('manage_model') &&
+        !assembled.app_dev.includes('report_task') &&
         !assembled.app_dev.includes('dispatch_task') &&
         !assembled.worker.includes('dispatch_task') &&
         !assembled.worker.includes('archive_task') &&
@@ -348,11 +355,23 @@ async function main(): Promise<void> {
         !assembled.worker.includes('read_task_workspace') &&
         !assembled.worker.includes('manage_app_access') &&
         assembled.worker.includes('report_task') &&
+        assembled.provider_admin.includes('read_models') &&
+        assembled.provider_admin.includes('manage_model') &&
+        !assembled.provider_admin.includes('read_apps') &&
+        !assembled.provider_admin.includes('manage_app_access') &&
         !assembled.provider_admin.includes('manage_bot') &&
-        !assembled.tool_admin.includes('manage_app') &&
+        !assembled.provider_admin.includes('dispatch_task') &&
         assembled.provider_admin.includes('report_task') &&
+        assembled.tool_admin.includes('read_apps') &&
+        assembled.tool_admin.includes('manage_app') &&
+        assembled.tool_admin.includes('manage_app_access') &&
+        assembled.tool_admin.includes('test_app') &&
+        !assembled.tool_admin.includes('manage_model') &&
+        !assembled.tool_admin.includes('read_models') &&
+        !assembled.tool_admin.includes('manage_bot') &&
+        !assembled.tool_admin.includes('dispatch_task') &&
         assembled.tool_admin.includes('report_task'),
-      'chief 保留应用 / 模型工具且能派发；org_admin 拿组织工具但不拿应用工具；app_dev 无组织 / 模型 / 开通工具；worker 无派发与归档；provider_admin / tool_admin 暂为 worker 集'
+      'chief 只派发不收写操作；三位管理员各拿自己那域的工具且都能汇报；app_dev 无组织 / 模型 / 开通工具；worker 无派发与归档'
     )
 
     /* ------------------------- 运行时接线与提示词 ------------------------- */
@@ -424,9 +443,11 @@ async function main(): Promise<void> {
     )
     record(
       'prompts-name-tools-without-command-channel',
-      ['read_apps', 'manage_app_access', 'read_models'].every((name) =>
-        mainPrompt.includes(name)
-      ) &&
+      // 系统首席的提示词只说「派给谁」，不再描述应用管理 / 模型配置的具体工具。
+      ['供应商管理员', '工具管理员', '组织管理员'].every((name) => mainPrompt.includes(name)) &&
+        ['read_apps', 'manage_app_access', 'read_models', 'manage_model'].every(
+          (name) => !mainPrompt.includes(name)
+        ) &&
         ['read_apps', 'manage_app', 'test_app'].every((name) => appDevPrompt.includes(name)) &&
         ['dispatch_task', 'read_task_workspace', 'read_archives'].every((name) =>
           chiefPrompt.includes(name)
@@ -470,8 +491,8 @@ async function main(): Promise<void> {
         .join(',')}`
     )
 
-    // 系统团队的两套角色工具：chief（系统首席，应用 / 模型工具）+ org_admin（组织管理工具）。
-    // 本脚本把它们合成一张表来驱动调用；每个工具仍按自己的 identity 校验权限。
+    // 四个角色的工具合到一张表里驱动调用：chief + 三位系统管理员 + app_dev。
+    // 每个工具仍按自己的 identity 校验权限，合并只是为了少写一份装配代码。
     const chiefAssembled = (await createToolsForRole({
       role: 'chief',
       workspaceDir: join(WORKSPACE_ROOT, 'main'),
@@ -486,8 +507,24 @@ async function main(): Promise<void> {
       services,
       identity: identities.org_admin
     })) as Tool[]
+    const toolAdminAssembled = (await createToolsForRole({
+      role: 'tool_admin',
+      workspaceDir: join(WORKSPACE_ROOT, 'main'),
+      access: 'readwrite',
+      services,
+      identity: identities.tool_admin
+    })) as Tool[]
+    const providerAdminAssembled = (await createToolsForRole({
+      role: 'provider_admin',
+      workspaceDir: join(WORKSPACE_ROOT, 'main'),
+      access: 'readwrite',
+      services,
+      identity: identities.provider_admin
+    })) as Tool[]
     const mainTools = new Map(
-      [...chiefAssembled, ...orgAdminAssembled].map((tool) => [tool.name, tool])
+      [...chiefAssembled, ...orgAdminAssembled, ...toolAdminAssembled, ...providerAdminAssembled].map(
+        (tool) => [tool.name, tool]
+      )
     )
     const appDevTools = new Map(
       (
@@ -845,6 +882,68 @@ async function main(): Promise<void> {
         .map((conversationId) => `${conversationId}:${conversationServices.get(conversationId) === stableSessions.get(conversationId)}`)
         .join(',')}`
     )
+    /* --------- 系统团队的语义判定：改成员 / 成员进出 / 换首席 都要重建整队 --------- */
+    // 系统团队在仓库层是固定的（不能单独移动、不能换 Chief），所以这里直接对语义判定函数
+    // 喂入三种变更形状，确认它不会漏掉系统团队里任何一个拿 system_role 的 bot。
+    const roleOrToolsChange = (
+      anyManager.botsWhoseRoleOrToolsChange as (
+        payload: unknown,
+        affectedOrganizationIds: string[]
+      ) => Set<string>
+    ).bind(anyManager)
+    const systemBotIds = repo
+      .listOrganizations()
+      .find((organization) => organization.isSystem)!
+      .bots.map((bot) => bot.id)
+    const systemCases: Array<{ name: string; payload: unknown; affected: string[] }> = [
+      {
+        name: 'update_bot(system_role)',
+        payload: { kind: 'update_bot', input: { botId: providerAdmin.id } },
+        affected: []
+      },
+      {
+        name: 'move_member(into-system-team)',
+        payload: {
+          kind: 'move_member',
+          input: { botId: worker.id, toOrganizationId: systemTeam.id }
+        },
+        affected: [systemTeam.id]
+      },
+      {
+        name: 'move_member(out-of-system-team)',
+        payload: {
+          kind: 'move_member',
+          input: { botId: providerAdmin.id, toOrganizationId: minimal.id }
+        },
+        affected: [systemTeam.id]
+      },
+      {
+        name: 'update_organization(swap-system-chief)',
+        payload: {
+          kind: 'update_organization',
+          input: { organizationId: systemTeam.id, chiefBotId: orgAdmin.id }
+        },
+        affected: [systemTeam.id]
+      }
+    ]
+    const systemCaseDetails = systemCases.map((item) => {
+      const ids = roleOrToolsChange(item.payload, item.affected)
+      const missing = systemBotIds.filter((botId) => !ids.has(botId))
+      return { name: item.name, rebuilt: Array.from(ids), missing }
+    })
+    record(
+      'system-team-role-change-rebuilds-whole-team',
+      systemCaseDetails.every((item) => item.missing.length === 0),
+      systemCaseDetails
+        .map((item) =>
+          item.missing.length === 0
+            ? `${item.name}=${item.rebuilt.length}`
+            : `${item.name} missing=${item.missing.join('|')}`
+        )
+        .join(' '),
+      { systemRows: systemCaseDetails }
+    )
+
     evidence.sessionRebuildLogs = rebuildLogs.filter(
       (line) =>
         line.includes('defer session rebuild') ||
@@ -997,23 +1096,90 @@ async function main(): Promise<void> {
       { matrix: matrixRows }
     )
 
-    /* ------------- 新模型的核心路径：系统首席向系统团队的管理员派发任务 ------------- */
+    /* ------------- 供应商管理员的工具契约：没有任何写密钥的入口 ------------- */
+    const manageModelTool = mainTools.get('manage_model') as any
+    const modelSchema = manageModelTool?.parameters ?? {}
+    const modelSchemaKeys = Object.keys(modelSchema.properties ?? {}).sort()
+    const modelActions = modelSchema.properties?.action?.enum ?? []
+    const keyWritingNames = ['save_key', 'remove_provider', 'bind_provider', 'manage_provider']
+    record(
+      'manage-model-has-no-key-channel',
+      JSON.stringify(modelSchemaKeys) ===
+        JSON.stringify(['action', 'bot', 'model', 'provider']) &&
+        modelSchema.additionalProperties === false &&
+        JSON.stringify(modelActions) === JSON.stringify(['set_default', 'set_override']) &&
+        String(manageModelTool?.description ?? '').includes('设置页面') &&
+        keyWritingNames.every((name) => !assembled.provider_admin.includes(name)) &&
+        assembled.provider_admin.filter((name) => name.includes('model')).join(',') ===
+          'read_models,manage_model',
+      `schemaKeys=${modelSchemaKeys.join(',')} actions=${modelActions.join(',')} providerAdminModelTools=${assembled.provider_admin
+        .filter((name) => name.includes('model'))
+        .join(',')}`,
+      { modelSchema, providerAdminTools: assembled.provider_admin }
+    )
+
+    /* ------ 职责闭环：系统首席向供应商管理员派发，管理员用 report_task 汇报 ------ */
     const dispatchToAdmin = await call(mainTools, 'dispatch_task', {
-      to: orgAdmin.name,
+      to: providerAdmin.name,
       title: '系统团队派发验收',
-      instructions: '检查一次团队结构，把结论汇报回来。'
+      instructions: '把应用默认模型换成另一个预选模型，再用 report_task 把结论汇报回来。'
     })
     const dispatchedTask = repo
       .listTasks()
       .find((task) => task.title === '系统团队派发验收')
+    if (dispatchedTask) {
+      await waitFor(
+        () => conversationServices.has(dispatchedTask.conversationId),
+        '任务会话建立'
+      )
+    }
+    const adminTaskTools = dispatchedTask
+      ? (conversationTools(conversationServices.get(dispatchedTask.conversationId)) as string[])
+      : []
     record(
       'system-chief-dispatch-to-admin',
       dispatchToAdmin.result.isError !== true &&
         dispatchedTask?.organizationId === systemTeam.id &&
         dispatchedTask?.dispatcherBotId === mainBot.id &&
-        dispatchedTask?.executorBotId === orgAdmin.id,
-      `isError=${String(dispatchToAdmin.result.isError)} task=${dispatchedTask?.id ?? 'none'} org=${String(dispatchedTask?.organizationId)} executor=${String(dispatchedTask?.executorBotId)}`
+        dispatchedTask?.executorBotId === providerAdmin.id &&
+        JSON.stringify(adminTaskTools) === JSON.stringify(PROVIDER_ADMIN_NAMES),
+      `isError=${String(dispatchToAdmin.result.isError)} task=${dispatchedTask?.id ?? 'none'} executor=${String(dispatchedTask?.executorBotId)} adminTaskTools=${adminTaskTools.length}`,
+      { dispatch: dispatchToAdmin.result.details, data: dispatchToAdmin.data, adminTaskTools }
     )
+
+    if (dispatchedTask) {
+      const providerAdminTaskTools = new Map(
+        (
+          (await createToolsForRole({
+            role: 'provider_admin',
+            workspaceDir: WORKSPACE_ROOT,
+            access: 'readwrite',
+            services,
+            identity: {
+              ...identities.provider_admin,
+              conversationId: dispatchedTask.conversationId,
+              taskId: dispatchedTask.id,
+              dispatcherKind: 'bot'
+            }
+          })) as Tool[]
+        ).map((tool) => [tool.name, tool])
+      )
+      const report = await call(providerAdminTaskTools, 'report_task', {
+        summary: '默认模型已切到另一个预选模型；密钥未改动，仍需在设置页维护。'
+      })
+      const reportedTask = repo.getTask(dispatchedTask.id)
+      record(
+        'system-admin-reports-back-to-chief',
+        report.result.isError !== true &&
+          reportedTask?.status === 'reported' &&
+          report.data.status === 'reported' &&
+          report.data.dispatcher === mainBot.name,
+        `isError=${String(report.result.isError)} status=${String(report.data.status)} dispatcher=${String(report.data.dispatcher)} taskStatus=${String(reportedTask?.status)}`,
+        { report: report.result.details, data: report.data }
+      )
+    } else {
+      record('system-admin-reports-back-to-chief', false, '任务没有建立，无法验证汇报')
+    }
 
     await writeFile(
       join(OUTPUT_DIR, 'verification.json'),
@@ -1023,6 +1189,7 @@ async function main(): Promise<void> {
           generatedAt: new Date().toISOString(),
           checks,
           wiring,
+          evidence,
           isolation: {
             databasePath: DB_PATH,
             workspaceRoot: WORKSPACE_ROOT,
