@@ -16,6 +16,7 @@ import {
   conversationMeta,
   fallbackView,
   isBusinessOrganization,
+  restoredView,
   visibleProposals as collectVisibleProposals,
   visibleTasks as tasksInOrganization,
   type ActiveView,
@@ -78,7 +79,8 @@ export function useChatView({
     if (businessOrganizations(snapshot).length > 0) setMainFromEmpty(false)
     const current = activeViewRef.current
     if (!current) {
-      setActiveView(fallbackView(snapshot))
+      // 启动（或快照第一次到达）时回到上次的活动会话；不可访问则回落 Chief。
+      setActiveView(restoredView(snapshot) ?? fallbackView(snapshot))
       return
     }
     const organizationOf = (organizationId: string): OrganizationView | null =>

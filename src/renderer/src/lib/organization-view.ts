@@ -1,4 +1,11 @@
-import { chiefConversationId, taskConversationId } from '@shared/chat'
+import {
+  chiefConversationId,
+  isChiefConversationId,
+  isTaskConversationId,
+  organizationIdFromConversation,
+  taskConversationId,
+  taskIdFromConversation
+} from '@shared/chat'
 import { APP_DEV_BOT_INITIALS, APP_DEV_CONVERSATION_ID } from '@shared/apps'
 import type {
   BotRecord,
@@ -60,6 +67,30 @@ export function isBusinessOrganization(organization: OrganizationView | null): b
 export function fallbackView(snapshot: OrganizationSnapshot | null): FallbackView {
   const organization = currentOrganization(snapshot)
   return organization ? { kind: 'chief', organizationId: organization.id } : { kind: 'main' }
+}
+
+/**
+ * 重启恢复：快照里的 activeConversationId 只在服务端校验过，界面仍要复核一次。
+ * 团队会话要求是业务团队；任务会话要求任务已加载、可进入、未归档、不是孤儿。
+ * 任一条件不满足都返回 null，由调用方回落到 Chief。
+ */
+export function restoredView(snapshot: OrganizationSnapshot | null): ActiveView | null {
+  const conversationId = snapshot?.activeConversationId ?? null
+  if (!snapshot || !conversationId) return null
+  if (isChiefConversationId(conversationId)) {
+    const organizationId = organizationIdFromConversation(conversationId)
+    const organization =
+      snapshot.organizations.find((org) => org.id === organizationId) ?? null
+    if (!organization || organization.isSystem) return null
+    return { kind: 'chief', organizationId: organization.id }
+  }
+  if (isTaskConversationId(conversationId)) {
+    const taskId = taskIdFromConversation(conversationId)
+    const task = snapshot.tasks.find((item) => item.id === taskId) ?? null
+    if (!task || !task.canOpen || task.orphaned || task.status === 'archived') return null
+    return { kind: 'task', taskId: task.id }
+  }
+  return null
 }
 
 /** 当前团队只可能是业务团队；系统团队的唯一入口是侧栏的「系统」分组。 */
