@@ -85,7 +85,8 @@ export function upsertConversationMessage(
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        text = excluded.text,
-       status = excluded.status`
+       status = excluded.status,
+       created_at = excluded.created_at`
   ).run(message.id, conversationId, message.role, message.text, message.status, message.createdAt)
 }
 

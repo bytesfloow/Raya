@@ -11,6 +11,7 @@ import {
 import type { ProposalView, TaskEventView, TaskView } from '@shared/organization'
 import { formatDayLabel } from '../lib/format'
 import { MarkdownBody } from '../lib/markdown'
+import { sortTimeline } from '../lib/timeline-order'
 import { ProposalCard } from './ProposalCard'
 
 interface ChatPanelProps {
@@ -381,16 +382,11 @@ export function ChatPanel({
       }
     }
 
-    raw.sort((a, b) => {
-      const ta = new Date(a.at).getTime()
-      const tb = new Date(b.at).getTime()
-      if (ta !== tb) return ta - tb
-      return a.key.localeCompare(b.key)
-    })
+    const ordered = sortTimeline(raw)
 
     const items: TimelineItem[] = []
     let lastDay = ''
-    for (const item of raw) {
+    for (const item of ordered) {
       const day = formatDayLabel(item.at)
       if (day && day !== lastDay) {
         items.push({ key: `day:${day}:${item.at}`, at: item.at, kind: 'day', label: day })

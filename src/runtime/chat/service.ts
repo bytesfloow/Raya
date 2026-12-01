@@ -71,6 +71,17 @@ export interface ConversationServiceOptions {
   modelRuntime?: unknown
 }
 
+/**
+ * 回复的完成时间必须严格晚于它的占位时间。
+ * 快速回复可能和发送落在同一毫秒，因此至少往后推 1ms，保证落库顺序稳定。
+ */
+function completionTimestamp(placeholder: string): string {
+  const now = Date.now()
+  const placeholderMs = new Date(placeholder).getTime()
+  const floor = Number.isFinite(placeholderMs) ? placeholderMs + 1 : now
+  return new Date(Math.max(now, floor)).toISOString()
+}
+
 export class ConversationService {
   private readonly conversationId: string
   private readonly kind: ChatKind
@@ -596,6 +607,9 @@ export class ConversationService {
     messages[index] = {
       ...messages[index],
       text,
+      // 占位消息在发送时就已插入以便显示骨架；完成时写入真实完成时间，
+      // 否则回复与用户消息同一时间戳，按时间排序后会退化成随机顺序。
+      createdAt: completionTimestamp(messages[index].createdAt),
       status: status === 'cancelled' ? 'cancelled' : 'complete'
     }
 
@@ -630,15 +644,21 @@ export class ConversationService {
 
     const index = this.state.messages.findIndex((item) => item.id === run.assistantId)
     const messages = this.state.messages.slice()
+    const failedAt =
+      index === -1 ? new Date().toISOString() : completionTimestamp(messages[index].createdAt)
     if (index !== -1) {
-      messages[index] = { ...messages[index], status: 'error' }
+      messages[index] = {
+        ...messages[index],
+        status: 'error',
+        createdAt: failedAt
+      }
     }
     messages.push({
       id: `system-${randomUUID()}`,
       role: 'system',
       text: message,
       status: 'error',
-      createdAt: new Date().toISOString()
+      createdAt: completionTimestamp(failedAt)
     })
 
     this.patchState({

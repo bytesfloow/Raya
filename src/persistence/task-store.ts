@@ -136,7 +136,8 @@ export function upsertTaskMessage(db: DatabaseSync, taskId: string, message: Cha
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        text = excluded.text,
-       status = excluded.status`
+       status = excluded.status,
+       created_at = excluded.created_at`
   ).run(message.id, taskId, message.role, message.text, message.status, message.createdAt)
 }
 
