@@ -15,12 +15,27 @@ import path from 'node:path'
 import {
   APP_COMMAND_PATTERN,
   CUSTOM_APP_MANIFEST_FILE,
+  CUSTOM_APP_MAX_PARAMETERS,
+  CUSTOM_APP_PARAMETER_DESCRIPTION_LIMIT,
   OFFICIAL_RAYA_COMMAND,
   type AppBindingInput,
-  type CustomAppManifest
+  type CustomAppManifest,
+  type CustomAppParameterProperty,
+  type CustomAppParameters
 } from '../../shared/apps'
 
 const APP_ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/
+/** 参数名会被拼成 `--name`，只允许安全标识符。 */
+const PARAMETER_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9]{0,31}$/
+const PARAMETER_TYPES: readonly CustomAppParameterProperty['type'][] = [
+  'string',
+  'number',
+  'boolean',
+  'array'
+]
+const PARAMETER_TOP_LEVEL_KEYS = ['properties', 'required']
+const PARAMETER_PROPERTY_KEYS = ['type', 'description', 'enum', 'items', 'default']
+const PARAMETER_ENUM_LIMIT = 20
 const DEFAULT_TIMEOUT_MS = 15_000
 const MAX_TIMEOUT_MS = 60_000
 const MAX_OUTPUT_BYTES = 512 * 1024
@@ -34,7 +49,8 @@ export class CustomAppError extends Error {
       | 'manifest_invalid'
       | 'entry_outside'
       | 'command_conflict'
-      | 'manifest_changed',
+      | 'manifest_changed'
+      | 'parameter_invalid',
     message: string
   ) {
     super(message)
@@ -69,14 +85,16 @@ function sha256(text: string): string {
 }
 
 function canonicalManifest(manifest: CustomAppManifest): string {
-  // 固定字段顺序，忽略清单里的额外展示字段，保证确认前后哈希可比。
+  // 固定字段顺序，忽略清单里的额外展示字段，保证确认前后哈希可比；
+  // parameters.properties 的声明顺序有语义（决定 argv 顺序），因此原样保留。
   return JSON.stringify({
     id: manifest.id,
     name: manifest.name,
     command: manifest.command,
     description: manifest.description,
     entry: manifest.entry,
-    version: manifest.version
+    version: manifest.version,
+    ...(manifest.parameters ? { parameters: manifest.parameters } : {})
   })
 }
 
@@ -117,6 +135,156 @@ function normalizeEntry(entry: string): string {
     throw new CustomAppError('entry_outside', '入口不能包含空段、`.` 或 `..`，也不能逃出应用目录。')
   }
   return parts.join('/')
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parameterError(message: string): never {
+  throw new CustomAppError('manifest_invalid', message)
+}
+
+/** 只白名单识别 type / description / enum / items / default，其他键一律拒绝。 */
+function normalizeParameterProperty(
+  name: string,
+  raw: unknown
+): CustomAppParameterProperty {
+  if (!isPlainObject(raw)) parameterError(`参数「${name}」的定义必须是 JSON 对象。`)
+  for (const key of Object.keys(raw)) {
+    if (!PARAMETER_PROPERTY_KEYS.includes(key)) {
+      parameterError(
+        `参数「${name}」不支持字段「${key}」，只支持 type、description、enum、items、default。`
+      )
+    }
+  }
+  const type = raw.type
+  if (typeof type !== 'string' || !PARAMETER_TYPES.includes(type as CustomAppParameterProperty['type'])) {
+    parameterError(`参数「${name}」的 type 必须是 string、number、boolean 或 array。`)
+  }
+  const declaredType = type as CustomAppParameterProperty['type']
+  const description = typeof raw.description === 'string' ? raw.description.trim() : ''
+  if (!description) parameterError(`参数「${name}」缺少 description，请写一句话说明用途。`)
+  if (description.length > CUSTOM_APP_PARAMETER_DESCRIPTION_LIMIT) {
+    parameterError(
+      `参数「${name}」的 description 过长（${description.length} 个字符，最多 ${CUSTOM_APP_PARAMETER_DESCRIPTION_LIMIT} 个）。`
+    )
+  }
+
+  let enumValues: string[] | undefined
+  if (raw.enum !== undefined) {
+    if (declaredType !== 'string') {
+      parameterError(`参数「${name}」的 enum 只能用于 string 类型。`)
+    }
+    if (!Array.isArray(raw.enum) || raw.enum.length === 0) {
+      parameterError(`参数「${name}」的 enum 必须是非空字符串数组。`)
+    }
+    if (raw.enum.length > PARAMETER_ENUM_LIMIT) {
+      parameterError(`参数「${name}」的 enum 最多 ${PARAMETER_ENUM_LIMIT} 项。`)
+    }
+    enumValues = []
+    for (const item of raw.enum) {
+      if (typeof item !== 'string' || !item.trim()) {
+        parameterError(`参数「${name}」的 enum 只能包含非空字符串。`)
+      }
+      if (enumValues.includes(item)) {
+        parameterError(`参数「${name}」的 enum 有重复值「${item}」。`)
+      }
+      enumValues.push(item)
+    }
+  }
+
+  if (raw.items !== undefined && declaredType !== 'array') {
+    parameterError(`参数「${name}」的 items 只能用于 array 类型。`)
+  }
+  if (declaredType === 'array' && raw.items === undefined) {
+    parameterError(`参数「${name}」是 array 类型，必须声明 items: { "type": "string" }。`)
+  }
+  if (raw.items !== undefined) {
+    if (!isPlainObject(raw.items)) {
+      parameterError(`参数「${name}」的 items 必须是 { "type": "string" }。`)
+    }
+    for (const key of Object.keys(raw.items)) {
+      if (key !== 'type') {
+        parameterError(`参数「${name}」的 items 不支持字段「${key}」。`)
+      }
+    }
+    if (raw.items.type !== 'string') {
+      parameterError(`参数「${name}」的 items.type 只能是 string。`)
+    }
+  }
+
+  let defaultValue: string | number | boolean | undefined
+  if (raw.default !== undefined) {
+    const value = raw.default
+    const matches =
+      declaredType === 'string'
+        ? typeof value === 'string'
+        : declaredType === 'number'
+          ? typeof value === 'number' && Number.isFinite(value)
+          : declaredType === 'boolean'
+            ? typeof value === 'boolean'
+            : false
+    if (!matches) parameterError(`参数「${name}」的 default 必须是 ${declaredType} 类型。`)
+    if (enumValues && typeof value === 'string' && !enumValues.includes(value)) {
+      parameterError(`参数「${name}」的 default「${value}」不在 enum 允许的取值里。`)
+    }
+    defaultValue = value as string | number | boolean
+  }
+
+  return {
+    type: declaredType,
+    description,
+    ...(enumValues ? { enum: enumValues } : {}),
+    ...(raw.items !== undefined ? { items: { type: 'string' as const } } : {}),
+    ...(defaultValue !== undefined ? { default: defaultValue } : {})
+  }
+}
+
+function normalizeParameters(raw: unknown): CustomAppParameters | undefined {
+  if (raw === undefined) return undefined
+  if (!isPlainObject(raw)) parameterError('parameters 必须是 JSON 对象。')
+  for (const key of Object.keys(raw)) {
+    if (!PARAMETER_TOP_LEVEL_KEYS.includes(key)) {
+      parameterError(`parameters 只支持 properties 与 required，不接受字段「${key}」。`)
+    }
+  }
+  if (!isPlainObject(raw.properties)) parameterError('parameters.properties 必须是 JSON 对象。')
+  const entries = Object.entries(raw.properties)
+  if (entries.length === 0) parameterError('parameters.properties 至少要声明 1 个参数。')
+  if (entries.length > CUSTOM_APP_MAX_PARAMETERS) {
+    parameterError(
+      `parameters 最多声明 ${CUSTOM_APP_MAX_PARAMETERS} 个参数，当前是 ${entries.length} 个。`
+    )
+  }
+  const properties: Record<string, CustomAppParameterProperty> = {}
+  for (const [name, value] of entries) {
+    if (!PARAMETER_NAME_PATTERN.test(name)) {
+      parameterError(
+        `参数名「${name}」不合法：必须是 1–32 位字母或数字、以字母开头（会被拼成 --${name} 传给应用）。`
+      )
+    }
+    properties[name] = normalizeParameterProperty(name, value)
+  }
+
+  let required: string[] | undefined
+  if (raw.required !== undefined) {
+    if (!Array.isArray(raw.required)) parameterError('parameters.required 必须是字符串数组。')
+    required = []
+    for (const item of raw.required) {
+      if (typeof item !== 'string' || !item) {
+        parameterError('parameters.required 只能包含非空字符串。')
+      }
+      if (required.includes(item)) parameterError(`parameters.required 重复列出「${item}」。`)
+      if (!Object.prototype.hasOwnProperty.call(properties, item)) {
+        parameterError(`parameters.required 里的「${item}」没有在 properties 中声明。`)
+      }
+      required.push(item)
+    }
+    if (required.length === 0) required = undefined
+  }
+
+  return { properties, ...(required ? { required } : {}) }
 }
 
 export function normalizeManifest(appId: string, raw: unknown): CustomAppManifest {
@@ -160,7 +328,103 @@ export function normalizeManifest(appId: string, raw: unknown): CustomAppManifes
     version: versionRaw || updatedAt!.slice(0, 40)
   }
   if (updatedAt) manifest.updatedAt = updatedAt
+  const parameters = normalizeParameters(record.parameters)
+  if (parameters) manifest.parameters = parameters
   return manifest
+}
+
+function describeValue(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'array'
+  return typeof value
+}
+
+/**
+ * 把模型给的参数对象翻译成入口脚本收到的 argv 片段。
+ *
+ * 入口脚本的契约是 `--flag value`：
+ * - boolean：true → `['--name']`；false 或省略 → 不传；
+ * - string / number：`['--name', String(value)]`；
+ * - array：每个元素一组 `['--name', element]`；
+ * - 按 properties 的声明顺序输出，同一输入的 argv 恒定；
+ * - 未声明的键或类型不符直接报错，不做隐式转换。
+ */
+export function buildArgsFromParameters(
+  manifest: CustomAppManifest,
+  input: Record<string, unknown>
+): string[] {
+  const parameters = manifest.parameters
+  if (!parameters) {
+    throw new CustomAppError(
+      'parameter_invalid',
+      '应用清单没有声明 parameters，不能按参数生成 argv。'
+    )
+  }
+  if (!isPlainObject(input)) {
+    throw new CustomAppError('parameter_invalid', '参数输入必须是 JSON 对象。')
+  }
+  const properties = parameters.properties
+  for (const name of Object.keys(input)) {
+    if (!Object.prototype.hasOwnProperty.call(properties, name)) {
+      throw new CustomAppError(
+        'parameter_invalid',
+        `参数「${name}」没有在应用清单里声明；可用参数：${Object.keys(properties).join('、')}。`
+      )
+    }
+  }
+
+  const args: string[] = []
+  for (const [name, property] of Object.entries(properties)) {
+    const value = input[name]
+    if (value === undefined) continue
+    const flag = `--${name}`
+    if (property.type === 'boolean') {
+      if (typeof value !== 'boolean') {
+        throw new CustomAppError(
+          'parameter_invalid',
+          `参数「${name}」期望 boolean，实际是 ${describeValue(value)}。`
+        )
+      }
+      if (value) args.push(flag)
+      continue
+    }
+    if (property.type === 'array') {
+      if (!Array.isArray(value)) {
+        throw new CustomAppError(
+          'parameter_invalid',
+          `参数「${name}」期望 string 数组，实际是 ${describeValue(value)}。`
+        )
+      }
+      for (const item of value) {
+        if (typeof item !== 'string') {
+          throw new CustomAppError(
+            'parameter_invalid',
+            `参数「${name}」期望 string 数组，元素实际是 ${describeValue(item)}。`
+          )
+        }
+        args.push(flag, item)
+      }
+      continue
+    }
+    if (property.type === 'number') {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new CustomAppError(
+          'parameter_invalid',
+          `参数「${name}」期望 number，实际是 ${describeValue(value)}。`
+        )
+      }
+      args.push(flag, String(value))
+      continue
+    }
+    if (typeof value !== 'string') {
+      throw new CustomAppError(
+        'parameter_invalid',
+        `参数「${name}」期望 string，实际是 ${describeValue(value)}。`
+      )
+    }
+    args.push(flag, value)
+  }
+  return args
 }
 
 export class CustomAppService {

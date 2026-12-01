@@ -19,6 +19,14 @@ ${appsRoot}
 - \`app.json\` 清单：id（必须与目录名一致）、name（显示名）、command（全局唯一命令名）、description（一句话用途）、entry（应用目录内的相对入口脚本，例如 index.js）、version（或 updatedAt）。
 - 入口脚本。入口只能是应用目录内的相对路径，不能是绝对路径，不能包含 \`..\`，不能指到目录外。command 不能是 \`raya\`，不能是路径形式，且不能与任何已登记应用重复。
 
+可选的 \`parameters\`：在 \`app.json\` 里声明模型能传的参数，只接受 \`properties\` 与 \`required\` 两个键，最多 12 个参数。每个参数写：
+- \`type\`：\`string\` / \`number\` / \`boolean\` / \`array\`；\`array\` 必须同时写 \`items: { "type": "string" }\`。
+- \`description\`：必填，一句话说明用途，不超过 100 字符。
+- \`enum\`：仅 \`string\` 可用，最多 20 个不重复取值；\`default\` 必须与 type 一致，且落在 enum 里。
+- 参数名用 1–32 位字母或数字、以字母开头（会被拼成 \`--flag\`）；\`required\` 只能列已声明的参数。
+
+入口脚本把收到的进程参数按 \`--flag value\` 成对解析：\`boolean\` 为 true 时只有一个 \`--flag\`，为 false 时没有；\`string\` / \`number\` 是 \`--flag value\`；\`array\` 每个元素重复一组 \`--flag value\`；参数按声明顺序传入。例如声明了 \`city\`(string)、\`days\`(number)、\`tags\`(array)、\`verbose\`(boolean)，一次调用可能是 \`node index.js --city 上海 --days 3 --tags a --tags b --verbose\`。
+
 开发方式：
 - 用 read_file / write_file / edit_file / find_files 在受控目录中读写文件；用 read_image 查看截图。不要尝试开放 shell。
 - 可以先在应用目录里写 \`app.json\` 和入口脚本，再用 test_app 自测，最后用 manage_app 提交绑定。入口脚本用 Node.js 运行，cwd 是该应用目录；输出建议是单个 JSON 对象，方便调用方解析。运行器会捕获 stdout / stderr，并有超时，非交互。

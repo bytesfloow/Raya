@@ -30,6 +30,27 @@ export const CUSTOM_APP_MANIFEST_FILE = 'app.json'
 /** 自定义应用在 apps 表中的入口标识前缀；真实入口是清单内相对路径。 */
 export const CUSTOM_APP_ENTRY_PREFIX = 'custom:'
 
+/** 一个自定义应用最多声明多少个参数。 */
+export const CUSTOM_APP_MAX_PARAMETERS = 12
+/** 单个参数 description 的字符上限。 */
+export const CUSTOM_APP_PARAMETER_DESCRIPTION_LIMIT = 100
+
+export interface CustomAppParameterProperty {
+  type: 'string' | 'number' | 'boolean' | 'array'
+  description: string
+  /** 仅 string 类型可用：允许的取值集合。 */
+  enum?: string[]
+  /** 仅 array 类型可用且必填：元素统一是字符串。 */
+  items?: { type: 'string' }
+  default?: string | number | boolean
+}
+
+/** 清单里可选的参数声明；下一批据此生成调用工具的 schema。 */
+export interface CustomAppParameters {
+  properties: Record<string, CustomAppParameterProperty>
+  required?: string[]
+}
+
 export interface CustomAppManifest {
   /** 必须与受控目录名一致。 */
   id: string
@@ -41,6 +62,8 @@ export interface CustomAppManifest {
   version: string
   /** 可选：最近一次更新时间，展示用途。 */
   updatedAt?: string
+  /** 可选：模型可以传给入口脚本的参数声明。 */
+  parameters?: CustomAppParameters
 }
 
 /** 提交 create_app / update_app 确认卡片时冻结的清单快照。 */
