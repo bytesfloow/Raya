@@ -681,6 +681,110 @@ async function main(): Promise<void> {
       `rename=${String(renameSystemTeam.details.status)} restore=${String(renamedBack.details.status)}`
     )
 
+    /* -------- 10. BUG-NAV-1：删含 bot 派发任务的团队不得撞 CHECK 约束 -------- */
+    const doomedTeam = repo.createOrganization({
+      name: '验收删除团队',
+      description: '回归：团队连同 bot 派发的任务一起删除',
+      newChief: { name: '验收删除首席', title: '总指挥', responsibilities: '派发一个任务' },
+      newMembers: [{ name: '验收删除执行', title: '执行', responsibilities: '执行一个任务' }]
+    })
+    const doomedChief = doomedTeam.bots.find((bot) => bot.isChief)!
+    const doomedExecutor = doomedTeam.bots.find((bot) => !bot.isChief)!
+    const doomedTaskId = 'task-verify-nav1'
+    const doomedTaskConversation = `task:${doomedTaskId}`
+    const nowStamp = new Date().toISOString()
+    const doomedTask = repo.createTask({
+      id: doomedTaskId,
+      organizationId: doomedTeam.id,
+      parentTaskId: null,
+      dispatcherKind: 'bot',
+      dispatcherBotId: doomedChief.id,
+      dispatcherName: doomedChief.name,
+      executorBotId: doomedExecutor.id,
+      executorName: doomedExecutor.name,
+      title: '被我删掉的团队里的任务',
+      instructions: '回归用：只验删除顺序。',
+      conversationId: doomedTaskConversation
+    })
+    repo.upsertConversation({
+      id: doomedTaskConversation,
+      kind: 'task',
+      organizationId: doomedTeam.id
+    })
+    repo.upsertTaskMessage(doomedTaskId, {
+      id: 'task-message-nav1',
+      role: 'user',
+      text: '回归任务的消息',
+      status: 'complete',
+      createdAt: nowStamp
+    })
+    repo.addTaskEvent({
+      taskId: doomedTaskId,
+      organizationId: doomedTeam.id,
+      kind: 'dispatched',
+      message: '机器人派发了回归任务',
+      dispatcherConversationId: `chief:${doomedTeam.id}`,
+      dispatcherName: doomedChief.name,
+      executorName: doomedExecutor.name
+    })
+    repo.updateTask(doomedTaskId, { status: 'reported', reportedAt: nowStamp })
+    repo.createArchive({
+      taskId: doomedTaskId,
+      organizationId: doomedTeam.id,
+      title: doomedTask.title,
+      summary: '回归用归档',
+      filePath: join(WORKSPACE_ROOT, 'nav1-archive.md'),
+      archivedByUserId: false,
+      archivedByBotId: doomedChief.id
+    })
+    repo.upsertConversation({
+      id: `chief:${doomedTeam.id}`,
+      kind: 'chief',
+      organizationId: doomedTeam.id
+    })
+    repo.upsertConversationMessage(`chief:${doomedTeam.id}`, {
+      id: 'chief-message-nav1',
+      role: 'user',
+      text: '回归团队的 Chief 会话消息',
+      status: 'complete',
+      createdAt: nowStamp
+    })
+
+    let deleteTeamError: string | null = null
+    try {
+      repo.deleteOrganization({ organizationId: doomedTeam.id })
+    } catch (error) {
+      deleteTeamError = error instanceof Error ? error.message : String(error)
+    }
+    const orphanTasks = repo
+      .listTasks()
+      .filter((task) => task.organizationId === doomedTeam.id)
+    const orphanEvents = repo
+      .listTaskEvents()
+      .filter((event) => event.organizationId === doomedTeam.id)
+    const orphanArchives = repo
+      .listArchives()
+      .filter((archive) => archive.organizationId === doomedTeam.id)
+    const orphanBots = repo.getSnapshotBase().organizations.flatMap((item) => item.bots)
+    record(
+      'step10-delete-team-with-bot-task',
+      deleteTeamError === null && repo.getOrganization(doomedTeam.id) === null,
+      `error=${deleteTeamError ?? '(none)'} teamExists=${repo.getOrganization(doomedTeam.id) !== null}`
+    )
+    record(
+      'step10-delete-leaves-no-orphans',
+      orphanTasks.length === 0 &&
+        orphanEvents.length === 0 &&
+        orphanArchives.length === 0 &&
+        repo.getConversation(doomedTaskConversation) === null &&
+        repo.getConversation(`chief:${doomedTeam.id}`) === null &&
+        repo.listTaskMessages(doomedTaskId).length === 0 &&
+        orphanBots.every((bot) => bot.organizationId !== doomedTeam.id),
+      `tasks=${orphanTasks.length} events=${orphanEvents.length} archives=${orphanArchives.length} ` +
+        `taskConversation=${repo.getConversation(doomedTaskConversation) !== null} ` +
+        `chiefConversation=${repo.getConversation(`chief:${doomedTeam.id}`) !== null}`
+    )
+
     await writeFile(
       join(OUTPUT_DIR, 'evidence.json'),
       JSON.stringify({ orgAdminTools: names, chiefTools: chiefNames, checks, flow: evidence }, null, 2),

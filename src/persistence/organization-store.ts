@@ -15,7 +15,7 @@ import type {
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
-import { initialsForName, nowIso, optionalText, requireText } from './db'
+import { initialsForName, nowIso, optionalText, requireText, transaction } from './db'
 import { rowToBot, rowToOrganization } from './rows'
 import type { BotRow, OrganizationRow } from './rows'
 
@@ -636,7 +636,17 @@ export function copyOrganizationRecord(
 export function deleteOrganizationRecord(db: DatabaseSync, input: DeleteOrganizationInput): void {
   const organization = requireOrganization(db, input.organizationId)
   ensureNotSystemTeam(organization, '删除')
-  db.prepare('DELETE FROM bots WHERE organization_id = ?').run(organization.id)
-  // organizations 上的外键级联清掉任务、任务消息、事件、归档与会话。
-  db.prepare('DELETE FROM organizations WHERE id = ?').run(organization.id)
+  transaction(db, () => {
+    // 顺序很关键：tasks.dispatcher_bot_id 是 ON DELETE SET NULL，先删 bot 会把它置空，
+    // 撞上 CHECK(dispatcher_kind = 'user' OR dispatcher_bot_id IS NOT NULL)。
+    // 所以先按团队清掉任务、事件、归档、会话与它们的确认卡片，再删成员和团队本身。
+    db.prepare('DELETE FROM proposals WHERE conversation_id IN (SELECT id FROM conversations WHERE organization_id = ?)')
+      .run(organization.id)
+    db.prepare('DELETE FROM task_events WHERE organization_id = ?').run(organization.id)
+    db.prepare('DELETE FROM archives WHERE organization_id = ?').run(organization.id)
+    db.prepare('DELETE FROM tasks WHERE organization_id = ?').run(organization.id)
+    db.prepare('DELETE FROM conversations WHERE organization_id = ?').run(organization.id)
+    db.prepare('DELETE FROM bots WHERE organization_id = ?').run(organization.id)
+    db.prepare('DELETE FROM organizations WHERE id = ?').run(organization.id)
+  })
 }
