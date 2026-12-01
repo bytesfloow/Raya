@@ -139,20 +139,46 @@ export function ProposalCard({
   onReject
 }: ProposalCardProps): JSX.Element {
   const pending = proposal.status === 'pending'
+  const failed = proposal.status === 'failed'
   const stamp = formatStamp(proposal.resolvedAt ?? proposal.createdAt)
 
   if (!pending) {
+    const resultText = settledText(proposal)
+    // 重试失败时 IPC 的错误文案与卡片结果文案通常相同，只展示一处。
+    const extraError =
+      failed && error && error.trim() && !resultText.includes(error.trim()) ? error : null
     return (
       <div
-        className="card settled"
+        className={`card settled${failed ? ' is-failed' : ''}`}
         role="region"
         aria-label={kickerFor(proposal.status)}
         data-proposal-id={proposal.id}
         data-proposal-kind={proposal.kind}
         data-proposal-status={proposal.status}
+        data-proposal-failed={failed ? 'true' : 'false'}
       >
         <div className="kicker">{kickerFor(proposal.status)}</div>
-        <div className="result">{settledText(proposal)}</div>
+        <div className={failed ? 'result is-error' : 'result'} data-proposal-result>
+          {resultText}
+        </div>
+        {extraError ? (
+          <div className="card-error" data-proposal-error>
+            {extraError}
+          </div>
+        ) : null}
+        {failed && proposal.retryable ? (
+          <div className="card-actions">
+            <button
+              className="btn btn-primary"
+              type="button"
+              data-action="retry"
+              onClick={() => onConfirm?.(proposal)}
+              disabled={busy}
+            >
+              {busy ? '正在重试…' : '重试'}
+            </button>
+          </div>
+        ) : null}
         {stamp ? <div className="stamp">{stamp}</div> : null}
       </div>
     )

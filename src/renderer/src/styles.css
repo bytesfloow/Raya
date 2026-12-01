@@ -1273,6 +1273,11 @@ button.system-task-line:hover {
   line-height: 1.65;
 }
 
+/* 失败卡：错误正文用与提示一致的危险色，重试入口沿用卡片主按钮。 */
+.card.settled .result.is-error {
+  color: var(--danger);
+}
+
 .stamp {
   font-size: 12px;
   color: var(--text-3);
