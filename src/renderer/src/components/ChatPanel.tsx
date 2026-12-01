@@ -137,6 +137,8 @@ export function ChatPanel({
   })
   const [sending, setSending] = useState(false)
   const [commandError, setCommandError] = useState<string | null>(null)
+  // 会话状态还没到达（首次进入或切换会话）时只渲染占位，不展示空态。
+  const [loaded, setLoaded] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const activeRef = useRef(true)
@@ -170,6 +172,7 @@ export function ChatPanel({
         organizationId,
         statusText: '尚未正式创建，发送第一条消息后建立会话。'
       })
+      setLoaded(true)
       return () => {
         activeRef.current = false
       }
@@ -196,6 +199,7 @@ export function ChatPanel({
       if (event.type === 'state') {
         if (event.state.conversationId !== conversationId) return
         hasLiveStateRef.current = true
+        setLoaded(true)
         setSession(event.state)
         return
       }
@@ -207,11 +211,13 @@ export function ChatPanel({
       .getState(conversationId)
       .then((next) => {
         if (!activeRef.current || hasLiveStateRef.current) return
+        setLoaded(true)
         setSession(next)
       })
       .catch((error: unknown) => {
         if (!activeRef.current) return
         const message = `读取会话状态失败：${humanizeIpcError(error)}`
+        setLoaded(true)
         setSession((current) => ({
           ...current,
           phase: 'error',
@@ -418,6 +424,7 @@ export function ChatPanel({
   )
   const sessionErrorText = session.error?.trim() ?? ''
   const showSessionError = sessionErrorText.length > 0 && !persistentErrorTexts.has(sessionErrorText)
+  const showLoading = !loaded && !uncreatedActive
   const starters = isSystem
     ? isAppDev
       ? APP_DEV_STARTERS
@@ -472,6 +479,7 @@ export function ChatPanel({
     <div
       className="main"
       data-chat-phase={displayPhase}
+      data-chat-loading={showLoading ? 'true' : 'false'}
       data-chat-sending={sending ? 'true' : 'false'}
       data-conversation-id={conversationId}
       data-agent-kind={kind}
@@ -518,7 +526,24 @@ export function ChatPanel({
 
       <div className="workspace">
         <div className="conversation">
-          {!hasVisibleContent ? (
+          {showLoading ? (
+            <div className="messages" aria-busy="true" ref={scrollRef}>
+              <div className="chat-skeleton" data-chat-skeleton aria-hidden="true">
+                <div className="msg-skeleton">
+                  <span className="sk-av" />
+                  <span className="sk-lines">
+                    <span className="sk-line" />
+                    <span className="sk-line is-short" />
+                  </span>
+                </div>
+                <div className="msg-skeleton is-you">
+                  <span className="sk-lines">
+                    <span className="sk-line is-mid" />
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : !hasVisibleContent ? (
             <div className="empty" data-empty-state={kind}>
               <h2>{emptyTitle}</h2>
               <p>{emptyBody}</p>

@@ -1409,6 +1409,65 @@ button.system-task-line:hover {
   color: var(--text-2);
 }
 
+/* 会话切换中的轻量占位：移到底部对齐的骨架，不用误导性的空态。 */
+.chat-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 720px;
+  margin-inline: auto;
+}
+
+.msg-skeleton {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.msg-skeleton.is-you {
+  justify-content: flex-end;
+}
+
+.msg-skeleton .sk-av {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--line);
+  opacity: 0.6;
+}
+
+.msg-skeleton .sk-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  max-width: 420px;
+}
+
+.msg-skeleton.is-you .sk-lines {
+  max-width: 45%;
+  align-items: flex-end;
+}
+
+.msg-skeleton .sk-line {
+  display: block;
+  width: 100%;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--line);
+  opacity: 0.55;
+}
+
+.msg-skeleton .sk-line.is-short {
+  width: 62%;
+}
+
+.msg-skeleton .sk-line.is-mid {
+  width: 48%;
+}
+
 /* Task drawer */
 .drawer {
   width: 280px;
