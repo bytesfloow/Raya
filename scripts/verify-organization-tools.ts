@@ -410,6 +410,35 @@ async function main(): Promise<void> {
       `status=${String(moved.details.status)} to=${movedBot?.organizationId ?? 'none'}`
     )
 
+    /* --------- 4b-2. 删除已生效后，read_organization 必须带可核验的 applied 记录 --------- */
+    const deletedMember = await call(
+      'manage_member',
+      { action: 'delete', bot: '验收执行', reason: 'FIX-4 回归' },
+      'confirm'
+    )
+    evidence.deletedMember = show('manage_member(delete,confirm)', deletedMember)
+    const readAfterDelete = await call('read_organization', {})
+    evidence.readAfterDelete = show('read_organization', readAfterDelete)
+    const afterDeletePayload = JSON.parse(readAfterDelete.content[0].text) as {
+      recentChanges?: Array<{ kind?: string; status?: string; result?: string | null }>
+    }
+    const appliedDelete = (afterDeletePayload.recentChanges ?? []).find(
+      (change) => change.kind === 'delete_member' && change.status === 'applied'
+    )
+    record(
+      'step4b2-read-organization-shows-applied-delete',
+      deletedMember.details.status === 'applied' &&
+        deletedMember.details.changesApplied === true &&
+        Boolean(appliedDelete) &&
+        (appliedDelete?.result ?? '').includes('删除成员'),
+      `status=${String(deletedMember.details.status)} recent=${JSON.stringify(appliedDelete ?? null)}`
+    )
+    record(
+      'step4b2-member-really-gone',
+      organization('最小团队')?.bots.every((bot) => bot.name !== '验收执行') !== false,
+      `members=${organization('最小团队')?.bots.map((bot) => bot.name).join(',')}`
+    )
+
     const added = await call(
       'manage_team',
       { action: 'update', team: '验收组织团队', addMembers: [createdBot!.name] },

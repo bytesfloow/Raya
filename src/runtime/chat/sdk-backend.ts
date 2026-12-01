@@ -243,6 +243,17 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
     await this.session.setModel(model as never)
   }
 
+  appendContext(text: string): void {
+    if (this.closed) return
+    this.session.sessionManager.appendMessage({
+      role: 'custom',
+      customType: 'raya-system-notice',
+      content: text,
+      display: false,
+      timestamp: Date.now()
+    } as unknown as Parameters<typeof this.session.sessionManager.appendMessage>[0])
+  }
+
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true

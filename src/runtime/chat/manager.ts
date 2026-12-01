@@ -1125,11 +1125,11 @@ export class ConversationManager {
   private appendNotice(conversationId: string, text: string): void {
     const service = this.services.get(conversationId)
     if (service) {
-      service.appendVisibleNotice(text)
+      service.appendAgentNotice(text)
       return
     }
     void this.getService(conversationId)
-      .then((created) => created.appendVisibleNotice(text))
+      .then((created) => created.appendAgentNotice(text))
       .catch((error: unknown) => {
         console.error(`[raya:tasks] append notice failed conversation=${conversationId}`, error)
       })

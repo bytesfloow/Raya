@@ -55,7 +55,10 @@ function botBrief(bot: BotRecord): Record<string, unknown> {
   }
 }
 
-function describeOrganizations(repo: OrganizationRepository): Record<string, unknown> {
+function describeOrganizations(
+  repo: OrganizationRepository,
+  proposals?: ProposalService
+): Record<string, unknown> {
   const snapshot = repo.getSnapshotBase()
   const organizations = snapshot.organizations.map((organization) => {
     const chief = organization.bots.find((bot) => bot.isChief)
@@ -74,6 +77,25 @@ function describeOrganizations(repo: OrganizationRepository): Record<string, unk
     currentOrganizationId: snapshot.currentOrganizationId,
     organizations,
     unassignedBots: snapshot.unassignedBots.map(botBrief),
+    // 变更是否生效以这里为准：报告「已删除 / 已修改」时先核对 applied 记录，
+    // 不要凭上一轮对话或旧任务汇报推断「数据没变」。
+    pendingChanges: (proposals?.getPendingViews() ?? []).map((view) => ({
+      proposalId: view.id,
+      kind: view.kind,
+      title: view.title,
+      status: view.status,
+      conversationId: view.conversationId,
+      createdAt: view.createdAt
+    })),
+    recentChanges: (proposals?.getRecentViews() ?? []).slice(0, 10).map((view) => ({
+      proposalId: view.id,
+      kind: view.kind,
+      title: view.title,
+      status: view.status,
+      result: view.resultText,
+      conversationId: view.conversationId,
+      resolvedAt: view.resolvedAt
+    })),
     constraints: [
       '系统团队（isSystem=true）全库唯一，不能删除；它的 Chief 是系统首席（isMain），不能删除、移出或更换',
       '系统管理员（systemRole 非空）随系统团队存在，不能单独移动、复制或删除',
@@ -154,7 +176,10 @@ const BOT_ACTIONS = ['create', 'update', 'delete'] as const
 const TEAM_ACTIONS = ['create', 'update', 'copy', 'delete'] as const
 const MEMBER_ACTIONS = ['move', 'copy', 'delete'] as const
 
-function readOrganizationTool(repo: OrganizationRepository): unknown {
+function readOrganizationTool(
+  repo: OrganizationRepository,
+  proposals?: ProposalService
+): unknown {
   return {
     name: 'read_organization',
     label: '读取组织现状',
@@ -169,7 +194,7 @@ function readOrganizationTool(repo: OrganizationRepository): unknown {
     },
     async execute(): Promise<ToolResult> {
       try {
-        return textResult(JSON.stringify(describeOrganizations(repo), null, 2))
+        return textResult(JSON.stringify(describeOrganizations(repo, proposals), null, 2))
       } catch (error) {
         return toolFailure('读取组织现状', null, error)
       }
@@ -569,7 +594,7 @@ function manageMemberTool(
 export function createOrganizationTools(options: OrganizationToolOptions): unknown[] {
   const { repo, proposals, conversationId } = options
   return [
-    readOrganizationTool(repo),
+    readOrganizationTool(repo, proposals),
     manageBotTool(repo, proposals, conversationId),
     manageTeamTool(repo, proposals, conversationId),
     manageMemberTool(repo, proposals, conversationId)

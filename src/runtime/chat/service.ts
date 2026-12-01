@@ -116,6 +116,8 @@ export class ConversationService {
   private session: AgentSessionHandle | null = null
   private creating: Promise<void> | null = null
   private pendingRun: PendingRun | null = null
+  /** 会话还没建好时收到的系统回执；建好后按顺序补进模型上下文。 */
+  private readonly pendingContext: string[] = []
   private epoch = 0
   private closed = false
   private state: ChatSessionState
@@ -206,6 +208,9 @@ export class ConversationService {
         }
 
         this.session = handle
+        if (this.pendingContext.length > 0 && handle.appendContext) {
+          for (const text of this.pendingContext.splice(0)) handle.appendContext(text)
+        }
         if (handle.sessionFile) {
           this.sessionFile = handle.sessionFile
           this.onSessionFile?.(handle.sessionFile)
@@ -462,6 +467,19 @@ export class ConversationService {
       return
     }
     this.startInternalRun(promptText)
+  }
+
+  /**
+   * 追加一条系统回执：既显示在会话里，也写进模型上下文，下一轮不会再说「数据没变」。
+   * 不触发模型生成（例如变更已生效的确认）。
+   */
+  appendAgentNotice(text: string): void {
+    this.appendVisibleNotice(text)
+    if (this.session?.appendContext) {
+      this.session.appendContext(text)
+    } else {
+      this.pendingContext.push(text)
+    }
   }
 
   /** 只追加一条可见系统消息，不触发模型生成（例如派发成功的回执）。 */

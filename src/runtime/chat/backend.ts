@@ -47,6 +47,11 @@ export interface AgentSessionHandle {
   cancel(): Promise<void>
   /** 释放会话及其事件监听。 */
   close(): Promise<void>
+  /**
+   * 把一条不触发模型生成的系统回执写入会话上下文（重启后仍可读）。
+   * 用于「变更已生效」这类必须被下一轮记住、但不应该让 bot 立刻开口的事实。
+   */
+  appendContext?(text: string): void
   /** 设置变更后切换当前会话使用的模型（可选能力）。 */
   setModel?(model: unknown): Promise<void>
 }
