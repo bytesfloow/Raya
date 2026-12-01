@@ -260,8 +260,6 @@ export function createReadAppsTool(options: AppToolOptions): unknown {
       '自定义应用还会给出受控目录是否完整（controlled）与解析后的 app.json 清单（manifest）。' +
       '它不会创建、修改、开通或运行任何应用：改登记关系用 manage_app_access，' +
       '提交自定义应用绑定用 manage_app（仅应用开发 bot），自测自定义应用用 test_app（仅应用开发 bot）。',
-    promptSnippet: '列出全部应用，或查看单个应用与受控目录清单。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -312,8 +310,6 @@ export function createManageAppAccessTool(options: AppToolOptions): unknown {
       '注册关系逐个 bot 授予，不按角色自动共享。写操作先出确认卡片，用户确认后才写入，返回 status；' +
       'status="applied" 之前没有生效，status="rejected" 是用户拒绝而不是故障。' +
       '它只改开通关系，不新建应用、不改应用清单；提交自定义应用绑定用 manage_app（仅应用开发 bot）。',
-    promptSnippet: '给指定 bot 开通或取消应用；结果带 status。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -381,8 +377,6 @@ function manageAppTool(options: AppToolOptions): unknown {
       '工具会读取 {受控目录}/{appId}/app.json，并把 id、command、名称、一句话用途、入口与新建 / 更新一起放进确认卡片；' +
       '只有 status="applied" 才是登记成功，目录在确认前变化会让本次提交安全失败。' +
       '它不写应用文件，也不会给任何 bot 开通应用：开通关系用 manage_app_access，自测用 test_app。',
-    promptSnippet: '按受控目录清单新建或更新应用登记；结果带 status。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -437,8 +431,6 @@ function testAppTool(options: AppToolOptions): unknown {
       '子进程 cwd 是应用目录，环境变量只保留最小白名单，不继承数据库路径与模型密钥；执行有超时，输出超限会被截断。' +
       '自测不写任何登记关系：登记用 manage_app，给其他 bot 开通用 manage_app_access。' +
       '自定义应用自己返回非 0 退出码是运行结果，不是工具故障。',
-    promptSnippet: '在受控目录里运行自定义应用，拿 stdout / stderr / exitCode。',
-    exposure: 'direct',
     annotations: { openWorldHint: true },
     parameters: {
       type: 'object',

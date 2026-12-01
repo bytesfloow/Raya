@@ -127,8 +127,6 @@ function dispatchTaskTool(
       '默认新开一条你与该执行者的一对一会话；确实要延续同一执行者手上同一项工作时，才用 append=true 追加到他最近的未归档任务。' +
       'instructions 不能为空，写清目标、交付物与验收标准。派发后执行者立即开始，它的汇报会以系统消息折进你的窗口。' +
       '团队与成员管理不在这个工具里（那是 Main bot 的 manage_team / manage_bot）。',
-    promptSnippet: '给团队内某位成员派发任务，返回 taskId 与任务会话。',
-    exposure: 'direct',
     parameters: {
       type: 'object',
       properties: {
@@ -200,8 +198,6 @@ function reportTaskTool(
       '只在当前任务会话里、且任务由 bot 派发时可用；由用户直接派发的任务不要调用，直接在最终回复里向用户汇报。' +
       'summary 是派发者会读到的正文：写清做完了什么、交付物在哪里、未完成项与需要派发者决策的点。' +
       '归档由派发者决定，这个工具不做归档。',
-    promptSnippet: '向直接派发者提交本次任务的汇报正文。',
-    exposure: 'direct',
     parameters: {
       type: 'object',
       properties: {
@@ -260,8 +256,6 @@ function readTasksTool(
       '只读。返回与当前 bot 相关的任务清单，每条带最新一次汇报摘要。' +
       'scope 留空即可：Chief 默认看自己派发的任务，worker 默认看自己执行的任务；需要时可以显式指定 dispatched / executing / all，并按 status 过滤。' +
       '跟进进展、确认汇报是否到达、判断哪些任务可以归档时用它。',
-    promptSnippet: '查看自己相关任务与最近汇报。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -332,8 +326,6 @@ function archiveTaskTool(
       '只有该任务的派发者（Chief）可以归档；一个任务归档后不能再追加或汇报。' +
       '返回 archiveId 与 filePath，之后用 read_archives 的 view 读回正文。' +
       '收到汇报只是提醒，是否归档、何时归档由你判断。',
-    promptSnippet: '归档自己派发的任务，返回 archiveId 与正文文件路径。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -389,8 +381,6 @@ function readArchivesTool(
       '只读。action=list 列出由你派发的任务归档索引；action=view 读取某份归档正文，archive 与 task 至少给一个。' +
       '正文过长时只返回前面的部分并标注总行数，完整正文在返回的 filePath 里。' +
       '只有该任务的派发者（Chief）能看自己派发任务的归档。',
-    promptSnippet: '列出或查看由自己派发任务的归档正文。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -458,8 +448,6 @@ function readTaskWorkspaceTool(
       'action=read 读文本文件（path 必填，可用 offset / limit 分页）。用来验收执行者的交付物。' +
       '注意它和 read_file 不是一回事：read_file 读的是你自己这个会话的工作区；read_task_workspace 读的是指定任务的工作区。' +
       '能看到的是你派发的或已向你汇报的任务；看不到的任务会返回中文拒绝原因。',
-    promptSnippet: '读指定任务工作区里的交付物；与读本会话工作区的 read_file 不同。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',

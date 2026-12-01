@@ -153,8 +153,6 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     description:
       '读取当前工作区内的文本文件。路径相对于工作区根目录；不能读取工作区以外的文件。' +
       '图片请使用 read_image。',
-    promptSnippet: '读取当前工作区中的文本文件。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -224,8 +222,6 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     description:
       '把文本写入当前工作区内的文件；父目录不存在时会在工作区内自动创建。' +
       '不能写入工作区以外的路径。',
-    promptSnippet: '在当前工作区中写入文件。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -274,8 +270,6 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     description:
       '对当前工作区内的一个文本文件做精确文本替换。每个 oldText 必须在原文件中唯一出现。' +
       '可以一次传多个 edits；不能编辑工作区以外的文件。',
-    promptSnippet: '用精确文本替换编辑当前工作区中的文件。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -362,8 +356,6 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     description:
       '在当前工作区内按 glob 模式搜索文件，例如 *.md、src/**/*.ts。' +
       '不跟随符号链接，不会访问工作区以外的路径。',
-    promptSnippet: '按 glob 搜索当前工作区中的文件。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -426,8 +418,6 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     description:
       '读取当前工作区内的一张图片（png / jpeg / gif / webp），把图片内容返回给模型。' +
       '不能读取工作区以外的图片。',
-    promptSnippet: '读取当前工作区中的图片。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true },
     parameters: {
       type: 'object',

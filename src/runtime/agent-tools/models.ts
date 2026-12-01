@@ -46,8 +46,6 @@ export function createReadModelsTool(options: ModelToolOptions): unknown {
       'action=get 返回当前应用默认模型、每个 bot 的模型覆盖、可绑定提供商与候选模型。' +
       '密钥只以「已配置 / 未配置」布尔值出现，绝不返回密钥内容；' +
       '它不能修改默认模型、不能写密钥、不能切换供应商，这些操作在设置页完成。',
-    promptSnippet: '查看本机 PI 的提供商 / 模型目录，或当前默认模型与按 bot 覆盖。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',

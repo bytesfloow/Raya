@@ -154,8 +154,6 @@ function readOrganizationTool(repo: OrganizationRepository): unknown {
     description:
       '只读。返回主 bot、当前团队、所有团队及其 Chief 与成员、未分配 bot 和组织约束。' +
       '创建或修改团队、bot、成员之前先用它确认现状和可用名称。',
-    promptSnippet: '读取当前团队、成员与未分配 bot。',
-    exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -185,8 +183,6 @@ function manageBotTool(
       'action=update：必填 bot；至少再给 name / title / responsibilities / team / unassigned 之一。团队字段只支持未分配 bot 加入团队，或把成员移出团队。' +
       'action=delete：必填 bot；可选 reason。' +
       '不能创建或删除 Chief，也不能改动 Main bot 与「应用开发」；Chief 由 manage_team 指定。',
-    promptSnippet: '创建、修改、删除普通 bot；结果带 status。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -313,8 +309,6 @@ function manageTeamTool(
       'action=update：必填 team；至少再给 name / description / chief（当前团队成员）/ addMembers / removeMembers（id 或名称数组）之一。' +
       'action=copy：必填 team；可选 name，省略时用「原名（副本）」。团队里的会话、任务与工作区不复制。' +
       'action=delete：必填 team，团队与其中全部 bot 一起删除。',
-    promptSnippet: '创建、修改、复制、删除团队与团队 Chief / 成员；结果带 status。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -494,8 +488,6 @@ function manageMemberTool(
       'action=copy：必填 bot、to、name（新成员名称），原团队保留该成员。' +
       'action=delete：必填 bot；可选 reason。' +
       'Main bot、「应用开发」和 Chief 不能这样移动、复制或删除；Chief 只能随整个团队处理，或先用 manage_team 更换 Chief。',
-    promptSnippet: '移动、复制、删除团队成员；结果带 status。',
-    exposure: 'direct',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',

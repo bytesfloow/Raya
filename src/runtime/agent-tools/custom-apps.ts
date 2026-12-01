@@ -107,8 +107,6 @@ function buildTool(options: CustomAppToolsOptions, validated: ValidatedCustomApp
     name,
     label: `运行「${manifest.name}」`,
     description: toolDescription(manifest),
-    promptSnippet: `${manifest.name}：${manifest.description}`,
-    exposure: 'direct',
     annotations: { openWorldHint: true },
     parameters: inputSchema(manifest),
     async execute(
