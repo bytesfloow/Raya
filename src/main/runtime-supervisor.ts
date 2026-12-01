@@ -562,14 +562,26 @@ export class RuntimeSupervisor {
     kind: 'encrypt' | 'decrypt',
     value: string
   ): void {
+    void this.runCryptoRequest(requestId, kind, value)
+  }
+
+  /**
+   * safeStorage 的异步 API：不阻塞主进程，也不再触发弃用警告。
+   * 密文格式与同步 API 一致（Electron 文档：两者可互解），密钥存储格式不变。
+   */
+  private async runCryptoRequest(
+    requestId: string,
+    kind: 'encrypt' | 'decrypt',
+    value: string
+  ): Promise<void> {
     try {
-      if (!safeStorage.isEncryptionAvailable()) {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) {
         throw new Error('系统密钥加密不可用，无法保存密钥。')
       }
       const result =
         kind === 'encrypt'
-          ? safeStorage.encryptString(value).toString('base64')
-          : safeStorage.decryptString(Buffer.from(value, 'base64'))
+          ? (await safeStorage.encryptStringAsync(value)).toString('base64')
+          : (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result
       this.child?.postMessage({
         type: 'settings-crypto-ack',
         requestId,
