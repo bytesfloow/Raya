@@ -8,6 +8,7 @@
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { resolveWorkspacePath, WorkspaceAccessError } from '../workspace/paths'
+import { failureResult, textResult, type ToolResult } from '../agent-tools/result'
 
 const MAX_READ_BYTES = 1024 * 1024
 const MAX_WRITE_BYTES = 1024 * 1024
@@ -24,21 +25,8 @@ const IMAGE_MIME: Record<string, string> = {
   '.webp': 'image/webp'
 }
 
-interface TextPart {
-  type: 'text'
-  text: string
-}
-
-interface ImagePart {
-  type: 'image'
-  data: string
-  mimeType: string
-}
-
-interface ToolResult {
-  content: Array<TextPart | ImagePart>
-  details: Record<string, unknown>
-  isError?: boolean
+interface ToolError extends Error {
+  code?: string
 }
 
 export interface ComputerToolOptions {
@@ -46,26 +34,14 @@ export interface ComputerToolOptions {
   access: 'readwrite' | 'readonly'
 }
 
-function textResult(
-  text: string,
-  details: Record<string, unknown> = {},
-  isError = false
-): ToolResult {
-  return { content: [{ type: 'text', text }], details, isError }
-}
-
+/** 文件系统错误的 code 直接当稳定错误码用；工作区拒绝用 WORKSPACE_ACCESS_DENIED。 */
 function errorResult(prefix: string, error: unknown): ToolResult {
   const detail = error instanceof Error ? error.message : String(error)
-  // details.error 必须是稳定 code：文件系统错误用 errno，工作区拒绝用 WORKSPACE_ACCESS_DENIED。
-  const code = (error as { code?: unknown } | null)?.code
+  const code = (error as ToolError | null)?.code
   if (!(error instanceof WorkspaceAccessError)) {
     console.error(`[raya:computer] ${prefix}: ${detail}`)
   }
-  return textResult(
-    `${prefix}：${detail}`,
-    { ok: false, error: typeof code === 'string' ? code : 'failed' },
-    true
-  )
+  return failureResult(`${prefix}：${detail}`, typeof code === 'string' ? code : 'failed')
 }
 
 function relativeToWorkspace(workspaceDir: string, absolutePath: string): string {
@@ -196,27 +172,23 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         })
         const info = await stat(resolved)
         if (info.isDirectory()) {
-          return textResult('这是一个目录，请用 find_files 搜索目录中的文件。', {
-            ok: false,
-            error: 'is_directory',
+          return failureResult('这是一个目录，请用 find_files 搜索目录中的文件。', 'is_directory', {
             path: relativeToWorkspace(workspaceDir, resolved)
-          }, true)
+          })
         }
         if (info.size > MAX_READ_BYTES) {
-          return textResult(
+          return failureResult(
             `文件过大（${formatSize(info.size)}），超过 ${formatSize(MAX_READ_BYTES)} 的读取上限。请用 offset/limit 分段读取。`,
-            { ok: false, error: 'too_large', size: info.size },
-            true
+            'too_large',
+            { size: info.size }
           )
         }
         const buffer = await readFile(resolved)
         if (looksBinary(buffer)) {
-          return textResult('这是二进制文件，无法按文本读取；图片请使用 read_image。', {
-            ok: false,
-            error: 'binary',
+          return failureResult('这是二进制文件，无法按文本读取；图片请使用 read_image。', 'binary', {
             path: relativeToWorkspace(workspaceDir, resolved),
             size: info.size
-          }, true)
+          })
         }
         const text = buffer.toString('utf8')
         const lines = text.split(/\r?\n/)
@@ -271,10 +243,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     },
     async execute(_toolCallId: string, params: Record<string, any>): Promise<ToolResult> {
       if (readonly) {
-        return textResult('当前会话对工作区是只读的，不能写入文件。数据未被修改。', {
-          ok: false,
-          error: 'readonly'
-        }, true)
+        return failureResult('当前会话对工作区是只读的，不能写入文件。数据未被修改。', 'readonly')
       }
       try {
         const resolved = await resolveWorkspacePath(workspaceDir, String(params.path ?? ''), {
@@ -284,10 +253,10 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
           typeof params.content === 'string' ? params.content : String(params.content ?? '')
         const bytes = Buffer.byteLength(content, 'utf8')
         if (bytes > MAX_WRITE_BYTES) {
-          return textResult(
+          return failureResult(
             `写入内容过大（${formatSize(bytes)}），超过 ${formatSize(MAX_WRITE_BYTES)} 上限。数据未被修改。`,
-            { ok: false, error: 'too_large', size: bytes },
-            true
+            'too_large',
+            { size: bytes }
           )
         }
         await mkdir(path.dirname(resolved), { recursive: true })
@@ -336,10 +305,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     },
     async execute(_toolCallId: string, params: Record<string, any>): Promise<ToolResult> {
       if (readonly) {
-        return textResult('当前会话对工作区是只读的，不能编辑文件。数据未被修改。', {
-          ok: false,
-          error: 'readonly'
-        }, true)
+        return failureResult('当前会话对工作区是只读的，不能编辑文件。数据未被修改。', 'readonly')
       }
       try {
         const resolved = await resolveWorkspacePath(workspaceDir, String(params.path ?? ''), {
@@ -347,18 +313,15 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         })
         const info = await stat(resolved)
         if (info.isDirectory()) {
-          return textResult('目标是目录，不能编辑。', { ok: false, error: 'is_directory' }, true)
+          return failureResult('目标是目录，不能编辑。', 'is_directory')
         }
         if (info.size > MAX_READ_BYTES) {
-          return textResult('文件过大，已拒绝编辑。数据未被修改。', {
-            ok: false,
-            error: 'too_large'
-          }, true)
+          return failureResult('文件过大，已拒绝编辑。数据未被修改。', 'too_large')
         }
         const original = await readFile(resolved, 'utf8')
         const edits = Array.isArray(params.edits) ? params.edits : []
         if (edits.length === 0) {
-          return textResult('edits 不能为空。', { ok: false, error: 'empty_edits' }, true)
+          return failureResult('edits 不能为空。', 'empty_edits')
         }
         let next = original
         let applied = 0
@@ -366,35 +329,23 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
           const oldText = typeof raw.oldText === 'string' ? raw.oldText : ''
           const newText = typeof raw.newText === 'string' ? raw.newText : ''
           if (!oldText) {
-            return textResult('oldText 不能为空。数据未被修改。', {
-              ok: false,
-              error: 'empty_old_text'
-            }, true)
+            return failureResult('oldText 不能为空。数据未被修改。', 'empty_old_text')
           }
           const first = next.indexOf(oldText)
           if (first === -1) {
-            return textResult('没有找到 oldText，文件未被修改。', {
-              ok: false,
-              error: 'not_found',
-              applied
-            }, true)
+            return failureResult('没有找到 oldText，文件未被修改。', 'not_found', { applied })
           }
           if (next.indexOf(oldText, first + oldText.length) !== -1) {
-            return textResult('oldText 在原文件中出现多次，请提供更长的唯一匹配。文件未被修改。', {
-              ok: false,
-              error: 'not_unique',
+            return failureResult('oldText 在原文件中出现多次，请提供更长的唯一匹配。文件未被修改。', 'not_unique', {
               applied
-            }, true)
+            })
           }
           next = `${next.slice(0, first)}${newText}${next.slice(first + oldText.length)}`
           applied += 1
         }
         const bytes = Buffer.byteLength(next, 'utf8')
         if (bytes > MAX_WRITE_BYTES) {
-          return textResult('编辑后内容过大，已拒绝写入。数据未被修改。', {
-            ok: false,
-            error: 'too_large'
-          }, true)
+          return failureResult('编辑后内容过大，已拒绝写入。数据未被修改。', 'too_large')
         }
         await writeFile(resolved, next, 'utf8')
         return textResult(
@@ -440,7 +391,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         )
         const info = await stat(start)
         if (!info.isDirectory()) {
-          return textResult('搜索起点不是目录。', { ok: false, error: 'not_directory' }, true)
+          return failureResult('搜索起点不是目录。', 'not_directory')
         }
         const pattern =
           typeof params.pattern === 'string' && params.pattern.trim()
@@ -501,21 +452,18 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         })
         const info = await stat(resolved)
         if (info.isDirectory()) {
-          return textResult('目标是目录，不是图片。', { ok: false, error: 'is_directory' }, true)
+          return failureResult('目标是目录，不是图片。', 'is_directory')
         }
         if (info.size > MAX_IMAGE_BYTES) {
-          return textResult(
+          return failureResult(
             `图片过大（${formatSize(info.size)}），超过 ${formatSize(MAX_IMAGE_BYTES)} 上限。`,
-            { ok: false, error: 'too_large', size: info.size },
-            true
+            'too_large',
+            { size: info.size }
           )
         }
         const mimeType = IMAGE_MIME[path.extname(resolved).toLowerCase()]
         if (!mimeType) {
-          return textResult('不支持的图片格式；只支持 png / jpeg / gif / webp。', {
-            ok: false,
-            error: 'unsupported_type'
-          }, true)
+          return failureResult('不支持的图片格式；只支持 png / jpeg / gif / webp。', 'unsupported_type')
         }
         const buffer = await readFile(resolved)
         const relative = relativeToWorkspace(workspaceDir, resolved)

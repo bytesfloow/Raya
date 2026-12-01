@@ -16,8 +16,19 @@ export interface ProposalOutcome {
   changesApplied: boolean
 }
 
+export interface TextPart {
+  type: 'text'
+  text: string
+}
+
+export interface ImagePart {
+  type: 'image'
+  data: string
+  mimeType: string
+}
+
 export interface ToolResult {
-  content: Array<{ type: 'text'; text: string }>
+  content: Array<TextPart | ImagePart>
   details: Record<string, unknown>
   isError?: boolean
 }
@@ -66,12 +77,21 @@ export function proposalOutcomeResult(outcome: ProposalOutcome): ToolResult {
   }
 }
 
-export function argumentErrorResult(message: string): ToolResult {
+/** 非提案类工具的失败出口：details.error 永远是稳定 code，人话放正文。 */
+export function failureResult(
+  text: string,
+  error: string,
+  details: Record<string, unknown> = {}
+): ToolResult {
   return {
-    content: [{ type: 'text', text: `参数不合法：${message}` }],
-    details: { ok: false, error: 'invalid_argument' },
+    content: [{ type: 'text', text }],
+    details: { ...details, ok: false, error },
     isError: true
   }
+}
+
+export function argumentErrorResult(message: string): ToolResult {
+  return failureResult(`参数不合法：${message}`, 'invalid_argument')
 }
 
 /**
