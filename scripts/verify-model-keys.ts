@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { ModelSettingsService } from '../src/runtime/settings/model-settings.ts'
+import { requireModelOperation } from '../src/main/ipc-validation.ts'
 import { MAIN_CONVERSATION_ID } from '../src/shared/chat.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-model-keys')
@@ -62,6 +63,21 @@ async function main(): Promise<void> {
       .providers.find((item) => item.models.length > 0)
     if (!provider) throw new Error('本机目录里没有可用的供应商。')
     const modelId = provider.models[0].id
+
+    /* -------- 0. 主进程 IPC 白名单必须放行 remove_key（BUG-FIX-1） -------- */
+    const ipcAccepted = requireModelOperation({ kind: 'remove_key', providerId: provider.id })
+    record(
+      'ipc-whitelist-accepts-remove-key',
+      ipcAccepted.kind === 'remove_key',
+      `kind=${ipcAccepted.kind}`
+    )
+    let ipcRejected = false
+    try {
+      requireModelOperation({ kind: 'not_a_real_operation', providerId: provider.id })
+    } catch {
+      ipcRejected = true
+    }
+    record('ipc-whitelist-still-rejects-unknown', ipcRejected, `rejected=${String(ipcRejected)}`)
 
     await modelSettings.applyOperation({
       kind: 'bind_provider',
