@@ -262,6 +262,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.chatGetState, (_event, conversationId: unknown) =>
     runtimeSupervisor.getChatState(requireString(conversationId, '会话标识'))
   )
+  ipcMain.handle(IPC_CHANNELS.chatGetPreviews, (_event, conversationIds: unknown) => {
+    if (!Array.isArray(conversationIds)) return []
+    return runtimeSupervisor.getChatPreviews(
+      conversationIds
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .slice(0, 200)
+    )
+  })
   ipcMain.handle(IPC_CHANNELS.chatSetActive, (_event, conversationId: unknown) => {
     runtimeSupervisor.markActiveConversation(requireString(conversationId, '会话标识'))
   })

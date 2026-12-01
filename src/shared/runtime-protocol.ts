@@ -6,7 +6,7 @@
  * - org-*：团队快照、当前团队、待确认变更的确认 / 拒绝。
  * 消息只使用可结构化克隆的普通对象，不依赖 PI SDK 或 Electron 类型。
  */
-import type { ChatSessionState, TaskConversationView } from './chat'
+import type { ChatSessionPreview, ChatSessionState, TaskConversationView } from './chat'
 import type {
   ArchiveDetail,
   ArchiveView,
@@ -66,6 +66,13 @@ export interface ChatGetStateRequest {
   type: 'chat-get-state'
   requestId: string
   conversationId: string
+}
+
+/** 侧栏预览：一次请求拿多会话的摘要，不创建会话、不写活动会话。 */
+export interface ChatGetPreviewsRequest {
+  type: 'chat-get-previews'
+  requestId: string
+  conversationIds: string[]
 }
 
 /**
@@ -239,6 +246,7 @@ export interface RuntimeCloseRequest {
 export type MainToRuntimeMessage =
   | PingRequest
   | ChatGetStateRequest
+  | ChatGetPreviewsRequest
   | ChatSetActiveRequest
   | ChatSendRequest
   | ChatCancelRequest
@@ -284,6 +292,15 @@ export interface ChatAckMessage {
   ok: boolean
   error?: string
   state?: ChatSessionState
+}
+
+/** 批量预览应答：只有一行摘要，载荷远小于完整会话状态。 */
+export interface ChatPreviewsAckMessage {
+  type: 'chat-previews-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  previews?: ChatSessionPreview[]
 }
 
 /** 团队快照推送（含待确认变更）。 */
@@ -349,6 +366,7 @@ export type RuntimeToMainMessage =
   | ChatStateMessage
   | ChatDeltaMessage
   | ChatAckMessage
+  | ChatPreviewsAckMessage
   | OrgSnapshotMessage
   | OrgAckMessage
   | TaskAckMessage

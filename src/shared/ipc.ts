@@ -2,7 +2,7 @@
  * 主进程 <-> 界面层 的 IPC 协议。
  * 只放可序列化的 DTO 和频道常量，避免把 Electron / Node 类型泄漏进 renderer。
  */
-import type { ChatEvent, ChatSessionState, TaskConversationView } from './chat'
+import type { ChatEvent, ChatSessionPreview, ChatSessionState, TaskConversationView } from './chat'
 import type {
   ArchiveDetail,
   ArchiveView,
@@ -32,6 +32,8 @@ export const IPC_CHANNELS = {
   runtimeHealthChanged: 'runtime:health-changed',
   appGetInfo: 'app:get-info',
   chatGetState: 'chat:get-state',
+  /** 侧栏预览批量读取：一次 IPC 返回 N 条会话的一行摘要，不写活动会话、不建会话。 */
+  chatGetPreviews: 'chat:get-previews',
   /** 显式导航（打开某条会话）：唯一会写「上次活动会话」的入口。 */
   chatSetActive: 'chat:set-active',
   chatSend: 'chat:send',
@@ -106,6 +108,8 @@ export interface RayaApi {
   }
   chat: {
     getState: (conversationId: string) => Promise<ChatSessionState>
+    /** 侧栏预览：批量读一行摘要，不参与导航队列。 */
+    getPreviews: (conversationIds: string[]) => Promise<ChatSessionPreview[]>
     /** 用户打开某条会话时调用；后台预览与启动预热一律不调。 */
     setActive: (conversationId: string) => Promise<void>
     send: (conversationId: string, text: string) => Promise<ChatSessionState>

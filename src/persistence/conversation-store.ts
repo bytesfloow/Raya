@@ -71,6 +71,28 @@ export function listConversationMessages(db: DatabaseSync, conversationId: strin
   }))
 }
 
+/** 侧栏预览：只取最后一条可展示的消息，不加载整段历史。 */
+export function lastConversationPreviewMessage(
+  db: DatabaseSync,
+  conversationId: string
+): ChatMessage | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM conversation_messages
+       WHERE conversation_id = ? AND role <> 'system' AND status <> 'streaming' AND TRIM(text) <> ''
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`
+    )
+    .get(conversationId) as unknown as TaskMessageRow | undefined
+  if (!row) return null
+  return {
+    id: row.id,
+    role: row.role,
+    text: row.text,
+    status: row.status,
+    createdAt: row.created_at
+  }
+}
+
 export function upsertConversationMessage(
   db: DatabaseSync,
   conversationId: string,

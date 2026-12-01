@@ -13,6 +13,7 @@ import type {
   ChatEvent,
   ChatKind,
   ChatMessage,
+  ChatSessionPreview,
   ChatSessionState,
   TaskConversationView
 } from '../../shared/chat'
@@ -85,6 +86,11 @@ interface DeferredSessionRebuild {
   reason: string
   /** 已经等过的回合数；达到上限就放弃。 */
   attempts: number
+}
+
+/** 预览只占一行：空白压成单个空格，避免多行消息把侧栏撑开。 */
+function collapsePreviewText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
 }
 
 /** 重建日志里的可读原因；只影响日志文案，不参与「要不要重建」的判定。 */
@@ -165,6 +171,51 @@ export class ConversationManager {
       if (fresh) service.updateTaskState(fresh)
     }
     return service.getState()
+  }
+
+  /**
+   * 侧栏预览：只读最后一条消息，**不创建 PI 会话、不写活动会话**。
+   *
+   * 用 getState 拉预览会把每条会话都变成一次会话装配（读会话文件、跑资源加载），
+   * 多条会话并发时会把 runtime 的单循环占满，导航 / 设置类 IPC 跟着超时。
+   * 已打开的会话直接用内存状态（包含流式中的实时文本），其余从 SQLite 取一条。
+   */
+  getPreviews(conversationIds: string[]): ChatSessionPreview[] {
+    return conversationIds.map((conversationId) => this.getPreview(conversationId))
+  }
+
+  private getPreview(conversationId: string): ChatSessionPreview {
+    const service = this.services.get(conversationId)
+    if (service) {
+      const messages = service.getState().messages
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index]
+        if (message.role !== 'system' && message.text.trim()) {
+          return {
+            conversationId,
+            text: collapsePreviewText(message.text),
+            at: message.createdAt
+          }
+        }
+      }
+      return { conversationId, text: '', at: null }
+    }
+
+    const taskId = taskIdFromConversation(conversationId)
+    let message: ChatMessage | null = null
+    try {
+      message = taskId
+        ? this.repo.lastTaskPreviewMessage(taskId)
+        : this.repo.lastConversationPreviewMessage(conversationId)
+    } catch {
+      // 预览是装饰性信息：查不到就当没有消息，绝不影响侧栏渲染与导航。
+      message = null
+    }
+    return {
+      conversationId,
+      text: message ? collapsePreviewText(message.text) : '',
+      at: message?.createdAt ?? null
+    }
   }
 
   async send(conversationId: string, text: string): Promise<ChatSessionState> {

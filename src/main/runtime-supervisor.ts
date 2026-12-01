@@ -5,7 +5,7 @@ import type {
   TaskArchiveResult,
   TaskStartResult
 } from '../shared/ipc'
-import type { ChatEvent, ChatSessionState, TaskConversationView } from '../shared/chat'
+import type { ChatEvent, ChatSessionPreview, ChatSessionState, TaskConversationView } from '../shared/chat'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
@@ -31,6 +31,7 @@ import {
   type AppsAckMessage,
   type ChatAckMessage,
   type ChatDeltaMessage,
+  type ChatPreviewsAckMessage,
   type ChatStateMessage,
   type MainToRuntimeMessage,
   type OrgAckMessage,
@@ -269,6 +270,22 @@ export class RuntimeSupervisor {
       if (cached) return cloneChatState(cached)
       throw error
     }
+  }
+
+  /**
+   * 侧栏预览：一次 IPC 拿多会话摘要。
+   * 与 getChatState 分开的理由：预览是高频、无状态、不需要会话完整历史的读取，
+   * 不能和导航 / 发送共用同一条重路径。
+   */
+  async getChatPreviews(conversationIds: string[]): Promise<ChatSessionPreview[]> {
+    if (!this.child || conversationIds.length === 0) return []
+    const ack = await this.request<ChatPreviewsAckMessage>(
+      { type: 'chat-get-previews', requestId: randomUUID(), conversationIds },
+      '读取会话预览',
+      5_000
+    )
+    if (!ack.ok) throw new Error(ack.error ?? '读取会话预览失败。')
+    return (ack.previews ?? []).map((preview) => ({ ...preview }))
   }
 
   /**
@@ -632,6 +649,9 @@ export class RuntimeSupervisor {
         this.handleChatDelta(message)
         return
       case 'chat-ack':
+        this.resolveRequest(message.requestId, message)
+        return
+      case 'chat-previews-ack':
         this.resolveRequest(message.requestId, message)
         return
       case 'org-snapshot':

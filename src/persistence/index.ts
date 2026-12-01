@@ -209,6 +209,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     return tasks.getTaskByConversation(this.conn, conversationId)
   }
   listTaskMessages(taskId: string): ChatMessage[] { return tasks.listTaskMessages(this.conn, taskId) }
+  lastTaskPreviewMessage(taskId: string): ChatMessage | null {
+    return tasks.lastTaskPreviewMessage(this.conn, taskId)
+  }
   upsertTaskMessage(taskId: string, message: ChatMessage): void {
     tasks.upsertTaskMessage(this.conn, taskId, message)
   }
@@ -258,6 +261,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
   listConversationMessages(conversationId: string): ChatMessage[] {
     return conversations.listConversationMessages(this.conn, conversationId)
+  }
+  lastConversationPreviewMessage(conversationId: string): ChatMessage | null {
+    return conversations.lastConversationPreviewMessage(this.conn, conversationId)
   }
   upsertConversationMessage(conversationId: string, message: ChatMessage): void {
     conversations.upsertConversationMessage(this.conn, conversationId, message)

@@ -131,6 +131,8 @@ export interface OrganizationRepository {
   /** 删除用户直达对话的任务索引；关联消息 / 事件 / 归档由外键级联清理。 */
   deleteTask(taskId: string): void
   listTaskMessages(taskId: string): ChatMessage[]
+  /** 任务会话的最后一条可展示消息（侧栏预览用，不加载整段历史）。 */
+  lastTaskPreviewMessage(taskId: string): ChatMessage | null
   upsertTaskMessage(taskId: string, message: ChatMessage): void
   addTaskEvent(input: CreateTaskEventInput): TaskEventView
   listTaskEvents(limit?: number): TaskEventView[]
@@ -142,6 +144,8 @@ export interface OrganizationRepository {
   getConversation(conversationId: string): ConversationRecord | null
   setConversationSessionFile(conversationId: string, sessionFile: string | null): void
   listConversationMessages(conversationId: string): ChatMessage[]
+  /** 会话的最后一条可展示消息（侧栏预览用）。 */
+  lastConversationPreviewMessage(conversationId: string): ChatMessage | null
   upsertConversationMessage(conversationId: string, message: ChatMessage): void
   clearConversationMessages(conversationId: string): void
 

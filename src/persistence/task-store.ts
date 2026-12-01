@@ -130,6 +130,31 @@ export function listTaskMessages(db: DatabaseSync, taskId: string): ChatMessage[
   }))
 }
 
+/**
+ * 侧栏预览只需要最后一条可展示的消息：用 LIMIT 1 直接取，不把整段历史读进内存。
+ * 流式中的占位消息（status=streaming）不算，等这一轮结束再更新预览。
+ */
+export function lastTaskPreviewMessage(
+  db: DatabaseSync,
+  taskId: string
+): ChatMessage | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM task_messages
+       WHERE task_id = ? AND role <> 'system' AND status <> 'streaming' AND TRIM(text) <> ''
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`
+    )
+    .get(taskId) as unknown as TaskMessageRow | undefined
+  if (!row) return null
+  return {
+    id: row.id,
+    role: row.role,
+    text: row.text,
+    status: row.status,
+    createdAt: row.created_at
+  }
+}
+
 export function upsertTaskMessage(db: DatabaseSync, taskId: string, message: ChatMessage): void {
   db.prepare(
     `INSERT INTO task_messages (id, task_id, role, text, status, created_at)

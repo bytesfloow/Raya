@@ -635,6 +635,17 @@ input:focus-visible {
   font-weight: 400;
 }
 
+/* 预览还没到时占位：与 .side-skeleton 同一种骨架线，避免先闪一下「还没有消息」。 */
+.session-item .preview .sk-line {
+  display: block;
+  height: 8px;
+  width: 64%;
+  margin-top: 3px;
+  border-radius: 4px;
+  background: var(--line);
+  opacity: 0.6;
+}
+
 .session-item .more {
   width: 24px;
   height: 24px;

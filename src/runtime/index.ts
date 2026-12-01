@@ -21,6 +21,7 @@ import { DRIVER, type OrganizationRepository } from '../persistence'
 import {
   RUNTIME_PROTOCOL_VERSION,
   type ChatAckMessage,
+  type ChatPreviewsAckMessage,
   type ChatStateMessage,
   type MainToRuntimeMessage,
   type OrgAckMessage,
@@ -177,6 +178,22 @@ function postChatAck(
   error?: string
 ): void {
   const message: ChatAckMessage = { type: 'chat-ack', requestId, ok, state, error }
+  post(message)
+}
+
+function postChatPreviewsAck(
+  requestId: string,
+  ok: boolean,
+  previews?: import('../shared/chat').ChatSessionPreview[],
+  error?: string
+): void {
+  const message: ChatPreviewsAckMessage = {
+    type: 'chat-previews-ack',
+    requestId,
+    ok,
+    previews,
+    error
+  }
   post(message)
 }
 
@@ -342,6 +359,16 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
         postChatAck(message.requestId, true, state)
       } catch (error) {
         postChatAck(message.requestId, false, undefined, errorText(error))
+      }
+      return
+    }
+
+    case 'chat-get-previews': {
+      try {
+        // 批量预览：只读最后一条消息，不建会话、不广播快照、不写活动会话。
+        postChatPreviewsAck(message.requestId, true, requireManager().getPreviews(message.conversationIds))
+      } catch (error) {
+        postChatPreviewsAck(message.requestId, false, undefined, errorText(error))
       }
       return
     }

@@ -29,6 +29,10 @@ const api: RayaApi = {
   chat: {
     getState: (conversationId) =>
       ipcRenderer.invoke(IPC_CHANNELS.chatGetState, conversationId) as Promise<ChatSessionState>,
+    getPreviews: (conversationIds) =>
+      ipcRenderer.invoke(IPC_CHANNELS.chatGetPreviews, conversationIds) as Promise<
+        import('../shared/chat').ChatSessionPreview[]
+      >,
     setActive: async (conversationId) => {
       await ipcRenderer.invoke(IPC_CHANNELS.chatSetActive, conversationId)
     },

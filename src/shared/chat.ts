@@ -145,6 +145,18 @@ export interface ChatSessionState {
 }
 
 /**
+ * 侧栏会话预览：只有一行摘要，给列表排序与文案用。
+ * 单独成类型是为了让批量预览走一条轻量 IPC，不必把整段会话历史搬进渲染层。
+ */
+export interface ChatSessionPreview {
+  conversationId: string
+  /** 最后一条用户 / assistant 消息的正文（空白已压成单个空格）；没有消息时为空串。 */
+  text: string
+  /** 那条消息的时间；没有消息时为 null。 */
+  at: string | null
+}
+
+/**
  * runtime -> 界面的事件。
  * - state：完整快照，界面可以直接替换本地状态。
  * - delta：流式增量，界面把它追加到对应消息后面；最终会由 state 校正。

@@ -7,7 +7,7 @@ import {
   type JSX,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react'
-import { isTaskConversationId, taskConversationId, type ChatEvent } from '@shared/chat'
+import { isTaskConversationId, taskConversationId, taskIdFromConversation, type ChatEvent } from '@shared/chat'
 import { APP_DEV_BOT_INITIALS, APP_DEV_CONVERSATION_ID } from '@shared/apps'
 import type {
   BotRecord,
@@ -96,7 +96,6 @@ export function Sidebar({
   const [filterText, setFilterText] = useState('')
   const [filterVisible, setFilterVisible] = useState(false)
   const [previews, setPreviews] = useState<Record<string, SessionPreview>>({})
-  const [previewTick, setPreviewTick] = useState(0)
   const [itemMenu, setItemMenu] = useState<ItemMenu | null>(null)
   const rootRef = useRef<HTMLElement>(null)
   const sessionListRef = useRef<HTMLDivElement>(null)
@@ -158,8 +157,15 @@ export function Sidebar({
     (proposal) => proposal.conversationId === APP_DEV_CONVERSATION_ID
   ).length
 
-  /** 会话预览取自已有会话状态，不新增 IPC，也不把直达会话写入 Chief。 */
-  const previewIds = directTasks.map((task) => task.id).sort().join('|')
+  /**
+   * 会话预览：按会话 id 集合一次批量拉取（一个团队 = 1 次 IPC），
+   * 之后只靠 chat-state 事件在本地更新，**不再逐条读完整会话状态**。
+   * 逐条读会把每条会话都实例化成一次会话装配，几十条会话同时读会拖住 runtime 单循环。
+   */
+  const previewIds = useMemo(
+    () => directTasks.map((task) => task.id).sort().join('|'),
+    [directTasks]
+  )
   useEffect(() => {
     const api = window.raya
     if (!api?.chat || !previewIds) {
@@ -168,35 +174,48 @@ export function Sidebar({
     }
     let active = true
     const ids = previewIds.split('|').filter(Boolean)
-    void Promise.all(
-      ids.map(async (id): Promise<[string, SessionPreview]> => {
-        try {
-          const state = await api.chat.getState(taskConversationId(id))
-          const messages = state.messages.filter(
-            (message) =>
-              (message.role === 'user' || message.role === 'assistant') && message.text.trim().length > 0
-          )
-          const last = messages[messages.length - 1]
-          return [id, { text: last?.text.replace(/\s+/g, ' ').trim() ?? '', at: last?.createdAt ?? null }]
-        } catch {
-          return [id, { text: '', at: null }]
+    void api.chat
+      .getPreviews(ids.map(taskConversationId))
+      .then((list) => {
+        if (!active) return
+        const entries: Record<string, SessionPreview> = {}
+        for (const preview of list) {
+          const id = taskIdFromConversation(preview.conversationId)
+          if (id) entries[id] = { text: preview.text, at: preview.at }
         }
+        setPreviews(entries)
       })
-    ).then((entries) => {
-      if (active) setPreviews(Object.fromEntries(entries))
-    })
+      .catch(() => {
+        // 读不到就保留现有缓存（首次为空时显示骨架），不把「还没有消息」当成事实写出去。
+      })
     return () => {
       active = false
     }
-  }, [previewIds, previewTick])
+  }, [previewIds])
 
   useEffect(() => {
     const api = window.raya
     if (!api?.chat) return
     return api.chat.onEvent((event: ChatEvent) => {
-      const conversationId =
-        event.type === 'state' ? event.state.conversationId : event.conversationId
-      if (isTaskConversationId(conversationId)) setPreviewTick((tick) => tick + 1)
+      // 只有落定的完整状态才更新预览：流式增量一来就重拉会让侧栏自激。
+      if (event.type !== 'state') return
+      const conversationId = event.state.conversationId
+      if (!isTaskConversationId(conversationId)) return
+      const taskId = taskIdFromConversation(conversationId)
+      if (!taskId) return
+      const messages = event.state.messages.filter(
+        (message) => message.role !== 'system' && message.text.trim().length > 0
+      )
+      const last = messages[messages.length - 1]
+      const next: SessionPreview = {
+        text: last?.text.replace(/\s+/g, ' ').trim() ?? '',
+        at: last?.createdAt ?? null
+      }
+      setPreviews((current) => {
+        const previous = current[taskId]
+        if (previous && previous.text === next.text && previous.at === next.at) return current
+        return { ...current, [taskId]: next }
+      })
     })
   }, [])
 
@@ -502,7 +521,14 @@ export function Sidebar({
                         {preview?.at ? formatSessionTime(preview.at) : '刚刚'}
                       </span>
                     </span>
-                    <span className="preview">{preview?.text || '还没有消息'}</span>
+                    <span className="preview" data-preview-pending={preview ? 'false' : 'true'}>
+                      {preview ? (
+                        preview.text || '还没有消息'
+                      ) : (
+                        // 预览尚未到达时显示骨架：不能先写「还没有消息」再被真内容替换。
+                        <span className="sk-line is-mid" aria-hidden="true" />
+                      )}
+                    </span>
                   </span>
                 </div>
               )
