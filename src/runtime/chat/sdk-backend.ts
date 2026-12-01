@@ -18,7 +18,6 @@ import type {
 } from './backend'
 
 const TOOL_STATUS_TEXT: Record<string, string> = {
-  run_raya_cli: '正在执行 Raya 应用命令…',
   read_file: '正在读取文件…',
   write_file: '正在写入文件…',
   edit_file: '正在编辑文件…',

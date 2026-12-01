@@ -639,7 +639,7 @@ export class ProposalService {
       title: `${action}：${manifest.name}`,
       summary:
         mode === 'create_app'
-          ? `把受控目录 ${appId} 中的 CLI 注册为应用「${manifest.name}」（命令 ${manifest.command}）。`
+          ? `在受控目录 ${appId} 中登记应用「${manifest.name}」（命令 ${manifest.command}）。`
           : `用受控目录 ${appId} 中的最新清单更新应用「${manifest.name}」的登记。`,
       changes: [
         { label: '操作', before: null, after: action },

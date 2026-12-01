@@ -1,7 +1,5 @@
 /**
  * 按角色装配常驻工具：电脑操作工具 + 组织管理工具（main）+ 应用 / 模型工具 + 任务工具（chief / worker）。
- *
- * 没有任何角色再暴露命令行执行器；应用与模型能力全部由各自角色的工具承担。
  */
 import { COMPUTER_TOOL_NAMES, createComputerTools } from './tools'
 import {
@@ -20,50 +18,50 @@ import {
   createReadModelsTool
 } from '../agent-tools/models'
 import { createTaskTools, taskToolNamesForRole } from '../agent-tools/tasks'
-import type { RayaBotRole, RayaCliIdentity, RayaCliServices, RayaTaskGateway } from '../apps/types'
+import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
 
 export interface RayaToolsetOptions {
-  role: RayaBotRole
+  role: AgentRole
   workspaceDir: string
   access: 'readwrite' | 'readonly'
-  cliServices: RayaCliServices
-  identity: RayaCliIdentity
+  services: AgentServices
+  identity: AgentIdentity
 }
 
-function requireTaskGateway(services: RayaCliServices): RayaTaskGateway {
+function requireTaskGateway(services: AgentServices): TaskGateway {
   if (!services.tasks) {
-    throw new Error('装配任务工具需要 cliServices.tasks；当前运行时没有注入任务服务。')
+    throw new Error('装配任务工具需要注入任务服务；当前运行时没有任务服务。')
   }
   return services.tasks
 }
 
 export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
-  const { role, workspaceDir, access, cliServices, identity } = options
+  const { role, workspaceDir, access, services, identity } = options
   const appOptions = {
-    repo: cliServices.repo,
-    proposals: cliServices.proposals,
+    repo: services.repo,
+    proposals: services.proposals,
     conversationId: identity.conversationId,
-    customApps: cliServices.customApps
+    customApps: services.customApps
   }
 
   switch (role) {
     case 'main':
       return [
         ...createComputerTools({ workspaceDir, access }),
-        ...createOrganizationTools({ repo: cliServices.repo, proposals: cliServices.proposals }),
+        ...createOrganizationTools({ repo: services.repo, proposals: services.proposals }),
         createReadAppsTool(appOptions),
         createManageAppAccessTool(appOptions),
-        createReadModelsTool({ modelSettings: cliServices.modelSettings })
+        createReadModelsTool({ modelSettings: services.modelSettings })
       ]
     case 'chief':
       return [
         ...createComputerTools({ workspaceDir, access }),
-        ...createTaskTools({ identity, gateway: requireTaskGateway(cliServices) })
+        ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
     case 'worker':
       return [
         ...createComputerTools({ workspaceDir, access }),
-        ...createTaskTools({ identity, gateway: requireTaskGateway(cliServices) })
+        ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
     case 'app_dev':
       return [
@@ -74,7 +72,7 @@ export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
   }
 }
 
-export function toolNamesForRole(role: RayaBotRole): string[] {
+export function toolNamesForRole(role: AgentRole): string[] {
   switch (role) {
     case 'main':
       return [

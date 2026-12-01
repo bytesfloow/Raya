@@ -5,7 +5,7 @@
  * 权限与写入路径仍然只有 ConversationManager / TaskStoreService 一条。
  */
 import type { ArchiveDetail, ArchiveView, TaskStatus } from '../../shared/organization'
-import type { RayaCliIdentity, RayaTaskGateway } from '../apps/types'
+import type { AgentIdentity, TaskGateway } from './support'
 import type { TaskToolContext } from '../tasks/context'
 import { ToolArgumentError, textResult, toolFailure, type ToolResult } from './result'
 
@@ -20,8 +20,8 @@ export const CHIEF_TASK_TOOL_NAMES = [
 export const WORKER_TASK_TOOL_NAMES = ['report_task', 'read_tasks'] as const
 
 export interface TaskToolOptions {
-  identity: RayaCliIdentity
-  gateway: RayaTaskGateway
+  identity: AgentIdentity
+  gateway: TaskGateway
 }
 
 const SCOPES = ['dispatched', 'executing', 'all'] as const
@@ -34,7 +34,7 @@ const ARCHIVE_CONTENT_MAX_CHARS = 20000
 
 /* --------------------------------- 参数读取 --------------------------------- */
 
-function contextFor(identity: RayaCliIdentity): TaskToolContext {
+function contextFor(identity: AgentIdentity): TaskToolContext {
   if (!identity.organizationId) {
     throw new ToolArgumentError('当前会话没有团队身份，任务工具不可用。')
   }
@@ -143,12 +143,12 @@ function archiveBody(detail: ArchiveDetail) {
 /* ---------------------------------- 工具实现 ---------------------------------- */
 
 function dispatchTaskTool(
-  identity: RayaCliIdentity,
-  gateway: RayaTaskGateway
+  identity: AgentIdentity,
+  gateway: TaskGateway
 ): unknown {
   function appendTarget(context: TaskToolContext, to: string): string {
     const candidates = gateway
-      .listFromCli(context, { scope: 'dispatched' })
+      .listTasks(context, { scope: 'dispatched' })
       .filter(
         (task) =>
           task.status !== 'archived' && (task.executorBotId === to || task.executorName === to)
@@ -203,7 +203,7 @@ function dispatchTaskTool(
         const appendToTaskId = booleanParam(params, 'append')
           ? appendTarget(context, requiredText(params, 'to', '目标成员'))
           : undefined
-        const task = await gateway.dispatchFromCli(context, {
+        const task = await gateway.dispatchTask(context, {
           to: requiredText(params, 'to', '目标成员'),
           title: requiredText(params, 'title', '任务标题'),
           instructions: requiredText(params, 'instructions', '任务说明'),
@@ -232,8 +232,8 @@ function dispatchTaskTool(
 }
 
 function reportTaskTool(
-  identity: RayaCliIdentity,
-  gateway: RayaTaskGateway
+  identity: AgentIdentity,
+  gateway: TaskGateway
 ): unknown {
   return {
     name: 'report_task',
@@ -269,7 +269,7 @@ function reportTaskTool(
             '本任务由用户直接派发；请在最终回复里向用户汇报，不要调用汇报工具。'
           )
         }
-        const task = await gateway.reportFromCli(contextFor(identity), {
+        const task = await gateway.reportTask(contextFor(identity), {
           summary: requiredText(params, 'summary', '汇报正文')
         })
         return textResult(
@@ -293,8 +293,8 @@ function reportTaskTool(
 }
 
 function readTasksTool(
-  identity: RayaCliIdentity,
-  gateway: RayaTaskGateway
+  identity: AgentIdentity,
+  gateway: TaskGateway
 ): unknown {
   return {
     name: 'read_tasks',
@@ -331,7 +331,7 @@ function readTasksTool(
           params,
           identity.role === 'chief' ? 'dispatched' : 'executing'
         )
-        const tasks = gateway.listFromCli(contextFor(identity), {
+        const tasks = gateway.listTasks(contextFor(identity), {
           scope,
           status: statusParam(params)
         })
@@ -364,8 +364,8 @@ function readTasksTool(
 }
 
 function archiveTaskTool(
-  identity: RayaCliIdentity,
-  gateway: RayaTaskGateway
+  identity: AgentIdentity,
+  gateway: TaskGateway
 ): unknown {
   return {
     name: 'archive_task',
@@ -396,7 +396,7 @@ function archiveTaskTool(
         if (identity.role !== 'chief') {
           throw new ToolArgumentError('只有团队 Chief 可以归档任务。')
         }
-        const result = await gateway.archiveFromCli(contextFor(identity), {
+        const result = await gateway.archiveTask(contextFor(identity), {
           taskId: requiredText(params, 'task', '任务 id'),
           note: textParam(params, 'note')
         })
@@ -421,8 +421,8 @@ function archiveTaskTool(
 }
 
 function readArchivesTool(
-  identity: RayaCliIdentity,
-  gateway: RayaTaskGateway
+  identity: AgentIdentity,
+  gateway: TaskGateway
 ): unknown {
   return {
     name: 'read_archives',
@@ -460,7 +460,7 @@ function readArchivesTool(
         }
         const context = contextFor(identity)
         if (action === 'list') {
-          const archives = gateway.listArchivesFromCli(context)
+          const archives = gateway.listArchives(context)
           return textResult(
             JSON.stringify(
               { count: archives.length, archives: archives.map((archive) => archiveIndex(archive)) },
@@ -470,7 +470,7 @@ function readArchivesTool(
             { count: archives.length }
           )
         }
-        const detail = await gateway.viewArchiveFromCli(context, {
+        const detail = await gateway.viewArchive(context, {
           archiveId: textParam(params, 'archive'),
           taskId: textParam(params, 'task')
         })
@@ -487,8 +487,8 @@ function readArchivesTool(
 }
 
 function readTaskWorkspaceTool(
-  identity: RayaCliIdentity,
-  gateway: RayaTaskGateway
+  identity: AgentIdentity,
+  gateway: TaskGateway
 ): unknown {
   return {
     name: 'read_task_workspace',
@@ -533,7 +533,7 @@ function readTaskWorkspaceTool(
         const context = contextFor(identity)
         const target = requiredText(params, 'task', '任务 id')
         if (action === 'list') {
-          const listing = await gateway.listChiefWorkspaceFromCli(
+          const listing = await gateway.listTaskWorkspace(
             context,
             target,
             textParam(params, 'path')
@@ -555,7 +555,7 @@ function readTaskWorkspaceTool(
             { taskId: listing.taskId, count: listing.count }
           )
         }
-        const file = await gateway.readChiefWorkspaceFromCli(
+        const file = await gateway.readTaskWorkspace(
           context,
           target,
           requiredText(params, 'path', '相对任务工作区根目录的文件路径'),
@@ -606,7 +606,7 @@ export function createTaskTools(options: TaskToolOptions): unknown[] {
   }
 }
 
-export function taskToolNamesForRole(role: RayaCliIdentity['role']): readonly string[] {
+export function taskToolNamesForRole(role: AgentIdentity['role']): readonly string[] {
   if (role === 'chief') return CHIEF_TASK_TOOL_NAMES
   if (role === 'worker') return WORKER_TASK_TOOL_NAMES
   return []

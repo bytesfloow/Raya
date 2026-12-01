@@ -5,6 +5,7 @@
  * bot / 团队的解析复用官方 raya 管理层，写入路径只有 ProposalService 一条。
  */
 import type {
+  BotRecord,
   CopyMemberInput,
   CopyOrganizationInput,
   CreateBotInput,
@@ -21,11 +22,10 @@ import type {
 import type { OrganizationRepository } from '../../persistence'
 import type { ProposalService } from '../organization/proposals'
 import {
-  describeOrganizations,
   resolveBot,
   resolveManageableMember,
   resolveOrganization
-} from '../apps/official/raya-admin'
+} from './support'
 import {
   ToolArgumentError,
   proposalOutcomeResult,
@@ -34,6 +34,46 @@ import {
   type ProposalOutcome,
   type ToolResult
 } from './result'
+
+function botBrief(bot: BotRecord): Record<string, unknown> {
+  return {
+    id: bot.id,
+    name: bot.name,
+    title: bot.title,
+    responsibilities: bot.responsibilities,
+    organizationId: bot.organizationId,
+    isChief: bot.isChief,
+    isMain: bot.isMain
+  }
+}
+
+function describeOrganizations(repo: OrganizationRepository): Record<string, unknown> {
+  const snapshot = repo.getSnapshotBase()
+  const organizations = snapshot.organizations.map((organization) => {
+    const chief = organization.bots.find((bot) => bot.isChief)
+    return {
+      id: organization.id,
+      name: organization.name,
+      description: organization.description,
+      isDefault: organization.isDefault,
+      chief: chief ? botBrief(chief) : null,
+      members: organization.bots.filter((bot) => !bot.isChief).map(botBrief)
+    }
+  })
+  return {
+    mainBot: botBrief(snapshot.mainBot),
+    currentOrganizationId: snapshot.currentOrganizationId,
+    organizations,
+    unassignedBots: snapshot.unassignedBots.map(botBrief),
+    constraints: [
+      'Main bot 不属于任何团队',
+      '每个团队有且仅有一个 Chief',
+      '一个 bot 同一时间只能属于一个团队',
+      '团队之间不能互相派发',
+      '团队内只有 Chief 可向其他成员派发，worker 不能互派'
+    ]
+  }
+}
 
 export interface OrganizationToolOptions {
   repo: OrganizationRepository

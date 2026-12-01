@@ -1,0 +1,575 @@
+/**
+ * 四个角色的常驻工具验收：装配、隔离、应用注册表读取与提案路径。
+ *
+ * 不启动 Electron、不调用真实模型、不读 AppData：
+ * - 使用项目内 tmp/verify-agent-tools/runtime-tmp 下的隔离 SQLite、workspace 与 apps 目录；
+ * - 工具从生产同一入口 createToolsForRole 取，会话工具的接线从 ConversationManager 取；
+ * - 写操作全部落在 ProposalService 的确认卡片上，确认 / 拒绝由本脚本模拟。
+ *
+ * 运行：
+ *   npx esbuild scripts/verify-agent-tools.ts --bundle --platform=node --format=esm \
+ *     --outfile=tmp/verify-agent-tools/verify-agent-tools.mjs
+ *   node tmp/verify-agent-tools/verify-agent-tools.mjs
+ */
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { chiefConversationId } from '../src/shared/chat.ts'
+import { APP_DEV_CONVERSATION_ID, OFFICIAL_RAYA_APP_ID } from '../src/shared/apps.ts'
+import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { ProposalService } from '../src/runtime/organization/proposals.ts'
+import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
+import { ConversationManager } from '../src/runtime/chat/manager.ts'
+import { AppCatalogService } from '../src/runtime/apps/catalog.ts'
+import { CustomAppService } from '../src/runtime/apps/custom.ts'
+import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
+import { buildMainBotSystemPrompt } from '../src/runtime/main-bot/prompt.ts'
+import { buildAppDevSystemPrompt } from '../src/runtime/app-dev/prompt.ts'
+import { buildChiefSystemPrompt } from '../src/runtime/chat/prompts.ts'
+import type { AgentIdentity, AgentServices } from '../src/runtime/agent-tools/support.ts'
+import type { ToolResult } from '../src/runtime/agent-tools/result.ts'
+import type { BotRecord } from '../src/shared/organization.ts'
+import type { ProposalView } from '../src/shared/organization.ts'
+
+const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-agent-tools')
+const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
+const DB_PATH = join(WORK_DIR, 'raya.db')
+const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+const APPS_ROOT = join(WORK_DIR, 'apps')
+
+interface Check {
+  name: string
+  ok: boolean
+  detail: string
+}
+
+const checks: Check[] = []
+const evidence: Record<string, unknown> = {}
+function record(name: string, ok: boolean, detail: string, extra?: unknown): void {
+  checks.push({ name, ok, detail })
+  if (extra !== undefined) evidence[name] = extra
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}: ${detail}`)
+}
+
+interface Tool {
+  name: string
+  execute: (
+    toolCallId: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal
+  ) => Promise<ToolResult>
+}
+
+const COMPUTER_NAMES = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image']
+const ORGANIZATION_NAMES = ['read_organization', 'manage_bot', 'manage_team', 'manage_member']
+const MAIN_NAMES = [
+  ...COMPUTER_NAMES,
+  ...ORGANIZATION_NAMES,
+  'read_apps',
+  'manage_app_access',
+  'read_models'
+]
+const APP_DEV_NAMES = [...COMPUTER_NAMES, 'read_apps', 'manage_app', 'test_app']
+const CHIEF_NAMES = [
+  ...COMPUTER_NAMES,
+  'dispatch_task',
+  'read_tasks',
+  'archive_task',
+  'read_archives',
+  'read_task_workspace'
+]
+const WORKER_NAMES = [...COMPUTER_NAMES, 'report_task', 'read_tasks']
+
+function botIdentity(
+  bot: BotRecord,
+  role: AgentIdentity['role'],
+  conversationId: string,
+  task?: { taskId: string; dispatcherKind: 'user' | 'bot' } | null
+): AgentIdentity {
+  return {
+    botId: bot.id,
+    botName: bot.name,
+    role,
+    organizationId: bot.organizationId,
+    conversationId,
+    taskId: task?.taskId ?? null,
+    dispatcherKind: task?.dispatcherKind ?? null
+  }
+}
+
+async function waitForPending(proposals: ProposalService, timeoutMs = 4_000): Promise<ProposalView> {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    const pending = proposals.getPendingViews()
+    if (pending.length > 0) return pending[0]
+    await new Promise((resolve) => setTimeout(resolve, 15))
+  }
+  throw new Error('等待确认卡片超时。')
+}
+
+async function writeFixtureApp(appId: string, version = '1'): Promise<void> {
+  const dir = join(APPS_ROOT, appId)
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    join(dir, 'app.json'),
+    `${JSON.stringify(
+      {
+        id: appId,
+        name: `${appId} 工具验收`,
+        command: appId,
+        description: '工具验收用的受控应用。',
+        entry: 'index.js',
+        version
+      },
+      null,
+      2
+    )}\n`,
+    'utf8'
+  )
+  await writeFile(join(dir, 'index.js'), 'console.log(JSON.stringify({ ok: true }))\n', 'utf8')
+}
+
+async function main(): Promise<void> {
+  await rm(WORK_DIR, { recursive: true, force: true })
+  await mkdir(OUTPUT_DIR, { recursive: true })
+  await mkdir(WORK_DIR, { recursive: true })
+  await mkdir(WORKSPACE_ROOT, { recursive: true })
+  await mkdir(APPS_ROOT, { recursive: true })
+
+  const repo = createOrganizationRepository(DB_PATH)
+  await repo.open()
+  const customApps = new CustomAppService(APPS_ROOT)
+  await customApps.ensureRoot()
+  const proposals = new ProposalService(repo, () => undefined, () => undefined, undefined, customApps)
+  const taskStore = createTaskStoreService({
+    repo,
+    workspaceRoot: WORKSPACE_ROOT,
+    onChanged: () => undefined
+  })
+  const manager = new ConversationManager({
+    repo,
+    proposals,
+    tasks: taskStore,
+    backend: {
+      async create() {
+        throw new Error('验收不应真正建立 PI 会话。')
+      }
+    },
+    workspaceRoot: WORKSPACE_ROOT,
+    appsRoot: APPS_ROOT,
+    emitChat: () => undefined,
+    customApps
+  })
+  const services: AgentServices = { repo, proposals, tasks: manager, customApps }
+
+  try {
+    const snapshot = repo.getSnapshotBase()
+    const minimal = snapshot.organizations.find((organization) => organization.name === '最小团队')
+    if (!minimal) throw new Error('种子团队缺失。')
+    const mainBot = snapshot.mainBot
+    const appDevBot = snapshot.appDevBot
+    const chief = minimal.bots.find((bot) => bot.isChief)
+    const worker = minimal.bots.find((bot) => !bot.isChief && !bot.isMain)
+    if (!chief || !worker) throw new Error('种子成员缺失。')
+
+    /* ------------------------- 角色工具装配 ------------------------- */
+    const identities = {
+      main: botIdentity(mainBot, 'main', 'main'),
+      app_dev: botIdentity(appDevBot, 'app_dev', APP_DEV_CONVERSATION_ID),
+      chief: botIdentity(chief, 'chief', chiefConversationId(minimal.id)),
+      worker: botIdentity(worker, 'worker', `task:verify-${worker.id}`, {
+        taskId: `verify-${worker.id}`,
+        dispatcherKind: 'user'
+      })
+    }
+    const expected: Record<AgentIdentity['role'], string[]> = {
+      main: MAIN_NAMES,
+      app_dev: APP_DEV_NAMES,
+      chief: CHIEF_NAMES,
+      worker: WORKER_NAMES
+    }
+    const assembled: Record<string, string[]> = {}
+    for (const role of ['main', 'chief', 'worker', 'app_dev'] as const) {
+      const tools = createToolsForRole({
+        role,
+        workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, role),
+        access: 'readwrite',
+        services,
+        identity: identities[role]
+      }) as Tool[]
+      assembled[role] = tools.map((tool) => tool.name)
+    }
+    record(
+      'role-tool-assembly-and-counts',
+      Object.entries(assembled).every(
+        ([role, names]) =>
+          JSON.stringify(names) === JSON.stringify(expected[role as AgentIdentity['role']]) &&
+          JSON.stringify(names) === JSON.stringify(toolNamesForRole(role as AgentIdentity['role']))
+      ) &&
+        assembled.main.length === 12 &&
+        assembled.chief.length === 10 &&
+        assembled.app_dev.length === 8 &&
+        assembled.worker.length === 7,
+      Object.entries(assembled)
+        .map(([role, names]) => `${role}=${names.length}`)
+        .join(' '),
+      { assembled, expected }
+    )
+
+    record(
+      'role-tool-isolation',
+      !assembled.main.includes('manage_app') &&
+        !assembled.main.includes('test_app') &&
+        !assembled.main.includes('dispatch_task') &&
+        !assembled.main.includes('report_task') &&
+        !assembled.app_dev.includes('manage_app_access') &&
+        !assembled.app_dev.includes('read_organization') &&
+        !assembled.app_dev.includes('read_models') &&
+        !assembled.app_dev.includes('dispatch_task') &&
+        !assembled.chief.includes('manage_bot') &&
+        !assembled.chief.includes('read_apps') &&
+        !assembled.chief.includes('read_models') &&
+        !assembled.chief.includes('report_task') &&
+        !assembled.worker.includes('dispatch_task') &&
+        !assembled.worker.includes('archive_task') &&
+        !assembled.worker.includes('read_archives') &&
+        !assembled.worker.includes('read_task_workspace') &&
+        !assembled.worker.includes('manage_app_access') &&
+        assembled.chief.includes('dispatch_task') &&
+        assembled.worker.includes('report_task'),
+      'main 无应用绑定 / 任务工具；app_dev 无组织 / 模型 / 开通工具；chief 无组织 / 应用 / 模型工具；worker 无派发与归档'
+    )
+
+    /* ------------------------- 运行时接线与提示词 ------------------------- */
+    const sessionView = (service: any) => ({
+      toolNames: service.toolNames as string[],
+      customTools: (service.customTools as Array<{ name: string }>).map((tool) => tool.name),
+      prompt: service.systemPrompt as string
+    })
+    const mainService = sessionView(await (manager as any).createService('main'))
+    const appDevService = sessionView(
+      await (manager as any).createService(APP_DEV_CONVERSATION_ID)
+    )
+    const chiefService = sessionView(
+      await (manager as any).createService(chiefConversationId(minimal.id))
+    )
+    const userTask = await manager.startUserTask({
+      organizationId: minimal.id,
+      executorBotId: worker.id,
+      title: '工具接线验收',
+      instructions: ''
+    })
+    const taskService = sessionView((manager as any).services.get(userTask.task.conversationId))
+    const wiring = { main: mainService, app_dev: appDevService, chief: chiefService, task: taskService }
+    record(
+      'runtime-sessions-wire-role-tools',
+      Object.entries(wiring).every(
+        ([role, entry]) =>
+          JSON.stringify(entry.toolNames) ===
+            JSON.stringify(expected[role === 'task' ? 'worker' : (role as AgentIdentity['role'])]) &&
+          JSON.stringify(entry.customTools) === JSON.stringify(entry.toolNames)
+      ),
+      Object.entries(wiring)
+        .map(([role, entry]) => `${role}=${entry.toolNames.length}`)
+        .join(' '),
+      { wiring }
+    )
+
+    const mainPrompt = buildMainBotSystemPrompt(new AppCatalogService(repo).listForBot(mainBot.id))
+    const appDevPrompt = buildAppDevSystemPrompt(
+      new AppCatalogService(repo).listForBot(appDevBot.id),
+      APPS_ROOT
+    )
+    const chiefPrompt = buildChiefSystemPrompt(
+      repo.getOrganization(minimal.id)!,
+      chief,
+      repo.listTasks(),
+      new AppCatalogService(repo).listForBot(chief.id)
+    )
+    record(
+      'prompts-name-tools-without-command-channel',
+      ['read_apps', 'manage_app_access', 'read_models'].every((name) =>
+        mainPrompt.includes(name)
+      ) &&
+        ['read_apps', 'manage_app', 'test_app'].every((name) => appDevPrompt.includes(name)) &&
+        ['dispatch_task', 'read_task_workspace', 'read_archives'].every((name) =>
+          chiefPrompt.includes(name)
+        ) &&
+        [mainPrompt, appDevPrompt, chiefPrompt].every(
+          (prompt) => !prompt.includes('命令行') && !prompt.includes('argv')
+        ),
+      `main=${mainPrompt.length} appDev=${appDevPrompt.length} chief=${chiefPrompt.length}`
+    )
+
+    /* ------------------------- 应用注册表读取 ------------------------- */
+    const echoApp = repo.upsertApp({
+      command: 'echo-app',
+      name: '回显示例应用',
+      description: '仅用于验收注册表读取。',
+      kind: 'custom',
+      entry: 'builtin:echo'
+    })
+    repo.grantApp(echoApp.id, chief.id, 'verify')
+    const catalogService = new AppCatalogService(repo)
+    const mainCatalog = catalogService.listForBot(mainBot.id)
+    const chiefCatalog = catalogService.listForBot(chief.id)
+    const workerCatalog = catalogService.listForBot(worker.id)
+    record(
+      'app-catalog-only-registered-apps',
+      mainCatalog.every((app) => app.command !== 'echo-app') &&
+        chiefCatalog.some((app) => app.command === 'echo-app') &&
+        workerCatalog.every((app) => app.command !== 'echo-app'),
+      `main=${mainCatalog.map((app) => app.command).join(',')} chief=${chiefCatalog
+        .map((app) => app.command)
+        .join(',')} worker=${workerCatalog.map((app) => app.command).join(',')}`,
+      { mainCatalog, chiefCatalog, workerCatalog }
+    )
+    repo.revokeApp(echoApp.id, chief.id, 'verify')
+    record(
+      'app-catalog-after-revoke',
+      !catalogService.listForBot(chief.id).some((app) => app.command === 'echo-app'),
+      `chief=${catalogService
+        .listForBot(chief.id)
+        .map((app) => app.command)
+        .join(',')}`
+    )
+
+    const mainTools = new Map(
+      (
+        createToolsForRole({
+          role: 'main',
+          workspaceDir: join(WORKSPACE_ROOT, 'main'),
+          access: 'readwrite',
+          services,
+          identity: identities.main
+        }) as Tool[]
+      ).map((tool) => [tool.name, tool])
+    )
+    const appDevTools = new Map(
+      (
+        createToolsForRole({
+          role: 'app_dev',
+          workspaceDir: APPS_ROOT,
+          access: 'readwrite',
+          services,
+          identity: identities.app_dev
+        }) as Tool[]
+      ).map((tool) => [tool.name, tool])
+    )
+
+    async function call(
+      tools: Map<string, Tool>,
+      name: string,
+      params: Record<string, unknown>,
+      decision: 'confirm' | 'reject' | null = null
+    ): Promise<{ result: ToolResult; data: any; pendingKind: string | null }> {
+      const tool = tools.get(name)
+      if (!tool) throw new Error(`工具不存在：${name}`)
+      const pendingCall = tool.execute(`call-${name}`, params)
+      let pendingKind: string | null = null
+      if (decision) {
+        const view = await waitForPending(proposals)
+        pendingKind = view.kind
+        if (decision === 'confirm') await proposals.confirm(view.id)
+        else await proposals.reject(view.id)
+      }
+      const result = await pendingCall
+      const text = result.content[0]?.text ?? ''
+      let data: unknown = text
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = text
+      }
+      return { result, data, pendingKind }
+    }
+
+    const appList = await call(mainTools, 'read_apps', { action: 'list' })
+    record(
+      'read-apps-registry-list',
+      appList.result.isError !== true &&
+        appList.data.apps?.some(
+          (app: any) => app.id === OFFICIAL_RAYA_APP_ID && app.isSystem && app.canDelete === false
+        ) &&
+        appList.data.apps?.some((app: any) => app.id === echoApp.id && app.canDelete === true),
+      `apps=${JSON.stringify(appList.data.apps?.map((app: any) => app.id))}`,
+      { appList: appList.data }
+    )
+
+    await writeFixtureApp('weather-cli')
+    const appShow = await call(appDevTools, 'read_apps', { action: 'show', app: 'weather-cli' })
+    const officialShow = await call(appDevTools, 'read_apps', {
+      action: 'show',
+      app: OFFICIAL_RAYA_APP_ID
+    })
+    record(
+      'read-apps-shows-controlled-manifest',
+      appShow.result.isError !== true &&
+        appShow.data.controlled === true &&
+        appShow.data.manifest?.command === 'weather-cli' &&
+        officialShow.data.isSystem === true &&
+        officialShow.data.controlled === false,
+      `controlled=${String(appShow.data.controlled)} officialSystem=${String(officialShow.data.isSystem)}`,
+      { appShow: appShow.data, officialShow: officialShow.data }
+    )
+    const missingShow = await call(appDevTools, 'read_apps', {
+      action: 'show',
+      app: 'not-in-controlled-dir'
+    })
+    record(
+      'read-apps-missing-target-is-tool-error',
+      missingShow.result.isError === true && missingShow.result.details.error === 'not_found',
+      `isError=${String(missingShow.result.isError)} error=${String(missingShow.result.details.error)}`
+    )
+
+    /* ------------------------- 提案路径：组织与开通 ------------------------- */
+    const botCreated = await call(
+      mainTools,
+      'manage_bot',
+      {
+        action: 'create',
+        name: '工具验收 bot',
+        responsibilities: '仅用于工具验收，确认后才写入。',
+        unassigned: true
+      },
+      'confirm'
+    )
+    const createdBot = repo
+      .getSnapshotBase()
+      .unassignedBots.find((bot) => bot.name === '工具验收 bot')
+    record(
+      'manage-bot-proposal-confirm',
+      botCreated.result.isError !== true &&
+        botCreated.result.details.status === 'applied' &&
+        botCreated.pendingKind === 'create_bot' &&
+        Boolean(createdBot),
+      `kind=${botCreated.pendingKind} status=${String(botCreated.result.details.status)} bot=${createdBot?.id ?? 'none'}`,
+      { botCreated: botCreated.result.details, createdBot }
+    )
+
+    const rejectedTeam = await call(
+      mainTools,
+      'manage_team',
+      {
+        action: 'create',
+        name: '工具验收拒绝团队',
+        description: '不应被创建。',
+        newChief: { name: '拒绝 Chief', responsibilities: '不应存在' }
+      },
+      'reject'
+    )
+    record(
+      'rejected-proposal-is-not-tool-error',
+      rejectedTeam.result.isError === false &&
+        rejectedTeam.result.details.status === 'rejected' &&
+        rejectedTeam.result.details.changesApplied === false &&
+        repo.listOrganizations().every((organization) => organization.name !== '工具验收拒绝团队'),
+      `isError=${String(rejectedTeam.result.isError)} status=${String(rejectedTeam.result.details.status)}`
+    )
+
+    const grantFlow = await call(
+      mainTools,
+      'manage_app_access',
+      { action: 'grant', app: echoApp.command, bot: worker.name },
+      'confirm'
+    )
+    const granted = repo
+      .listAppRegistrations(echoApp.id)
+      .some((item) => item.botId === worker.id && item.status === 'active')
+    record(
+      'manage-app-access-grant-proposal',
+      grantFlow.result.isError !== true &&
+        grantFlow.pendingKind === 'grant_app' &&
+        grantFlow.result.details.status === 'applied' &&
+        granted,
+      `kind=${grantFlow.pendingKind} status=${String(grantFlow.result.details.status)} granted=${granted}`
+    )
+    const revokeFlow = await call(
+      mainTools,
+      'manage_app_access',
+      { action: 'revoke', app: echoApp.command, bot: worker.name },
+      'confirm'
+    )
+    const revoked = repo
+      .listAppRegistrations(echoApp.id)
+      .some((item) => item.botId === worker.id && item.status === 'active')
+    record(
+      'manage-app-access-revoke-proposal',
+      revokeFlow.result.isError !== true &&
+        revokeFlow.pendingKind === 'revoke_app' &&
+        revokeFlow.result.details.status === 'applied' &&
+        !revoked,
+      `kind=${revokeFlow.pendingKind} status=${String(revokeFlow.result.details.status)} granted=${revoked}`
+    )
+
+    /* ------------------------- 提案路径：应用绑定与自测 ------------------------- */
+    const bindFlow = await call(
+      appDevTools,
+      'manage_app',
+      { action: 'create', app: 'weather-cli' },
+      'confirm'
+    )
+    const boundApp = repo.getApp('weather-cli')
+    record(
+      'manage-app-binding-proposal',
+      bindFlow.result.isError !== true &&
+        bindFlow.pendingKind === 'create_app' &&
+        bindFlow.result.details.status === 'applied' &&
+        boundApp?.entry === 'custom:weather-cli' &&
+        repo.listAppRegistrations('weather-cli').length === 0,
+      `kind=${bindFlow.pendingKind} status=${String(bindFlow.result.details.status)} entry=${boundApp?.entry ?? 'none'}`
+    )
+
+    const testApp = await call(appDevTools, 'test_app', { app: 'weather-cli' })
+    record(
+      'test-app-runs-in-controlled-dir',
+      testApp.result.isError !== true &&
+        testApp.data.exitCode === 0 &&
+        testApp.data.appId === 'weather-cli',
+      `exit=${String(testApp.data.exitCode)} appId=${String(testApp.data.appId)}`
+    )
+
+    const forbiddenMember = await call(mainTools, 'manage_member', {
+      action: 'delete',
+      bot: mainBot.name
+    })
+    record(
+      'manage-member-forbidden-target',
+      forbiddenMember.result.isError === true &&
+        forbiddenMember.result.details.error === 'forbidden',
+      `isError=${String(forbiddenMember.result.isError)} error=${String(forbiddenMember.result.details.error)}`
+    )
+
+    await writeFile(
+      join(OUTPUT_DIR, 'verification.json'),
+      JSON.stringify(
+        {
+          verdict: checks.every((check) => check.ok) ? 'pass' : 'fail',
+          generatedAt: new Date().toISOString(),
+          checks,
+          wiring,
+          isolation: {
+            databasePath: DB_PATH,
+            workspaceRoot: WORKSPACE_ROOT,
+            appsRoot: APPS_ROOT,
+            note: '仅使用项目内隔离目录，不读取或修改 AppData。'
+          }
+        },
+        null,
+        2
+      ),
+      'utf8'
+    )
+    const failed = checks.filter((check) => !check.ok)
+    console.log(`\nSUMMARY total=${checks.length} passed=${checks.length - failed.length} failed=${failed.length}`)
+    if (failed.length > 0) process.exitCode = 1
+  } finally {
+    await manager.closeAll().catch(() => undefined)
+    await repo.close()
+  }
+}
+
+void main().catch((error: unknown) => {
+  console.error(error)
+  evidence.fatal = error instanceof Error ? error.stack ?? error.message : String(error)
+  process.exitCode = 1
+})

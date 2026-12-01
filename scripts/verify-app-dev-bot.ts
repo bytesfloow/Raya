@@ -3,7 +3,7 @@
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * - 使用项目内 tmp/verify-app-dev-bot/runtime-tmp 下的隔离 SQLite、workspace 与 apps 目录；
- * - 直接调用生产相同的 repo / ProposalService / ConversationManager / CLI / 运行器；
+ * - 直接调用生产相同的 repo / ProposalService / ConversationManager / 工具层 / 运行器；
  * - 覆盖系统 bot、会话路径、角色裁剪、确认卡片、自测、开通 / 撤销、更新与删除、
  *   运行器入口约束与环境变量清洗。
  *
@@ -28,10 +28,9 @@ import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
 import type { SessionBackend } from '../src/runtime/chat/backend.ts'
-import { runRayaCli } from '../src/runtime/apps/run.ts'
-import { CustomAppService, CustomAppError } from '../src/runtime/apps/custom.ts'
+import { CustomAppService, CustomAppError, assertSafeAppId } from '../src/runtime/apps/custom.ts'
 import { deleteCustomApp, listAppAdminViews } from '../src/runtime/apps/service.ts'
-import type { RayaCliIdentity, RayaCliServices } from '../src/runtime/apps/types.ts'
+import type { AgentIdentity, AgentServices } from '../src/runtime/agent-tools/support.ts'
 import type { BotRecord } from '../src/shared/organization.ts'
 import type { ProposalView } from '../src/shared/organization.ts'
 
@@ -60,16 +59,11 @@ function record(name: string, ok: boolean, detail: string, extra?: unknown): voi
   appendFileSync(RUN_LOG_PATH, `${line}\n`, 'utf8')
 }
 
-function readJson(result: { stdout: string; stderr: string }): any {
-  const text = result.stdout.trim() || result.stderr.trim()
-  return text ? JSON.parse(text) : null
-}
-
 function botIdentity(
   bot: BotRecord,
-  role: RayaCliIdentity['role'],
+  role: AgentIdentity['role'],
   conversationId: string
-): RayaCliIdentity {
+): AgentIdentity {
   return {
     botId: bot.id,
     botName: bot.name,
@@ -81,15 +75,6 @@ function botIdentity(
   }
 }
 
-async function callCli(
-  services: RayaCliServices,
-  identity: RayaCliIdentity,
-  argv: string[]
-): Promise<{ exitCode: number; payload: any; result: { stdout: string; stderr: string } }> {
-  const result = await runRayaCli({ argv, identity, services })
-  return { exitCode: result.exitCode, payload: readJson(result), result }
-}
-
 async function waitForPending(proposals: ProposalService, timeoutMs = 4_000): Promise<ProposalView> {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
@@ -98,27 +83,6 @@ async function waitForPending(proposals: ProposalService, timeoutMs = 4_000): Pr
     await new Promise((resolve) => setTimeout(resolve, 15))
   }
   throw new Error('等待确认卡片超时。')
-}
-
-/** 启动一个会 suspend 在 ProposalService 上的 CLI 调用，返回 pending 视图并在确认后给出结果。 */
-async function callCliWithConfirm(
-  services: RayaCliServices,
-  proposals: ProposalService,
-  identity: RayaCliIdentity,
-  argv: string[]
-): Promise<{
-  pending: ProposalView
-  result: { exitCode: number; payload: any; result: { stdout: string; stderr: string } }
-}> {
-  const running = runRayaCli({ argv, identity, services })
-  const pending = await waitForPending(proposals)
-  const viewBefore = proposals.getPendingViews()[0]
-  await proposals.confirm(pending.id)
-  const result = await running
-  return {
-    pending: viewBefore,
-    result: { exitCode: result.exitCode, payload: readJson(result), result }
-  }
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -145,7 +109,7 @@ async function writeFixtureApp(
         id: appId,
         name: `${appId} 验收应用`,
         command,
-        description: '验收用的天气查询 CLI。',
+        description: '验收用的天气查询应用。',
         entry,
         version: options.version ?? '1',
         updatedAt: new Date().toISOString()
@@ -224,7 +188,7 @@ async function main(): Promise<void> {
     emitChat: () => undefined,
     customApps
   })
-  const services: RayaCliServices = { repo, proposals, customApps }
+  const services: AgentServices = { repo, proposals, customApps }
 
   try {
     const snapshot = repo.getSnapshotBase()
@@ -352,340 +316,7 @@ async function main(): Promise<void> {
     /* ------------------------- 角色裁剪 ------------------------- */
     const appDevIdentity = botIdentity(appDev, 'app_dev', APP_DEV_CONVERSATION_ID)
     const mainIdentity = botIdentity(mainBot, 'main', 'main')
-    const chiefIdentity = botIdentity(chief, 'chief', `chief:${minimal.id}`)
-    const workerIdentity = botIdentity(worker, 'worker', `task:verify-${worker.id}`)
 
-    const appDevForbidden = [
-      ['app-grant', ['raya', 'app', 'grant', '--app', 'raya', '--bot', worker.name]],
-      ['app-revoke', ['raya', 'app', 'revoke', '--app', 'raya', '--bot', worker.name]],
-      ['team-list', ['raya', 'team', 'list']],
-      ['bot-create', ['raya', 'bot', 'create', '--name', 'X', '--responsibilities', 'Y']],
-      ['model-get', ['raya', 'model', 'get']],
-      ['task-dispatch', ['raya', 'task', 'dispatch', '--to', worker.name, '--title', 'T', '--instructions', 'I']],
-      ['app-delete-unknown', ['raya', 'app', 'delete', '--app', 'whatever']]
-    ]
-    const deniedResults: Record<string, number> = {}
-    for (const [name, argv] of appDevForbidden) {
-      const result = await callCli(services, appDevIdentity, argv as string[])
-      deniedResults[name] = result.exitCode
-    }
-    record(
-      'app-dev-role-clipping',
-      deniedResults['app-grant'] === 3 &&
-        deniedResults['app-revoke'] === 3 &&
-        deniedResults['team-list'] === 3 &&
-        deniedResults['bot-create'] === 3 &&
-        deniedResults['model-get'] === 3 &&
-        deniedResults['task-dispatch'] === 3 &&
-        deniedResults['app-delete-unknown'] === 2,
-      JSON.stringify(deniedResults),
-      { deniedResults }
-    )
-
-    const mainBlocked: Record<string, number> = {}
-    for (const [name, argv] of [
-      ['app-create', ['raya', 'app', 'create', '--app', 'weather-cli']],
-      ['app-update', ['raya', 'app', 'update', '--app', 'weather-cli']],
-      ['app-test', ['raya', 'app', 'test', '--app', 'weather-cli']],
-      ['app-show', ['raya', 'app', 'show', '--app', 'weather-cli']]
-    ] as Array<[string, string[]]>) {
-      const result = await callCli(services, mainIdentity, argv)
-      mainBlocked[name] = result.exitCode
-    }
-    record(
-      'main-bot-cannot-create-bind-delete',
-      mainBlocked['app-create'] === 3 &&
-        mainBlocked['app-update'] === 3 &&
-        mainBlocked['app-test'] === 3 &&
-        mainBlocked['app-show'] === 3,
-      JSON.stringify(mainBlocked),
-      { mainBlocked }
-    )
-    record(
-      'role-denials-did-not-change-data',
-      repo.listAppRegistrations().length === registeredCountBefore && repo.listApps().length === 1,
-      `registrations=${repo.listAppRegistrations().length} apps=${repo.listApps().length}`,
-      { registrations: repo.listAppRegistrations(), apps: repo.listApps() }
-    )
-
-    /* ------------------------- 应用开发帮助按角色生成 ------------------------- */
-    const devHelp = await callCli(services, appDevIdentity, ['raya', '-h'])
-    const mainHelp = await callCli(services, mainIdentity, ['raya', '-h'])
-    const devHelpNames = (devHelp.payload?.data?.commands ?? []).map((item: any) => item.name)
-    const mainHelpNames = (mainHelp.payload?.data?.commands ?? []).map((item: any) => item.name)
-    const mainAppHelp = await callCli(services, mainIdentity, ['raya', 'app', '-h'])
-    const mainAppHelpNames = (mainAppHelp.payload?.data?.commands ?? []).map((item: any) => item.name)
-    const appHelp = await callCli(services, appDevIdentity, ['raya', 'app', '-h'])
-    const appHelpNames = (appHelp.payload?.data?.commands ?? []).map((item: any) => item.name)
-    const appHelpExpected = ['create', 'list', 'show', 'test', 'update']
-    const mainAppHelpExpected = ['grant', 'list', 'revoke']
-    record(
-      'role-filtered-noninteractive-help',
-      devHelp.exitCode === 0 &&
-        mainHelp.exitCode === 0 &&
-        appHelp.exitCode === 0 &&
-        JSON.stringify(devHelpNames) === JSON.stringify(['app']) &&
-        mainHelpNames.includes('app') &&
-        mainHelpNames.includes('model') &&
-        JSON.stringify([...appHelpNames].sort()) === JSON.stringify(appHelpExpected) &&
-        JSON.stringify([...mainAppHelpNames].sort()) === JSON.stringify(mainAppHelpExpected),
-      `dev=${JSON.stringify(devHelpNames)} main=${JSON.stringify(mainHelpNames)} app=${JSON.stringify(appHelpNames)} mainApp=${JSON.stringify(mainAppHelpNames)}`,
-      { devHelpNames, mainHelpNames, appHelpNames, mainAppHelpNames }
-    )
-
-    /* ------------------------- 自测：未绑定 / 未开通 ------------------------- */
-    await writeFixtureApp('weather-cli', 'weather-cli')
-    const preBindApps = repo.listApps()
-    record(
-      'app-not-registered-before-binding',
-      !preBindApps.some((app) => app.id === 'weather-cli'),
-      `apps=${preBindApps.map((app) => app.id).join(',')}`,
-      { preBindApps }
-    )
-    const selfTest = await callCli(services, appDevIdentity, ['weather-cli', '--city', '上海'])
-    const selfArgs = selfTest.payload?.data?.args ?? []
-    record(
-      'app-dev-self-test-without-any-grant',
-      selfTest.exitCode === 0 &&
-        selfTest.payload?.data?.app === 'weather-cli' &&
-        JSON.stringify(selfArgs) === JSON.stringify(['--city', '上海']) &&
-        selfTest.payload?.data?.cwdIsAppDir === true,
-      `exit=${selfTest.exitCode} data=${JSON.stringify(selfTest.payload?.data)}`,
-      { selfTest: selfTest.payload }
-    )
-    record(
-      'runner-env-has-no-secrets-or-privileged-paths',
-      Array.isArray(selfTest.payload?.data?.leaked) && selfTest.payload.data.leaked.length === 0,
-      `leaked=${JSON.stringify(selfTest.payload?.data?.leaked)}`,
-      { leaked: selfTest.payload?.data?.leaked }
-    )
-    const markerAfterSelfTest = await runMarkerCount('weather-cli')
-    const deniedRun = await callCli(services, workerIdentity, ['weather-cli'])
-    const markerAfterDenied = await runMarkerCount('weather-cli')
-    record(
-      'unopened-bot-exit-4-without-execution',
-      deniedRun.exitCode === 4 && markerAfterDenied === markerAfterSelfTest,
-      `exit=${deniedRun.exitCode} marker ${markerAfterSelfTest}->${markerAfterDenied}`,
-      { deniedRun: deniedRun.payload, markerAfterSelfTest, markerAfterDenied }
-    )
-    const pathRun = await callCli(services, appDevIdentity, ['../weather-cli'])
-    record(
-      'path-form-command-rejected',
-      pathRun.exitCode === 4,
-      `exit=${pathRun.exitCode} payload=${JSON.stringify(pathRun.payload)}`,
-      { pathRun: pathRun.payload }
-    )
-
-    /* ------------------------- create_app 确认卡片 ------------------------- */
-    const createPending = runRayaCli({
-      argv: ['raya', 'app', 'create', '--app', 'weather-cli'],
-      identity: appDevIdentity,
-      services
-    })
-    const createView = await waitForPending(proposals)
-    const beforeCreateConfirm = {
-      registered: repo.getApp('weather-cli'),
-      listed: repo.listApps().some((app) => app.id === 'weather-cli'),
-      registrations: repo.listAppRegistrations('weather-cli').length
-    }
-    record(
-      'create-app-pending-card-content',
-      createView.kind === 'create_app' &&
-        createView.conversationId === APP_DEV_CONVERSATION_ID &&
-        createView.title.includes('weather-cli') &&
-        createView.changes.some((change) => change.label === '命令' && change.after === 'weather-cli') &&
-        createView.changes.some((change) => change.label === '操作' && change.after === '新建应用') &&
-        createView.changes.some((change) => change.label === '一句话用途'),
-      `title=${createView.title} changes=${JSON.stringify(createView.changes)}`,
-      { createView }
-    )
-    record(
-      'create-app-not-effective-before-confirm',
-      !beforeCreateConfirm.registered && !beforeCreateConfirm.listed && beforeCreateConfirm.registrations === 0,
-      JSON.stringify(beforeCreateConfirm),
-      { beforeCreateConfirm }
-    )
-    await proposals.confirm(createView.id)
-    const createResult = await createPending
-    const created = repo.getApp('weather-cli')
-    const createdRegistrations = repo.listAppRegistrations('weather-cli')
-    record(
-      'create-app-applied-without-auto-grant',
-      createResult.exitCode === 0 &&
-        created?.kind === 'custom' &&
-        created.entry === 'custom:weather-cli' &&
-        created.command === 'weather-cli' &&
-        createdRegistrations.length === 0,
-      `exit=${createResult.exitCode} app=${JSON.stringify(created)} registrations=${JSON.stringify(createdRegistrations)}`,
-      { createResult: readJson(createResult), created, createdRegistrations }
-    )
-    const appList = await callCli(services, appDevIdentity, ['raya', 'app', 'list'])
-    record(
-      'app-list-includes-official-and-custom',
-      appList.exitCode === 0 &&
-        appList.payload?.data?.apps?.some((app: any) => app.id === OFFICIAL_RAYA_APP_ID && app.isSystem) &&
-        appList.payload?.data?.apps?.some((app: any) => app.id === 'weather-cli' && app.canDelete),
-      `apps=${JSON.stringify(appList.payload?.data?.apps?.map((app: any) => app.id))}`,
-      { appList: appList.payload }
-    )
-    const appShow = await callCli(services, appDevIdentity, ['raya', 'app', 'show', '--app', 'weather-cli'])
-    record(
-      'app-show-reads-controlled-manifest',
-      appShow.exitCode === 0 &&
-        appShow.payload?.data?.manifest?.command === 'weather-cli' &&
-        appShow.payload?.data?.controlled === true,
-      JSON.stringify(appShow.payload?.data),
-      { appShow: appShow.payload }
-    )
-
-    /* ------------------------- 开通 / 撤销 ------------------------- */
-    const grantFlow = await callCliWithConfirm(services, proposals, mainIdentity, [
-      'raya',
-      'app',
-      'grant',
-      '--app',
-      'weather-cli',
-      '--bot',
-      worker.name
-    ])
-    record(
-      'main-bot-grant-through-confirmation',
-      grantFlow.pending.kind === 'grant_app' &&
-        grantFlow.pending.conversationId === 'main' &&
-        grantFlow.result.exitCode === 0,
-      `kind=${grantFlow.pending.kind} exit=${grantFlow.result.exitCode}`,
-      { grantFlow }
-    )
-    const markerBeforeGrantedRun = await runMarkerCount('weather-cli')
-    const grantedRun = await callCli(services, workerIdentity, ['weather-cli', '--city', '北京'])
-    const markerAfterGrantedRun = await runMarkerCount('weather-cli')
-    record(
-      'granted-bot-can-run-custom-app',
-      grantedRun.exitCode === 0 &&
-        grantedRun.payload?.data?.version === '1' &&
-        markerAfterGrantedRun === markerBeforeGrantedRun + 1,
-      `exit=${grantedRun.exitCode} marker ${markerBeforeGrantedRun}->${markerAfterGrantedRun}`,
-      { grantedRun: grantedRun.payload }
-    )
-
-    /* ------------------------- update_app 确认卡片 ------------------------- */
-    await writeFixtureApp('weather-cli', 'weather-cli', { version: '2' })
-    const updateFlow = await callCliWithConfirm(services, proposals, appDevIdentity, [
-      'raya',
-      'app',
-      'update',
-      '--app',
-      'weather-cli'
-    ])
-    const updated = repo.getApp('weather-cli')
-    const grantsAfterUpdate = repo.listAppRegistrations('weather-cli')
-    const markerBeforeUpdateRun = await runMarkerCount('weather-cli')
-    const updatedRun = await callCli(services, workerIdentity, ['weather-cli'])
-    record(
-      'update-app-pending-kind-and-grant-preserved',
-      updateFlow.pending.kind === 'update_app' &&
-        updateFlow.pending.conversationId === APP_DEV_CONVERSATION_ID &&
-        updateFlow.pending.changes.some((change) => change.label === '操作' && change.after === '更新应用') &&
-        updateFlow.result.exitCode === 0 &&
-        updated?.version === '2' &&
-        grantsAfterUpdate.some((item) => item.botId === worker.id && item.status === 'active') &&
-        updatedRun.payload?.data?.version === '2' &&
-        (await runMarkerCount('weather-cli')) === markerBeforeUpdateRun + 1,
-      `kind=${updateFlow.pending.kind} exit=${updateFlow.result.exitCode} version=${updated?.version} grants=${JSON.stringify(grantsAfterUpdate)}`,
-      { updateFlow, updated, grantsAfterUpdate, updatedRun: updatedRun.payload }
-    )
-
-    const revokeFlow = await callCliWithConfirm(services, proposals, mainIdentity, [
-      'raya',
-      'app',
-      'revoke',
-      '--app',
-      'weather-cli',
-      '--bot',
-      worker.name
-    ])
-    const markerBeforeRevokedRun = await runMarkerCount('weather-cli')
-    const revokedRun = await callCli(services, workerIdentity, ['weather-cli'])
-    const markerAfterRevokedRun = await runMarkerCount('weather-cli')
-    record(
-      'revoked-bot-cannot-run-custom-app',
-      revokeFlow.result.exitCode === 0 &&
-        revokedRun.exitCode === 4 &&
-        markerAfterRevokedRun === markerBeforeRevokedRun,
-      `revoke=${revokeFlow.result.exitCode} run=${revokedRun.exitCode} marker ${markerBeforeRevokedRun}->${markerAfterRevokedRun}`,
-      { revokeFlow, revokedRun: revokedRun.payload }
-    )
-
-    /* ------------------------- 运行器入口约束 ------------------------- */
-    await writeFile(join(APPS_ROOT, 'outside.js'), 'console.log("outside")\n', 'utf8')
-    await writeFixtureApp('evil-app', 'evil-app', { entry: '../outside.js' })
-    let traversalRejected = false
-    let traversalMessage = ''
-    try {
-      await customApps.validate('evil-app')
-    } catch (error) {
-      traversalRejected = error instanceof CustomAppError
-      traversalMessage = error instanceof Error ? error.message : String(error)
-    }
-    const traversalRun = await callCli(services, appDevIdentity, ['evil-app'])
-    record(
-      'entry-traversal-rejected',
-      traversalRejected && traversalRun.exitCode === 4,
-      `validate=${traversalMessage} runExit=${traversalRun.exitCode}`,
-      { traversalRejected, traversalMessage, traversalRun: traversalRun.payload }
-    )
-
-    const timeOnlyDir = join(APPS_ROOT, 'time-only')
-    await mkdir(timeOnlyDir, { recursive: true })
-    await writeFile(
-      join(timeOnlyDir, 'app.json'),
-      `${JSON.stringify({
-        id: 'time-only',
-        name: '仅更新时间应用',
-        command: 'time-only',
-        description: '只提供 updatedAt 的清单。',
-        entry: 'index.js',
-        updatedAt: '2026-11-29T00:00:00.000Z'
-      })}\n`,
-      'utf8'
-    )
-    await writeFile(join(timeOnlyDir, 'index.js'), 'console.log("{}")\n', 'utf8')
-    const timeOnly = await customApps.validate('time-only').catch(() => null)
-    record(
-      'manifest-accepts-version-or-updated-at',
-      timeOnly?.manifest.version === '2026-11-29T00:00:00.000Z',
-      `version=${timeOnly?.manifest.version ?? 'missing'}`,
-      { manifest: timeOnly?.manifest }
-    )
-
-    await writeFixtureApp('shotgun', 'shotgun', {
-      script: `console.log(JSON.stringify({ argv: process.argv.slice(2) }))\n`
-    })
-    const sentinel = join(WORK_DIR, 'shell-was-used.txt')
-    const shellArg = `; echo pwned > "${sentinel}"`
-    const shellRun = await callCli(services, appDevIdentity, ['shotgun', shellArg])
-    record(
-      'runner-does-not-use-shell',
-      shellRun.exitCode === 0 &&
-        shellRun.payload?.data?.argv?.[0] === shellArg &&
-        !(await exists(sentinel)),
-      `args=${JSON.stringify(shellRun.payload?.data?.argv)} sentinel=${await exists(sentinel)}`,
-      { shellRun: shellRun.payload }
-    )
-
-    const fakeRun = await callCli(services, workerIdentity, [
-      'weather-cli',
-      '--as',
-      'bot-main'
-    ])
-    record(
-      'identity-override-still-rejected',
-      fakeRun.exitCode === 3,
-      `exit=${fakeRun.exitCode} payload=${JSON.stringify(fakeRun.payload)}`,
-      { fakeRun: fakeRun.payload }
-    )
-
-    /* ------------------------- 应用域工具（角色裁剪与确认卡片） ------------------------- */
     interface Tool {
       name: string
       execute: (
@@ -694,14 +325,14 @@ async function main(): Promise<void> {
         signal?: AbortSignal
       ) => Promise<{ content: Array<{ text: string }>; details: Record<string, unknown>; isError?: boolean }>
     }
-    const toolsFor = (role: 'main' | 'app_dev', identity: RayaCliIdentity): Map<string, Tool> =>
+    const toolsFor = (role: 'main' | 'app_dev', identity: AgentIdentity): Map<string, Tool> =>
       new Map(
         (
           createToolsForRole({
             role,
             workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, 'main'),
             access: 'readwrite',
-            cliServices: services,
+            services,
             identity
           }) as Tool[]
         ).map((tool) => [tool.name, tool])
@@ -744,14 +375,248 @@ async function main(): Promise<void> {
         appDevTools.has('manage_app') &&
         appDevTools.has('test_app') &&
         !appDevTools.has('manage_app_access') &&
-        !appDevTools.has('run_raya_cli') &&
+        !appDevTools.has('read_organization') &&
+        !appDevTools.has('read_models') &&
+        !appDevTools.has('dispatch_task') &&
         mainTools.has('read_apps') &&
         mainTools.has('manage_app_access') &&
+        mainTools.has('read_organization') &&
+        mainTools.has('read_models') &&
         !mainTools.has('manage_app') &&
         !mainTools.has('test_app') &&
-        !mainTools.has('run_raya_cli'),
+        !mainTools.has('dispatch_task') &&
+        !mainTools.has('read_file_workspace'),
       `appDev=${[...appDevTools.keys()].join(',')} main=${[...mainTools.keys()].join(',')}`,
       { appDevTools: [...appDevTools.keys()], mainTools: [...mainTools.keys()] }
+    )
+    record(
+      'role-clipping-did-not-change-data',
+      repo.listAppRegistrations().length === registeredCountBefore && repo.listApps().length === 1,
+      `registrations=${repo.listAppRegistrations().length} apps=${repo.listApps().length}`,
+      { registrations: repo.listAppRegistrations(), apps: repo.listApps() }
+    )
+
+    /* ------------------------- 自测：未绑定 / 未开通 ------------------------- */
+    await writeFixtureApp('weather-cli', 'weather-cli')
+    const preBindApps = repo.listApps()
+    record(
+      'app-not-registered-before-binding',
+      !preBindApps.some((app) => app.id === 'weather-cli'),
+      `apps=${preBindApps.map((app) => app.id).join(',')}`,
+      { preBindApps }
+    )
+    const markerBeforeSelfTest = await runMarkerCount('weather-cli')
+    const selfTest = await toolCall(appDevTools, 'test_app', {
+      app: 'weather-cli',
+      args: ['--city', '上海']
+    })
+    const selfTestPayload = JSON.parse(selfTest.data.stdout ?? '{}')
+    const markerAfterSelfTest = await runMarkerCount('weather-cli')
+    record(
+      'app-dev-self-test-without-any-grant',
+      selfTest.result.isError !== true &&
+        selfTest.data.appId === 'weather-cli' &&
+        selfTest.data.exitCode === 0 &&
+        JSON.stringify(selfTestPayload.args) === JSON.stringify(['--city', '上海']) &&
+        selfTestPayload.cwdIsAppDir === true &&
+        markerAfterSelfTest === markerBeforeSelfTest + 1,
+      `exit=${selfTest.data.exitCode} data=${String(selfTest.data.stdout).slice(0, 120)}`,
+      { selfTest: selfTest.data, selfTestPayload }
+    )
+    record(
+      'runner-env-has-no-secrets-or-privileged-paths',
+      Array.isArray(selfTestPayload.leaked) && selfTestPayload.leaked.length === 0,
+      `leaked=${JSON.stringify(selfTestPayload.leaked)}`,
+      { leaked: selfTestPayload.leaked }
+    )
+    let unsafeIdRejected = false
+    try {
+      assertSafeAppId('../weather-cli')
+    } catch {
+      unsafeIdRejected = true
+    }
+    record(
+      'path-form-app-id-rejected',
+      unsafeIdRejected,
+      `assertSafeAppId('../weather-cli') rejected=${unsafeIdRejected}`
+    )
+
+    /* ------------------------- create_app 确认卡片 ------------------------- */
+    const createPending = appDevTools
+      .get('manage_app')!
+      .execute('call-manage-app-create', { action: 'create', app: 'weather-cli' })
+    const createView = await waitForPending(proposals)
+    const beforeCreateConfirm = {
+      registered: repo.getApp('weather-cli'),
+      listed: repo.listApps().some((app) => app.id === 'weather-cli'),
+      registrations: repo.listAppRegistrations('weather-cli').length
+    }
+    record(
+      'create-app-pending-card-content',
+      createView.kind === 'create_app' &&
+        createView.conversationId === APP_DEV_CONVERSATION_ID &&
+        createView.title.includes('weather-cli') &&
+        createView.changes.some((change) => change.label === '命令' && change.after === 'weather-cli') &&
+        createView.changes.some((change) => change.label === '操作' && change.after === '新建应用') &&
+        createView.changes.some((change) => change.label === '一句话用途'),
+      `title=${createView.title} changes=${JSON.stringify(createView.changes)}`,
+      { createView }
+    )
+    record(
+      'create-app-not-effective-before-confirm',
+      !beforeCreateConfirm.registered && !beforeCreateConfirm.listed && beforeCreateConfirm.registrations === 0,
+      JSON.stringify(beforeCreateConfirm),
+      { beforeCreateConfirm }
+    )
+    await proposals.confirm(createView.id)
+    const createResult = await createPending
+    const created = repo.getApp('weather-cli')
+    const createdRegistrations = repo.listAppRegistrations('weather-cli')
+    record(
+      'create-app-applied-without-auto-grant',
+      createResult.details.status === 'applied' &&
+        created?.kind === 'custom' &&
+        created.entry === 'custom:weather-cli' &&
+        created.command === 'weather-cli' &&
+        createdRegistrations.length === 0,
+      `status=${String(createResult.details.status)} app=${JSON.stringify(created)} registrations=${JSON.stringify(createdRegistrations)}`,
+      { createResult: createResult.details, created, createdRegistrations }
+    )
+    const appList = await toolCall(appDevTools, 'read_apps', { action: 'list' })
+    record(
+      'app-list-includes-official-and-custom',
+      appList.result.isError !== true &&
+        appList.data.apps?.some((app: any) => app.id === OFFICIAL_RAYA_APP_ID && app.isSystem) &&
+        appList.data.apps?.some((app: any) => app.id === 'weather-cli' && app.canDelete),
+      `apps=${JSON.stringify(appList.data.apps?.map((app: any) => app.id))}`,
+      { appList: appList.data }
+    )
+    const appShow = await toolCall(appDevTools, 'read_apps', {
+      action: 'show',
+      app: 'weather-cli'
+    })
+    record(
+      'app-show-reads-controlled-manifest',
+      appShow.result.isError !== true &&
+        appShow.data.manifest?.command === 'weather-cli' &&
+        appShow.data.controlled === true,
+      JSON.stringify(appShow.data),
+      { appShow: appShow.data }
+    )
+
+    /* ------------------------- 开通 / 撤销 ------------------------- */
+    const grantFlow = await toolCall(
+      mainTools,
+      'manage_app_access',
+      { action: 'grant', app: 'weather-cli', bot: worker.name },
+      'confirm'
+    )
+    record(
+      'main-bot-grant-through-confirmation',
+      grantFlow.pendingKind === 'grant_app' &&
+        grantFlow.pendingConversationId === 'main' &&
+        grantFlow.result.details.status === 'applied' &&
+        repo
+          .listAppRegistrations('weather-cli')
+          .some((item) => item.botId === worker.id && item.status === 'active'),
+      `kind=${grantFlow.pendingKind} status=${String(grantFlow.result.details.status)}`,
+      { grantFlow: grantFlow.result.details }
+    )
+
+    /* ------------------------- update_app 确认卡片 ------------------------- */
+    await writeFixtureApp('weather-cli', 'weather-cli', { version: '2' })
+    const updateFlow = await toolCall(
+      appDevTools,
+      'manage_app',
+      { action: 'update', app: 'weather-cli' },
+      'confirm'
+    )
+    const updated = repo.getApp('weather-cli')
+    const grantsAfterUpdate = repo.listAppRegistrations('weather-cli')
+    record(
+      'update-app-pending-kind-and-grant-preserved',
+      updateFlow.pendingKind === 'update_app' &&
+        updateFlow.pendingConversationId === APP_DEV_CONVERSATION_ID &&
+        updateFlow.result.details.status === 'applied' &&
+        updated?.version === '2' &&
+        grantsAfterUpdate.some((item) => item.botId === worker.id && item.status === 'active'),
+      `kind=${updateFlow.pendingKind} status=${String(updateFlow.result.details.status)} version=${updated?.version} grants=${JSON.stringify(grantsAfterUpdate)}`,
+      { updateFlow: updateFlow.result.details, updated, grantsAfterUpdate }
+    )
+
+    const revokeFlow = await toolCall(
+      mainTools,
+      'manage_app_access',
+      { action: 'revoke', app: 'weather-cli', bot: worker.name },
+      'confirm'
+    )
+    const grantsAfterRevoke = repo.listAppRegistrations('weather-cli')
+    record(
+      'revoke-app-through-confirmation',
+      revokeFlow.pendingKind === 'revoke_app' &&
+        revokeFlow.result.details.status === 'applied' &&
+        !grantsAfterRevoke.some((item) => item.botId === worker.id && item.status === 'active'),
+      `kind=${revokeFlow.pendingKind} status=${String(revokeFlow.result.details.status)} grants=${JSON.stringify(grantsAfterRevoke)}`,
+      { revokeFlow: revokeFlow.result.details, grantsAfterRevoke }
+    )
+
+    /* ------------------------- 运行器入口约束 ------------------------- */
+    await writeFile(join(APPS_ROOT, 'outside.js'), 'console.log("outside")\n', 'utf8')
+    await writeFixtureApp('evil-app', 'evil-app', { entry: '../outside.js' })
+    let traversalRejected = false
+    let traversalMessage = ''
+    try {
+      await customApps.validate('evil-app')
+    } catch (error) {
+      traversalRejected = error instanceof CustomAppError
+      traversalMessage = error instanceof Error ? error.message : String(error)
+    }
+    const traversalTest = await toolCall(appDevTools, 'test_app', { app: 'evil-app' })
+    record(
+      'entry-traversal-rejected',
+      traversalRejected && traversalTest.result.isError === true,
+      `validate=${traversalMessage} toolError=${String(traversalTest.result.isError)}`,
+      { traversalRejected, traversalMessage, traversalTest: traversalTest.result.details }
+    )
+
+    const timeOnlyDir = join(APPS_ROOT, 'time-only')
+    await mkdir(timeOnlyDir, { recursive: true })
+    await writeFile(
+      join(timeOnlyDir, 'app.json'),
+      `${JSON.stringify({
+        id: 'time-only',
+        name: '仅更新时间应用',
+        command: 'time-only',
+        description: '只提供 updatedAt 的清单。',
+        entry: 'index.js',
+        updatedAt: '2026-11-29T00:00:00.000Z'
+      })}\n`,
+      'utf8'
+    )
+    await writeFile(join(timeOnlyDir, 'index.js'), 'console.log("{}")\n', 'utf8')
+    const timeOnly = await customApps.validate('time-only').catch(() => null)
+    record(
+      'manifest-accepts-version-or-updated-at',
+      timeOnly?.manifest.version === '2026-11-29T00:00:00.000Z',
+      `version=${timeOnly?.manifest.version ?? 'missing'}`,
+      { manifest: timeOnly?.manifest }
+    )
+
+    await writeFixtureApp('shotgun', 'shotgun', {
+      script: `console.log(JSON.stringify({ received: process.argv.slice(2) }))\n`
+    })
+    const sentinel = join(WORK_DIR, 'shell-was-used.txt')
+    const shellArg = `; echo pwned > "${sentinel}"`
+    const shellRun = await toolCall(appDevTools, 'test_app', { app: 'shotgun', args: [shellArg] })
+    const shellPayload = JSON.parse(shellRun.data.stdout ?? '{}')
+    record(
+      'runner-does-not-use-shell',
+      shellRun.result.isError !== true &&
+        shellRun.data.exitCode === 0 &&
+        shellPayload.received?.[0] === shellArg &&
+        !(await exists(sentinel)),
+      `args=${JSON.stringify(shellPayload.received)} sentinel=${await exists(sentinel)}`,
+      { shellRun: shellRun.data }
     )
 
     /* ------------------------- read_apps：清单与受控目录清单 ------------------------- */
@@ -888,15 +753,12 @@ async function main(): Promise<void> {
       { adminBefore }
     )
     // 重新开通一次，确保删除时确实有注册关系需要清理。
-    const regrant = await callCliWithConfirm(services, proposals, mainIdentity, [
-      'raya',
-      'app',
-      'grant',
-      '--app',
-      'weather-cli',
-      '--bot',
-      worker.name
-    ])
+    const regrant = await toolCall(
+      mainTools,
+      'manage_app_access',
+      { action: 'grant', app: 'weather-cli', bot: worker.name },
+      'confirm'
+    )
     const registrationsBeforeDelete = repo.listAppRegistrations('weather-cli')
     let officialDeleteRejected = false
     let officialDeleteMessage = ''
@@ -909,7 +771,7 @@ async function main(): Promise<void> {
     const officialStillThere = repo.getApp(OFFICIAL_RAYA_APP_ID)
     record(
       'official-raya-delete-rejected',
-      regrant.result.exitCode === 0 &&
+      regrant.result.details.status === 'applied' &&
         officialDeleteRejected &&
         officialStillThere?.entry === 'builtin:raya',
       officialDeleteMessage,
@@ -926,8 +788,11 @@ async function main(): Promise<void> {
       sentinelExists: await exists(sentinel2),
       trash: (await readdir(join(APPS_ROOT, '.trash'))).filter((name) => name.startsWith('weather-cli'))
     }
-    const afterDeleteRun = await callCli(services, workerIdentity, ['weather-cli'])
-    const afterDeleteSelfTest = await callCli(services, appDevIdentity, ['weather-cli'])
+    const afterDeleteShow = await toolCall(appDevTools, 'read_apps', {
+      action: 'show',
+      app: 'weather-cli'
+    })
+    const afterDeleteSelfTest = await toolCall(appDevTools, 'test_app', { app: 'weather-cli' })
     const enabledAfterDelete = repo
       .listEnabledAppsForBot(worker.id)
       .some((app) => app.id === 'weather-cli')
@@ -940,16 +805,16 @@ async function main(): Promise<void> {
         !afterDelete.dirExists &&
         afterDelete.sentinelExists &&
         afterDelete.trash.length === 1 &&
-        afterDeleteRun.exitCode === 4 &&
-        afterDeleteSelfTest.exitCode === 4,
-      `deleted=${JSON.stringify(deleted)} before=${registrationsBeforeDelete.length} after=${JSON.stringify(afterDelete)} enabled=${enabledAfterDelete} run=${afterDeleteRun.exitCode}/${afterDeleteSelfTest.exitCode}`,
+        afterDeleteShow.result.isError === true &&
+        afterDeleteSelfTest.result.isError === true,
+      `deleted=${JSON.stringify(deleted)} before=${registrationsBeforeDelete.length} after=${JSON.stringify(afterDelete)} enabled=${enabledAfterDelete} show=${String(afterDeleteShow.result.isError)} test=${String(afterDeleteSelfTest.result.isError)}`,
       {
         deleted,
         registrationsBeforeDelete,
         afterDelete,
         enabledAfterDelete,
-        afterDeleteRun,
-        afterDeleteSelfTest
+        afterDeleteShow: afterDeleteShow.result.details,
+        afterDeleteSelfTest: afterDeleteSelfTest.result.details
       }
     )
 

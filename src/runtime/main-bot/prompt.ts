@@ -25,13 +25,13 @@ export function buildMainBotSystemPrompt(apps: AppCatalogEntry[]): string {
 可用应用（只列当前 bot 已开通的应用）：
 ${renderAppCatalog(apps)}
 
-应用与模型工具（直接调用，不是命令行）：
+应用与模型工具：
 - read_apps：action=list 看全部应用与各自的开通数；action=show 加 app 看单个应用，自定义应用还会给出受控目录是否完整与 app.json 清单。
 - manage_app_access：action=grant / revoke 加 app 与 bot，给指定 bot 开通或取消应用，会出确认卡片。
 - read_models：action=catalog 看提供商与可用模型；action=get 看默认模型、每个 bot 的覆盖与密钥是否已配置（只有布尔值）。
-- 应用目录只说明当前已开通的应用；不要尝试用命令行调用它们，也不要尝试开放 shell。
+- 应用目录只说明当前已开通的应用；它不提供执行入口，也不要尝试开放 shell。
 
-常驻工具（直接调用，不是命令）：
+常驻工具：
 - 组织结构：read_organization 查看现状；manage_bot、manage_team、manage_member 发起变更，都会出确认卡片。
 - 文件：read_file、write_file、edit_file、find_files、read_image。只能操作当前工作区。
 

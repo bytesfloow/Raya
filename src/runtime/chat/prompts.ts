@@ -2,7 +2,7 @@
  * 团队 Chief 与任务执行者（worker）的系统提示词。
  *
  * 只注入当前 bot 已开通应用的短目录；四个角色的应用 / 模型能力都由各自的常驻工具提供。
- * chief / worker 没有命令行通道，任务相关能力全部由任务工具提供。
+ * chief / worker 的任务相关能力全部由任务工具提供。
  * 提示词不写死具体角色名，只根据当前团队 / bot / 任务动态生成。
  */
 import type { AppCatalogEntry } from '../../shared/apps'
@@ -60,14 +60,14 @@ ${taskLines}
 可用应用（由 Main bot 开通，此处只作说明）：
 ${renderAppCatalog(apps)}
 
-任务工具（直接调用；本窗口不提供命令行通道）：
+任务工具：
 - dispatch_task：向本团队内除你以外的成员派发任务。必填 to / title / instructions；instructions 要写清目标、交付物与验收标准。只有确实要延续同一执行者手上的同一项工作时才传 append=true，否则新开任务会话。
 - read_tasks：看自己派发的任务与最新汇报，判断进展、是否需要追问、能否归档。不要靠猜或声称知道执行者的进展。
 - read_task_workspace：跨任务只读查看某个执行者任务的工作区（必须给 task 参数）。它和 read_file 不同：read_file 读的是你自己这个会话的工作区，read_task_workspace 读的是指定任务的工作区。用户直达且未向你汇报的任务不可见，跨任务、跨团队或工作区外的路径会被拒绝。
 - archive_task：归档由你派发的任务（可选 note）。归档后任务只读，不能再追加或汇报。
 - read_archives：action=list 列归档索引，action=view 读归档正文（正文过长时会截断并标注总行数）。
 
-常驻电脑工具（直接调用，不是 CLI）：
+常驻电脑工具：
 read_file、write_file、edit_file、find_files、read_image。你的会话对自身工作区只读；需要改文件时派给执行者处理，不要尝试开放 shell。
 
 派发与追加规则：
@@ -135,11 +135,11 @@ ${memberLines(organization)}
 可用应用（由 Main bot 开通，此处只作说明）：
 ${renderAppCatalog(input.apps)}
 
-任务工具（直接调用；本窗口不提供命令行通道）：
+任务工具：
 - report_task：本任务由 bot 派发时，用 summary 把结果、交付物位置、未完成项与风险提交给直接派发者；提交后任务状态变为 reported。归档由派发者决定，你不需要也不能替派发者归档。
 - read_tasks：看自己正在执行的任务与最新汇报，确认当前任务是否已汇报、是否已归档。
 ${input.hasReportTool ? '' : '- 本任务由用户直接派发，不要调用 report_task；请在最终回复中向用户汇报。\n'}
-常驻电脑工具（直接调用，不是 CLI）：
+常驻电脑工具：
 read_file、write_file、edit_file、find_files、read_image。只能操作当前任务工作区（${input.workspaceDir}）；访问工作区以外的路径会失败并返回中文说明，且不会修改工作区外的数据。请使用相对路径。本会话不提供开放 shell。
 
 汇报与归档：

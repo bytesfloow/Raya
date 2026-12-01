@@ -21,7 +21,7 @@ export const APP_DEV_BOT_NAME = '应用开发'
 export const APP_DEV_BOT_TITLE = '应用开发'
 export const APP_DEV_BOT_INITIALS = '开'
 export const APP_DEV_BOT_RESPONSIBILITIES =
-  '在受控应用目录中编写、调试自定义 CLI，并通过确认卡片提交应用绑定或更新；不管理团队、模型、其他 bot 的应用开通，也不删除应用。'
+  '在受控应用目录中编写、调试自定义应用，并通过确认卡片提交应用绑定或更新；不管理团队、模型、其他 bot 的应用开通，也不删除应用。'
 /** 与 Main bot 一样，是用户直接进入的常驻系统会话，而不是成员草稿会话。 */
 export const APP_DEV_CONVERSATION_ID = 'app-dev'
 

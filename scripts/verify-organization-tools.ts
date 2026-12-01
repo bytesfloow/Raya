@@ -17,7 +17,7 @@ import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
 import { OFFICIAL_RAYA_APP_ID } from '../src/shared/apps.ts'
-import type { RayaCliIdentity } from '../src/runtime/apps/types.ts'
+import type { AgentIdentity } from '../src/runtime/agent-tools/support.ts'
 import type { BotRecord, OrganizationView } from '../src/shared/organization.ts'
 import type { ToolResult } from '../src/runtime/agent-tools/result.ts'
 
@@ -82,7 +82,7 @@ async function main(): Promise<void> {
       `teams=${snapshot.organizations.map((organization) => organization.name).join(',')}`
     )
 
-    const identity: RayaCliIdentity = {
+    const identity: AgentIdentity = {
       botId: mainBot.id,
       botName: mainBot.name,
       role: 'main',
@@ -142,7 +142,7 @@ async function main(): Promise<void> {
       role: 'main',
       workspaceDir: join(WORKSPACE_ROOT, 'main'),
       access: 'readwrite',
-      cliServices: { repo, proposals, modelSettings: modelSettings as never },
+      services: { repo, proposals, modelSettings: modelSettings as never },
       identity
     }) as Tool[]
     const tools = new Map(assembled.map((tool) => [tool.name, tool]))
@@ -159,7 +159,6 @@ async function main(): Promise<void> {
           'manage_app_access',
           'read_models'
         ].every((name) => names.includes(name)) &&
-        !names.includes('run_raya_cli') &&
         !names.includes('manage_app') &&
         !names.includes('test_app'),
       `tools=${names.join(',')}`

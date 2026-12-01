@@ -8,20 +8,20 @@
  * - 跑：test_app 是唯一会把用户代码交给子进程的工具，只在受控目录里执行。
  */
 import type { OrganizationRepository } from '../../persistence'
-import type { ProposalService } from '../organization/proposals'
-import type { CustomAppService } from '../apps/custom'
 import {
-  describeAppForCli,
-  listAppsForCli,
-  proposeAppBinding,
-  runAppSelfTest
-} from '../apps/raya-apps'
-import { resolveAppRef, resolveBot } from '../apps/official/raya-admin'
+  CUSTOM_APP_ENTRY_PREFIX,
+  OFFICIAL_RAYA_APP_ID,
+  type AppRecord
+} from '../../shared/apps'
+import type { ProposalService } from '../organization/proposals'
+import { CustomAppError, type CustomAppService } from '../apps/custom'
+import { LookupError, resolveAppRef, resolveBot } from './support'
 import {
   ToolArgumentError,
   proposalOutcomeResult,
   textResult,
   toolFailure,
+  type ProposalOutcome,
   type ToolResult
 } from './result'
 
@@ -87,7 +87,7 @@ function requiredText(
   return text
 }
 
-/** 自定义应用的命令行参数：字符串数组，不做逗号切分，也不接受 JSON 字符串。 */
+/** 自定义应用的运行参数：字符串数组，不做逗号切分，也不接受 JSON 字符串。 */
 function argsParam(params: Record<string, unknown>): string[] {
   const raw = params.args
   if (raw === undefined || raw === null) return []
@@ -110,6 +110,193 @@ function requireCustomApps(options: AppToolOptions): CustomAppService {
     throw new ToolArgumentError('当前运行时没有注入受控应用目录服务，无法读写应用目录。')
   }
   return options.customApps
+}
+
+/* -------------------------------- 应用清单读取 -------------------------------- */
+
+interface AppListEntry {
+  id: string
+  command: string
+  name: string
+  description: string
+  kind: AppRecord['kind']
+  status: AppRecord['status']
+  entry: string
+  version: string
+  isSystem: boolean
+  canDelete: boolean
+  activeGrantCount: number
+}
+
+function listAppEntries(repo: OrganizationRepository): AppListEntry[] {
+  const registrations = repo.listAppRegistrations()
+  return repo.listApps().map((app) => ({
+    id: app.id,
+    command: app.command,
+    name: app.name,
+    description: app.description,
+    kind: app.kind,
+    status: app.status,
+    entry: app.entry,
+    version: app.version,
+    isSystem: app.kind === 'official',
+    canDelete: app.kind !== 'official',
+    activeGrantCount: registrations.filter(
+      (item) => item.appId === app.id && item.status === 'active'
+    ).length
+  }))
+}
+
+function resolveAppRefLoose(repo: OrganizationRepository, ref: string): AppRecord | null {
+  try {
+    return resolveAppRef(repo, ref)
+  } catch {
+    return null
+  }
+}
+
+async function describeAppDetail(
+  repo: OrganizationRepository,
+  customApps: CustomAppService,
+  ref: string
+): Promise<Record<string, unknown>> {
+  const registered = resolveAppRefLoose(repo, ref)
+  if (registered) {
+    let manifest: unknown = null
+    let controlled = false
+    if (registered.kind === 'custom') {
+      try {
+        const validated = await customApps.validate(registered.id)
+        manifest = validated.manifest
+        controlled = true
+      } catch {
+        controlled = false
+      }
+    }
+    return {
+      app: registered,
+      isSystem: registered.kind === 'official',
+      canDelete: registered.kind !== 'official',
+      registrationCount: repo.listAppRegistrations(registered.id).length,
+      controlled,
+      manifest
+    }
+  }
+
+  // 应用开发 bot 可能还在开发尚未登记的应用；允许按 id 或 command 查看受控目录清单。
+  try {
+    const validated = await customApps.validate(ref)
+    return {
+      app: null,
+      isSystem: false,
+      canDelete: false,
+      registrationCount: 0,
+      controlled: true,
+      manifest: validated.manifest
+    }
+  } catch {
+    try {
+      const byCommand = await customApps.findByCommand(ref)
+      if (byCommand) {
+        return {
+          app: null,
+          isSystem: false,
+          canDelete: false,
+          registrationCount: 0,
+          controlled: true,
+          manifest: byCommand.manifest
+        }
+      }
+    } catch {
+      // 继续按 not_found 处理。
+    }
+    throw new LookupError('not_found', `找不到应用「${ref}」。`)
+  }
+}
+
+/* ------------------------------ 绑定提案与自测 ------------------------------ */
+
+async function readBindingInput(customApps: CustomAppService, appId: string) {
+  try {
+    return await customApps.buildBindingInput(appId)
+  } catch (error) {
+    if (error instanceof CustomAppError) {
+      if (error.code === 'command_conflict') throw new ToolArgumentError(error.message)
+      throw new LookupError('not_found', error.message)
+    }
+    throw error
+  }
+}
+
+/** 提交绑定提案；拒绝 / 取消 / 失败都不抛错，由结果层表达为用户决策。 */
+async function proposeAppBinding(
+  customApps: CustomAppService,
+  proposals: ProposalService,
+  kind: 'create_app' | 'update_app',
+  appId: string,
+  signal?: AbortSignal,
+  conversationId?: string
+): Promise<ProposalOutcome> {
+  const input = await readBindingInput(customApps, appId)
+  const outcome = await proposals.propose({ kind, input }, signal, conversationId)
+  return {
+    status: outcome.status,
+    proposalId: outcome.proposal.id,
+    message: outcome.message,
+    changesApplied: outcome.status === 'applied'
+  }
+}
+
+/**
+ * 自测：只读受控目录、只通过受控运行器执行；不写任何注册关系。
+ * 未登记的应用也可以按 app id 或 command 自测。
+ */
+async function runAppSelfTest(
+  repo: OrganizationRepository,
+  customApps: CustomAppService,
+  ref: string,
+  args: string[],
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  let validated
+  try {
+    const registered = resolveAppRefLoose(repo, ref)
+    if (registered?.kind === 'custom') {
+      if (registered.entry !== `${CUSTOM_APP_ENTRY_PREFIX}${registered.id}`) {
+        throw new LookupError('not_found', '该自定义应用入口未指向受控目录，不能自测。')
+      }
+      validated = await customApps.validate(registered.id)
+    } else if (registered?.kind === 'official') {
+      throw new LookupError('forbidden', '官方 raya 不能通过自定义应用自测运行器执行。')
+    } else {
+      try {
+        validated = await customApps.validate(ref)
+      } catch (error) {
+        const byCommand = await customApps.findByCommand(ref)
+        if (!byCommand) throw error
+        validated = byCommand
+      }
+    }
+  } catch (error) {
+    if (error instanceof LookupError) throw error
+    if (error instanceof CustomAppError) {
+      throw new LookupError('not_found', error.message)
+    }
+    throw error
+  }
+  if (validated.appId === OFFICIAL_RAYA_APP_ID) {
+    throw new LookupError('forbidden', '不能把官方应用当作自定义应用自测。')
+  }
+  const result = await customApps.run(validated, args, { signal })
+  return {
+    appId: validated.appId,
+    command: validated.manifest.command,
+    exitCode: result.exitCode,
+    timedOut: result.timedOut,
+    truncated: result.truncated,
+    stdout: result.stdout,
+    stderr: result.stderr
+  }
 }
 
 /* ---------------------------------- 工具实现 ---------------------------------- */
@@ -151,13 +338,13 @@ function readAppsTool(options: AppToolOptions): unknown {
       const app = textParam(params, 'app')
       try {
         if (action === 'list') {
-          return textResult(JSON.stringify({ apps: listAppsForCli(options.repo) }, null, 2), {
+          return textResult(JSON.stringify({ apps: listAppEntries(options.repo) }, null, 2), {
             action,
             count: options.repo.listApps().length
           })
         }
         const ref = requiredText(params, 'app', '应用 id、command 或名称')
-        const detail = await describeAppForCli(options.repo, requireCustomApps(options), ref)
+        const detail = await describeAppDetail(options.repo, requireCustomApps(options), ref)
         return textResult(JSON.stringify(detail, null, 2), { action, app: ref })
       } catch (error) {
         return toolFailure('读取应用', app ?? null, error)
@@ -309,7 +496,7 @@ function testAppTool(options: AppToolOptions): unknown {
           type: 'array',
           items: { type: 'string' },
           maxItems: MAX_TEST_ARGS,
-          description: '可选：传给应用的命令行参数，例如 ["--city","上海"]。'
+          description: '可选：传给应用的参数，例如 ["--city","上海"]。'
         }
       },
       required: ['app'],

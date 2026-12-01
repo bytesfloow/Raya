@@ -5,7 +5,6 @@
  * 工具层不提供写入路径，密钥内容（明文）永远不进模型上下文。
  */
 import type { ModelSettingsService } from '../settings/model-settings'
-import { describeCatalog } from '../apps/official/raya-admin'
 import { ToolArgumentError, textResult, toolFailure, type ToolResult } from './result'
 
 export interface ModelToolOptions {
@@ -18,6 +17,20 @@ export const READ_MODELS_TOOL_NAME = 'read_models'
 export const MODEL_TOOL_NAMES = [READ_MODELS_TOOL_NAME] as const
 
 const READ_ACTIONS = ['catalog', 'get'] as const
+
+function describeCatalog(modelSettings: ModelSettingsService): Record<string, unknown> {
+  const catalog = modelSettings.getCatalog()
+  const providers = catalog.providers.map((provider) => ({
+    id: provider.id,
+    name: provider.name,
+    keyRequired: provider.keyRequired,
+    configured: provider.configured,
+    modelCount: provider.models.length,
+    models: provider.models.slice(0, 40).map((model) => model.id),
+    truncated: provider.models.length > 40
+  }))
+  return { providers, source: catalog.source }
+}
 
 function actionParam(params: Record<string, unknown>): string {
   const raw = params.action

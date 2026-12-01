@@ -3,7 +3,7 @@
  *
  * - 每个应用固定落在 `{appsRoot}/{appId}/`，与单次会话工作区无关；
  * - 清单固定为 `app.json`，入口必须是应用目录内的相对文件；
- * - 运行器只用 argv 数组启动 Node 子进程，不经过 shell；
+ * - 运行器只用参数数组启动 Node 子进程，不经过 shell；
  * - 子进程 cwd 为应用目录，环境变量使用最小白名单，不继承数据库路径、
  *   模型密钥、safeStorage 或任何 RAYA_* 特权变量；
  * - 有超时、非交互，并捕获 stdout / stderr。
@@ -292,12 +292,12 @@ export class CustomAppService {
 
   async run(
     app: ValidatedCustomApp | string,
-    argv: string[],
+    args: string[],
     options: CustomAppRunOptions = {}
   ): Promise<CustomAppRunResult> {
     const validated = typeof app === 'string' ? await this.validate(app) : app
-    const args = argv.map((value) => String(value))
-    if (args.length > 63) {
+    const runArgs = args.map((value) => String(value))
+    if (runArgs.length > 63) {
       return {
         exitCode: 2,
         stdout: '',
@@ -311,7 +311,7 @@ export class CustomAppService {
       Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_TIMEOUT_MS))
     )
     return new Promise<CustomAppRunResult>((resolve) => {
-      const child = spawn(process.execPath, [validated.entryPath, ...args], {
+      const child = spawn(process.execPath, [validated.entryPath, ...runArgs], {
         cwd: validated.appDir,
         env: buildSanitizedEnv(validated.manifest),
         shell: false,

@@ -40,7 +40,7 @@ import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
 import { createToolsForRole, toolNamesForRole } from '../computer/toolset'
-import type { RayaBotRole, RayaCliIdentity, RayaCliServices } from '../apps/types'
+import type { AgentRole, AgentIdentity, AgentServices, TaskListItem } from '../agent-tools/support'
 import type { CustomAppService } from '../apps/custom'
 import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
 import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
@@ -58,10 +58,6 @@ interface ConversationManagerOptions {
   emitChat: (event: ChatEvent) => void
   modelSettings?: ModelSettingsService
   customApps?: CustomAppService
-}
-
-export interface TaskToolListItem extends TaskRecord {
-  latestReport?: string
 }
 
 export interface UserTaskStartResult {
@@ -420,7 +416,7 @@ export class ConversationManager {
     }
   }
 
-  async listChiefWorkspaceFromTool(
+  async listTaskWorkspace(
     context: TaskToolContext,
     taskId: string,
     inputPath?: string
@@ -429,7 +425,7 @@ export class ConversationManager {
     return this.listChiefWorkspace(context.organizationId, taskId, inputPath)
   }
 
-  async readChiefWorkspaceFromTool(
+  async readTaskWorkspace(
     context: TaskToolContext,
     taskId: string,
     inputPath: string,
@@ -439,10 +435,8 @@ export class ConversationManager {
     return this.readChiefWorkspace(context.organizationId, taskId, inputPath, options)
   }
 
-  /* ------------------------------- 应用 CLI 入口 ------------------------------- */
-
-  /** CLI 与工具共用本 manager；不另建任务 / 归档写入路径。 */
-  private cliServices(): RayaCliServices {
+  /** 工具与界面共用本 manager；不另建任务 / 归档写入路径。 */
+  private toolServices(): AgentServices {
     return {
       repo: this.repo,
       proposals: this.proposals,
@@ -453,76 +447,23 @@ export class ConversationManager {
   }
 
   private toolsForRole(
-    role: RayaBotRole,
+    role: AgentRole,
     workspaceDir: string,
     access: 'readwrite' | 'readonly',
-    identity: RayaCliIdentity
+    identity: AgentIdentity
   ): unknown[] {
     return createToolsForRole({
       role,
       workspaceDir,
       access,
-      cliServices: this.cliServices(),
+      services: this.toolServices(),
       identity
     })
   }
 
-  dispatchFromCli(
-    context: TaskToolContext,
-    input: { to: string; title: string; instructions: string; appendToTaskId?: string }
-  ): Promise<TaskRecord> {
-    return this.dispatchTaskFromTool(context, input)
-  }
-
-  reportFromCli(context: TaskToolContext, input: { summary: string }): Promise<TaskRecord> {
-    return this.reportTaskFromTool(context, input)
-  }
-
-  listFromCli(
-    context: TaskToolContext,
-    options: { scope: 'dispatched' | 'executing' | 'all'; status?: TaskStatus }
-  ): TaskToolListItem[] {
-    return this.listTasksForTool(context, options)
-  }
-
-  archiveFromCli(
-    context: TaskToolContext,
-    input: { taskId: string; note?: string }
-  ): Promise<ArchiveResult> {
-    return this.archiveTaskFromTool(context, input)
-  }
-
-  viewArchiveFromCli(
-    context: TaskToolContext,
-    input: { archiveId?: string; taskId?: string }
-  ): Promise<ArchiveDetail> {
-    return this.readArchiveForTool(context, input)
-  }
-
-  listArchivesFromCli(context: TaskToolContext): ArchiveView[] {
-    return this.listArchivesForTool(context)
-  }
-
-  listChiefWorkspaceFromCli(
-    context: TaskToolContext,
-    taskId: string,
-    inputPath?: string
-  ): Promise<WorkspaceListResult> {
-    return this.listChiefWorkspaceFromTool(context, taskId, inputPath)
-  }
-
-  readChiefWorkspaceFromCli(
-    context: TaskToolContext,
-    taskId: string,
-    inputPath: string,
-    options?: { offset?: number; limit?: number }
-  ): Promise<WorkspaceFileResult> {
-    return this.readChiefWorkspaceFromTool(context, taskId, inputPath, options)
-  }
-
   /* ------------------------------- 工具入口 ------------------------------- */
 
-  async dispatchTaskFromTool(
+  async dispatchTask(
     context: TaskToolContext,
     input: {
       to: string
@@ -612,7 +553,7 @@ export class ConversationManager {
     return task
   }
 
-  async reportTaskFromTool(
+  async reportTask(
     context: TaskToolContext,
     input: { summary: string }
   ): Promise<TaskRecord> {
@@ -659,10 +600,10 @@ export class ConversationManager {
     return updated
   }
 
-  listTasksForTool(
+  listTasks(
     context: TaskToolContext,
     options: { scope: 'dispatched' | 'executing' | 'all'; status?: TaskStatus }
-  ): TaskToolListItem[] {
+  ): TaskListItem[] {
     const events = this.tasks.listTaskEvents()
     const lastReports = new Map<string, string>()
     for (const event of events) {
@@ -688,7 +629,7 @@ export class ConversationManager {
       }))
   }
 
-  async archiveTaskFromTool(
+  async archiveTask(
     context: TaskToolContext,
     input: { taskId: string; note?: string }
   ): Promise<ArchiveResult> {
@@ -713,7 +654,7 @@ export class ConversationManager {
     return result
   }
 
-  async readArchiveForTool(
+  async viewArchive(
     context: TaskToolContext,
     input: { archiveId?: string; taskId?: string }
   ): Promise<ArchiveDetail> {
@@ -732,7 +673,7 @@ export class ConversationManager {
     return this.tasks.readArchive(archive.id)
   }
 
-  listArchivesForTool(context: TaskToolContext): ArchiveView[] {
+  listArchives(context: TaskToolContext): ArchiveView[] {
     return this.tasks.listArchiveViews().filter((archive) => {
       const task = this.tasks.getTask(archive.taskId)
       return (
@@ -1025,7 +966,7 @@ export class ConversationManager {
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'main', null)
       const apps = this.appCatalog.listForBot(mainBot.id)
-      const identity: RayaCliIdentity = {
+      const identity: AgentIdentity = {
         botId: mainBot.id,
         botName: mainBot.name,
         role: 'main',
@@ -1073,7 +1014,7 @@ export class ConversationManager {
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'app_dev', null)
       const apps = this.appCatalog.listForBot(appDevBot.id)
-      const identity: RayaCliIdentity = {
+      const identity: AgentIdentity = {
         botId: appDevBot.id,
         botName: appDevBot.name,
         role: 'app_dev',
@@ -1126,7 +1067,7 @@ export class ConversationManager {
     await mkdir(sessionDir, { recursive: true })
     const persisted = this.bindDurableConversation(conversationId, 'chief', organization.id)
     const apps = this.appCatalog.listForBot(chief.id)
-    const identity: RayaCliIdentity = {
+    const identity: AgentIdentity = {
       botId: chief.id,
       botName: chief.name,
       role: 'chief',
@@ -1214,7 +1155,7 @@ export class ConversationManager {
     await mkdir(sessionDir, { recursive: true })
 
     const apps = this.appCatalog.listForBot(executor.id)
-    const identity: RayaCliIdentity = {
+    const identity: AgentIdentity = {
       botId: executor.id,
       botName: executor.name,
       role: 'worker',
