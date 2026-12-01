@@ -351,6 +351,9 @@ export class ConversationService {
     if (this.closed) return
     this.closed = true
     this.epoch += 1
+    // 关闭时若还有生成中的回合，不能把占位消息静默丢掉：留下已生成的部分
+    // 并标成「已取消」；一个字都没有时补一条可见的中断提示。
+    if (this.pendingRun) this.markRunInterrupted()
     this.pendingRun = null
     this.internalQueue.length = 0
 
@@ -584,6 +587,49 @@ export class ConversationService {
       messageId: run.assistantId,
       delta: event.delta
     })
+  }
+
+  /**
+   * 会话在生成过程中被关闭：把流式占位消息收口成可见的「已取消」，持久化已生成的部分；
+   * 若还没有任何内容，则追加一条系统提示，避免只剩用户消息、界面看起来什么都没发生。
+   * 这里不触发 onRunSettled / 队列，避免关闭路径再创建会话或继续生成。
+   */
+  private markRunInterrupted(): void {
+    const run = this.pendingRun
+    if (!run) return
+    const index = this.state.messages.findIndex((message) => message.id === run.assistantId)
+    if (index === -1) return
+
+    const messages = this.state.messages.slice()
+    const interruptedAt = completionTimestamp(messages[index].createdAt)
+    messages[index] = {
+      ...messages[index],
+      text: run.buffer,
+      status: 'cancelled',
+      createdAt: interruptedAt
+    }
+    this.onMessage?.(messages[index])
+
+    if (!run.buffer.trim()) {
+      const notice: ChatMessage = {
+        id: `system-${randomUUID()}`,
+        role: 'system',
+        text: '生成已中断：会话关闭时这条回复还没有完成。已保留你的提问，可以重新发送。',
+        status: 'complete',
+        createdAt: completionTimestamp(interruptedAt)
+      }
+      messages.push(notice)
+      this.onMessage?.(notice)
+    }
+
+    this.state = {
+      ...this.state,
+      phase: 'cancelled',
+      statusText: '生成已中断：会话已关闭',
+      messages,
+      updatedAt: new Date().toISOString()
+    }
+    this.emit({ type: 'state', state: this.getState() })
   }
 
   private finishRun(status: 'complete' | 'cancelled', finalText?: string): void {
