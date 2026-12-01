@@ -18,8 +18,10 @@ import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import {
   MODEL_SETTINGS_STATE_KEY,
+  OverlayCredentialStore,
   type ModelSettingsService
 } from '../src/runtime/settings/model-settings.ts'
+import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai'
 import type { ModelSettingsInput } from '../src/shared/model-settings.ts'
 
 const KEY_MARKER = 'TEMP-KEY-FOR-EVIDENCE-ONLY'
@@ -76,6 +78,67 @@ class FixtureModelSettings {
 }
 
 const OUT_PATH = process.argv[2]
+
+/**
+ * 回归：OverlayCredentialStore 必须遵守 PI CredentialStore 契约——
+ * modify 的 fn 返回 undefined 表示「不变」，而不是删除 / 屏蔽。
+ * 本次 bug：OAuth 刷新路径对非 oauth 凭证返回 undefined，Raya 却把它写成 null，
+ * 之后 read 永远返回 undefined → “No API key found for "opencode-go"”。
+ */
+const RAYA_OVERLAY_KEY = 'SK-OVERLAY-REGRESSION-9F3A'
+const PI_BASE_KEY = 'SK-PI-AUTHJSON-FALLBACK-71C2'
+
+class FakePiCredentialStore implements CredentialStore {
+  private readonly entries = new Map<string, Credential>()
+
+  constructor(seed: Record<string, Credential>) {
+    for (const [providerId, credential] of Object.entries(seed)) {
+      this.entries.set(providerId, credential)
+    }
+  }
+
+  async read(providerId: string, _options?: AuthOperationOptions): Promise<Credential | undefined> {
+    return this.entries.get(providerId)
+  }
+
+  async list(_options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
+    return Array.from(this.entries, ([providerId, credential]) => ({ providerId, type: credential.type }))
+  }
+
+  async modify(
+    providerId: string,
+    fn: (current: Credential | undefined) => Promise<Credential | undefined>
+  ): Promise<Credential | undefined> {
+    const current = this.entries.get(providerId)
+    const next = await fn(current)
+    if (next === undefined) return current
+    this.entries.set(providerId, next)
+    return next
+  }
+
+  async delete(providerId: string): Promise<void> {
+    this.entries.delete(providerId)
+  }
+}
+
+const overlayProvider = 'opencode-go'
+const overlayBase = new FakePiCredentialStore({
+  [overlayProvider]: { type: 'api_key', key: PI_BASE_KEY }
+})
+const overlay = new OverlayCredentialStore(
+  overlayBase,
+  (providerId) => (providerId === overlayProvider ? RAYA_OVERLAY_KEY : null),
+  () => [overlayProvider]
+)
+
+const overlayFirstRead = await overlay.read(overlayProvider)
+// PI 的 OAuth 刷新路径：当前凭证不是 oauth 时返回 undefined（保持原样）。
+const overlayAfterNoopModifyReturn = await overlay.modify(overlayProvider, async () => undefined)
+const overlayAfterNoopModifyRead = await overlay.read(overlayProvider)
+const overlayAfterNoopModifyList = await overlay.list()
+await overlay.delete(overlayProvider)
+const overlayAfterDeleteRead = await overlay.read(overlayProvider)
+const overlayAfterDeleteList = await overlay.list()
 
 const workDir = await mkdtemp(join(tmpdir(), 'raya-settings-model-'))
 const dbPath = join(workDir, 'raya.db')
@@ -180,7 +243,19 @@ const checks = {
   keyNotInChatMessages: messages.every((text) => !text.includes(KEY_MARKER)),
   keyNotInKeyFilePlaintext: !keyRaw.includes(KEY_MARKER),
   keyFileHasEncryptedValue: keyRaw.includes('"version":1') && (keyRaw.match(/[A-Za-z0-9+/=]{20,}/)?.length ?? 0) > 0,
-  noPlaintextMarkerAnywhere: !allText.includes(KEY_MARKER)
+  noPlaintextMarkerAnywhere: !allText.includes(KEY_MARKER),
+  // --- 凭证 overlay 回归（不需要真实密钥 / Electron）---
+  overlayReadReturnsRayaKey:
+    overlayFirstRead?.type === 'api_key' && overlayFirstRead.key === RAYA_OVERLAY_KEY,
+  overlayModifyUndefinedKeepsCredential:
+    overlayAfterNoopModifyReturn?.type === 'api_key' &&
+    overlayAfterNoopModifyReturn.key === RAYA_OVERLAY_KEY &&
+    overlayAfterNoopModifyRead?.type === 'api_key' &&
+    overlayAfterNoopModifyRead.key === RAYA_OVERLAY_KEY &&
+    overlayAfterNoopModifyList.some((item) => item.providerId === overlayProvider),
+  overlayDeleteBlocksFallback:
+    overlayAfterDeleteRead === undefined &&
+    !overlayAfterDeleteList.some((item) => item.providerId === overlayProvider)
 }
 
 const result = {

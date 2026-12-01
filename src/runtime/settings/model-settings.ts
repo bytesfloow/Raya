@@ -108,8 +108,9 @@ class PiSnapshotCredentialStore implements CredentialStore {
   ): Promise<Credential | undefined> {
     const current = await this.read(providerId, options)
     const next = await fn(current)
-    if (next) this.credentials.set(providerId, next)
-    else this.credentials.delete(providerId)
+    // 契约：fn 返回 undefined 表示“保持原样”，不是删除；只有显式 delete 才移除。
+    if (next === undefined) return current
+    this.credentials.set(providerId, next)
     return next
   }
 
@@ -119,7 +120,7 @@ class PiSnapshotCredentialStore implements CredentialStore {
 }
 
 /** PI 凭据只读 + Raya 密钥覆盖；PI 的 auth.json / settings.json 永不被写入。 */
-class OverlayCredentialStore implements CredentialStore {
+export class OverlayCredentialStore implements CredentialStore {
   private readonly overlay = new Map<string, Credential | null>()
 
   constructor(
@@ -128,6 +129,13 @@ class OverlayCredentialStore implements CredentialStore {
     private readonly listRayaKeyProviders: () => string[]
   ) {}
 
+  /**
+   * 优先级：显式 overlay > Raya 加密密钥 > PI auth.json。
+   *
+   * overlay 里的 `null` 只由 delete()（登出）写入，表示“已注销，屏蔽底层凭据”；
+   * 它是唯一合法的 null，绝不由 modify() 产生——PI 契约里 modify 的 fn 返回
+   * undefined 意思是“保持不变”，把它当删除会永久封死该供应商。
+   */
   async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
     const inOverlay = this.overlay.get(providerId)
     if (inOverlay === null) return undefined
@@ -139,17 +147,16 @@ class OverlayCredentialStore implements CredentialStore {
 
   async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
     const baseList = await this.base.list(options)
-    const ids = new Set(baseList.map((item) => item.providerId))
+    const ids = new Map<string, CredentialInfo['type']>(
+      baseList.map((item) => [item.providerId, item.type] as const)
+    )
+    for (const providerId of this.listRayaKeyProviders()) ids.set(providerId, 'api_key')
+    // overlay 最后叠加，与 read() 优先级一致：先覆盖，再用 null（登出）真正移除。
     for (const [providerId, value] of this.overlay) {
-      if (value) ids.add(providerId)
+      if (value) ids.set(providerId, value.type)
       else ids.delete(providerId)
     }
-    const rayaProviders = this.listRayaKeyProviders()
-    for (const providerId of rayaProviders) ids.add(providerId)
-    return Array.from(ids).map((providerId) => ({
-      providerId,
-      type: 'api_key' as const
-    }))
+    return Array.from(ids, ([providerId, type]) => ({ providerId, type }))
   }
 
   async modify(
@@ -159,13 +166,16 @@ class OverlayCredentialStore implements CredentialStore {
   ): Promise<Credential | undefined> {
     const current = await this.read(providerId, options)
     const next = await fn(current)
-    this.overlay.set(providerId, next ?? null)
+    // undefined = 保持不变（例如 OAuth 刷新时发现已经不是 oauth 了）。
+    if (next === undefined) return current
+    this.overlay.set(providerId, next)
     return next
   }
 
   async delete(providerId: string, _options?: AuthOperationOptions): Promise<void> {
+    // 登出：写 null 做屏蔽，不删条目——删条目会回落到底层 PI 凭据或 Raya 密钥。
     // 只影响本次会话的内存覆盖，不删除用户本机 PI 的凭据。
-    this.overlay.delete(providerId)
+    this.overlay.set(providerId, null)
   }
 }
 
