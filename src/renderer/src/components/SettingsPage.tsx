@@ -87,6 +87,9 @@ export function SettingsPage({
   const [addForm, setAddForm] = useState<AddForm | null>(null)
   const [blocked, setBlocked] = useState<ModelBlockInfo | null>(null)
   const [removeId, setRemoveId] = useState<string | null>(null)
+  const [removeKeyId, setRemoveKeyId] = useState<string | null>(null)
+  const [keyNotice, setKeyNotice] = useState<string | null>(null)
+  const keyNoticeRef = useRef<string | null>(null)
   const [apps, setApps] = useState<AppAdminView[] | null>(null)
   const [appsError, setAppsError] = useState<string | null>(null)
   const [appsLoading, setAppsLoading] = useState(false)
@@ -139,6 +142,7 @@ export function SettingsPage({
   const candidates = settings?.candidates ?? []
   const editing = bound.find((item) => item.providerId === editingId) ?? null
   const removeTarget = bound.find((item) => item.providerId === removeId) ?? null
+  const removeKeyTarget = bound.find((item) => item.providerId === removeKeyId) ?? null
 
   const available = useMemo(
     () => allProviders.filter((item) => !bound.some((b) => b.providerId === item.id)),
@@ -199,6 +203,13 @@ export function SettingsPage({
         setRemoveId(null)
         return
       }
+      if (removeKeyTarget) {
+        if (busy) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        setRemoveKeyId(null)
+        return
+      }
       if (deleteAppTarget) {
         if (deleteAppBusy) return
         event.preventDefault()
@@ -232,6 +243,7 @@ export function SettingsPage({
   }, [
     blocked,
     removeTarget,
+    removeKeyTarget,
     deleteAppTarget,
     deleteAppBusy,
     busy,
@@ -239,6 +251,33 @@ export function SettingsPage({
     onCancelKeyLeave,
     onRequestClose
   ])
+
+  const defaultLabel = (view: ModelSettingsView | null): string | null => {
+    if (!view?.defaultProviderId || !view?.defaultModelId) return null
+    const found = view.candidates.find(
+      (item) =>
+        item.providerId === view.defaultProviderId && item.modelId === view.defaultModelId
+    )
+    return found?.label ?? `${view.defaultProviderId} / ${view.defaultModelId}`
+  }
+
+  // 移除密钥是显式操作：结果要看得到（默认模型是否回落 / 现在是否可用）。
+  useEffect(() => {
+    if (keyNoticeRef.current === null) return
+    const before = keyNoticeRef.current
+    keyNoticeRef.current = null
+    if (!settings) return
+    const after = defaultLabel(settings)
+    if (after && after !== before) {
+      setKeyNotice(`密钥已移除，默认模型已回落到「${after}」。`)
+      return
+    }
+    if (!settings.defaultAvailable) {
+      setKeyNotice('密钥已移除。当前默认模型现在不可用，请先在「供应商」里填写密钥。')
+      return
+    }
+    setKeyNotice('密钥已移除。')
+  }, [settings])
 
   const apply = async (operation: ModelSettingsOperation): Promise<boolean> => {
     setBlocked(null)
@@ -294,13 +333,36 @@ export function SettingsPage({
   const saveKey = async (): Promise<void> => {
     if (!editing || busy) return
     const draft = keyDrafts[editing.providerId]
-    if (!draft?.dirty) return
+    // 空值保存不再是「删除密钥」的隐式路径：没有实际内容就不发保存请求。
+    if (!draft?.dirty || !draft.text.trim()) return
     const ok = await apply({
       kind: 'save_key',
       providerId: editing.providerId,
       apiKey: draft.text
     })
-    if (ok) onKeyDraftChange(editing.providerId, null)
+    if (ok) {
+      onKeyDraftChange(editing.providerId, null)
+      setKeyNotice('密钥已保存。')
+    }
+  }
+
+  const requestRemoveKey = (): void => {
+    if (!editing || busy || !editing.keyConfigured) return
+    setKeyNotice(null)
+    setRemoveKeyId(editing.providerId)
+  }
+
+  const confirmRemoveKey = async (): Promise<void> => {
+    const target = removeKeyTarget
+    if (!target || busy) return
+    keyNoticeRef.current = defaultLabel(settings) ?? ''
+    const ok = await apply({ kind: 'remove_key', providerId: target.providerId })
+    if (ok) {
+      onKeyDraftChange(target.providerId, null)
+      setRemoveKeyId(null)
+    } else {
+      keyNoticeRef.current = null
+    }
   }
 
   const requestRemove = async (): Promise<void> => {
@@ -589,7 +651,9 @@ export function SettingsPage({
             <section className="settings-view" data-settings-view="providers-edit">
               <div className="settings-inner">
                 <h2 data-settings-edit-title>{editing.name}</h2>
-                <p className="settings-lead">预选模型勾选后立即生效。密钥改完后，需点「保存密钥」。</p>
+                <p className="settings-lead">
+                  预选模型勾选后立即生效。密钥改完后，需点「保存密钥」；输入框留空不会删除密钥，移除请用「移除密钥」。
+                </p>
                 <div className="set-section">
                   <h3>API 密钥</h3>
                   <label className="set-field">
@@ -608,7 +672,11 @@ export function SettingsPage({
                         type="button"
                         className="btn btn-primary btn-save-key"
                         data-settings-save-key
-                        disabled={!keyDrafts[editing.providerId]?.dirty || busy}
+                        disabled={
+                          !keyDrafts[editing.providerId]?.dirty ||
+                          !keyDrafts[editing.providerId]?.text.trim() ||
+                          busy
+                        }
                         onClick={() => void saveKey()}
                       >
                         保存密钥
@@ -616,8 +684,33 @@ export function SettingsPage({
                       <span className="key-status" data-settings-edit-key-status>
                         {editing.keyConfigured ? '已配置' : '未配置'}
                       </span>
+                      <button
+                        type="button"
+                        className="btn btn-text-danger btn-remove-key"
+                        data-settings-remove-key
+                        disabled={!editing.keyConfigured || busy}
+                        onClick={() => requestRemoveKey()}
+                      >
+                        移除密钥
+                      </button>
                     </span>
                   </label>
+                  {editing.keyConfigured && !editing.available ? (
+                    <p className="settings-hint" data-settings-key-unavailable>
+                      这家供应商的密钥不可用于生效（可能来自本机 PI 登录），模型暂时不可用。
+                    </p>
+                  ) : null}
+                  {keyDrafts[editing.providerId]?.dirty &&
+                  !keyDrafts[editing.providerId]?.text.trim() ? (
+                    <p className="settings-hint" data-settings-key-empty>
+                      输入框是空的：保存不会删除已有密钥。要移除请点「移除密钥」。
+                    </p>
+                  ) : null}
+                  {keyNotice ? (
+                    <p className="settings-hint" data-settings-key-notice role="status">
+                      {keyNotice}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="set-section">
                   <h3>预选模型</h3>
@@ -871,6 +964,42 @@ export function SettingsPage({
                 onClick={() => setBlocked(null)}
               >
                 知道了
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {removeKeyTarget ? (
+        <div className="compose-backdrop" data-settings-backdrop>
+          <section
+            className="compose-sheet confirm-sheet settings-confirm"
+            role="dialog"
+            aria-modal="true"
+            data-settings-remove-key-confirm
+          >
+            <h2>移除「{removeKeyTarget.name}」的密钥？</h2>
+            <p className="lead">
+              只会删除 Raya 里保存的密钥，供应商与预选模型都保留。移除后这家供应商的模型会变成不可用，除非本机 PI 里另有登录凭据。
+            </p>
+            <div className="compose-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                data-settings-remove-key-cancel
+                disabled={busy}
+                onClick={() => setRemoveKeyId(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                data-settings-remove-key-ok
+                disabled={busy}
+                onClick={() => void confirmRemoveKey()}
+              >
+                移除密钥
               </button>
             </div>
           </section>

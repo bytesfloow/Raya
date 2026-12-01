@@ -2699,6 +2699,12 @@ button.system-task-line:hover {
   flex: none;
 }
 
+.btn-remove-key {
+  height: 32px;
+  flex: none;
+  white-space: nowrap;
+}
+
 .set-actions {
   margin-top: 12px;
   display: flex;
