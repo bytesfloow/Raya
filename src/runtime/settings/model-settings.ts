@@ -392,6 +392,16 @@ export class ModelSettingsService {
     return this.providerById(providerId)?.name ?? providerId
   }
 
+  /** Raya 自己保存的密钥是否存在；本机 PI 登录的凭据不在这里，也不由 Raya 删除。 */
+  private hasRayaKey(providerId: string): boolean {
+    return Boolean(this.keyCache[providerId])
+  }
+
+  /** 空串 / 纯空白 / 省略都表示「不修改」；只有显式 remove_key 才删除密钥。 */
+  private isBlankKey(key: string | null | undefined): boolean {
+    return (key ?? '').trim().length === 0
+  }
+
   private candidatesFrom(boundProviders: BoundProvider[]): ModelCandidate[] {
     const out: ModelCandidate[] = []
     for (const bound of boundProviders) {
@@ -642,7 +652,19 @@ export class ModelSettingsService {
       }
       case 'save_key': {
         assertBound(op.providerId)
+        // 空串 = 不修改：与占位提示一致，绝不静默删除密钥。
+        if (this.isBlankKey(op.apiKey)) return
         assertKey(op.providerId, op.apiKey)
+        return
+      }
+      case 'remove_key': {
+        assertBound(op.providerId)
+        if (!this.hasRayaKey(op.providerId)) {
+          throw new Error(
+            `「${this.providerName(op.providerId)}」没有由 Raya 保存的密钥，不需要移除。` +
+              '如果它使用的是本机 PI 登录的凭据，请在终端用 pi 注销，Raya 不会删除本机 PI 凭据。'
+          )
+        }
         return
       }
       case 'remove_provider': {
@@ -718,12 +740,21 @@ export class ModelSettingsService {
         break
       }
       case 'save_key': {
-        if (op.apiKey === undefined) break
+        // 空值 = 不修改，预览里也不描述成「未配置」。
+        if (this.isBlankKey(op.apiKey)) break
         const before = this.keyCache[op.providerId] ? '已配置' : '未配置'
         const after = this.keyChangeLabel(op.apiKey)
         if (before !== after) {
           changes.push({ label: `${this.providerName(op.providerId)} 密钥`, before, after })
         }
+        break
+      }
+      case 'remove_key': {
+        changes.push({
+          label: `${this.providerName(op.providerId)} 密钥`,
+          before: '已配置',
+          after: '移除（之后该供应商的模型不可作为默认）'
+        })
         break
       }
       case 'remove_provider': {
@@ -770,14 +801,11 @@ export class ModelSettingsService {
     switch (op.kind) {
       case 'bind_provider': {
         bound.push({ providerId: op.providerId, preselected: [...op.preselected] })
-        if (op.apiKey !== null && op.apiKey !== undefined) {
-          if (op.apiKey.length > 0) {
-            keys[op.providerId] = await this.crypto.encrypt(op.apiKey)
-            plainKeys[op.providerId] = op.apiKey
-          } else {
-            delete keys[op.providerId]
-            delete plainKeys[op.providerId]
-          }
+        // 空串与省略都表示「这次不写密钥」，绝不把空值当成删除。
+        const bindKey = (op.apiKey ?? '').trim()
+        if (bindKey.length > 0) {
+          keys[op.providerId] = await this.crypto.encrypt(bindKey)
+          plainKeys[op.providerId] = bindKey
           keyChanged = true
         }
         break
@@ -795,15 +823,18 @@ export class ModelSettingsService {
         break
       }
       case 'save_key': {
-        // 从磁盘恢复的卡片已被剔除 apiKey；undefined 表示不改动，绝不误清除密钥。
-        if (op.apiKey === undefined) break
-        if (op.apiKey !== null && op.apiKey.length > 0) {
-          keys[op.providerId] = await this.crypto.encrypt(op.apiKey)
-          plainKeys[op.providerId] = op.apiKey
-        } else {
-          delete keys[op.providerId]
-          delete plainKeys[op.providerId]
-        }
+        // 从磁盘恢复的卡片已被剔除 apiKey；undefined 表示不改动。
+        // 空串同样表示「不修改」：删除必须显式调用 remove_key。
+        const savedKey = (op.apiKey ?? '').trim()
+        if (savedKey.length === 0) break
+        keys[op.providerId] = await this.crypto.encrypt(savedKey)
+        plainKeys[op.providerId] = savedKey
+        keyChanged = true
+        break
+      }
+      case 'remove_key': {
+        delete keys[op.providerId]
+        delete plainKeys[op.providerId]
         keyChanged = true
         break
       }
@@ -857,7 +888,11 @@ export class ModelSettingsService {
           : `已取消「${bot?.name ?? op.botId}」的模型覆盖。`
       }
       case 'save_key':
-        return `已${op.apiKey && op.apiKey.length > 0 ? '保存' : '清除'}「${this.providerName(op.providerId)}」的密钥。`
+        return !this.isBlankKey(op.apiKey)
+          ? `已保存「${this.providerName(op.providerId)}」的密钥。`
+          : `「${this.providerName(op.providerId)}」的密钥保持不变（空值不会删除密钥）。`
+      case 'remove_key':
+        return `已移除「${this.providerName(op.providerId)}」的密钥；要恢复请重新填写。`
       case 'remove_provider':
         return `已移除「${this.providerName(op.providerId)}」的绑定。`
     }
@@ -929,10 +964,11 @@ export class ModelSettingsService {
     }
 
     for (const [providerId, key] of Object.entries(input.apiKeys ?? {})) {
-      if (key === null || key === undefined) continue
+      // 空串与 null 都表示不改动；删除只能走显式 remove_key。
+      if (key === null || key === undefined || key.length === 0) continue
       // 只写布尔状态，绝不把密钥字符串放进任何可见字段。
       const before = current.keyConfigured[providerId] ? '已配置' : '未配置'
-      const after = key.length === 0 ? '未配置' : '已配置'
+      const after = '已配置'
       if (before !== after) {
         changes.push({ label: `${providerName(providerId)} 密钥`, before, after })
       }
@@ -962,14 +998,10 @@ export class ModelSettingsService {
     let keyChanges = 0
     if (input.apiKeys) {
       for (const [providerId, key] of Object.entries(input.apiKeys)) {
-        if (key === null || key === undefined) continue
-        if (key.length === 0) {
-          delete keys[providerId]
-          delete plainKeys[providerId]
-        } else {
-          keys[providerId] = await this.crypto.encrypt(key)
-          plainKeys[providerId] = key
-        }
+        // 空串 = 不修改：旧入口同样不得把空值当删除。
+        if (key === null || key === undefined || key.length === 0) continue
+        keys[providerId] = await this.crypto.encrypt(key)
+        plainKeys[providerId] = key
         keyChanges += 1
       }
     }

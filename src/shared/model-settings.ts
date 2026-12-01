@@ -88,8 +88,13 @@ export type ModelSettingsOperation =
   | { kind: 'set_preselected'; providerId: string; preselected: string[] }
   | { kind: 'set_default'; providerId: string; modelId: string }
   | { kind: 'set_override'; botId: string; ref: ModelRef | null }
-  /** apiKey 为字符串表示设置（空串即清除），null 表示清除；省略字段表示不改动（用于恢复的卡片）。 */
+  /**
+   * 保存密钥。空串与省略字段都表示「不修改」（与占位提示「已配置，填写则替换」一致）；
+   * 删除密钥必须显式走 remove_key，不会被空值静默触发。
+   */
   | { kind: 'save_key'; providerId: string; apiKey?: string | null }
+  /** 显式移除 Raya 保存的这家供应商密钥；没有密钥时校验直接拒绝。 */
+  | { kind: 'remove_key'; providerId: string }
   | { kind: 'remove_provider'; providerId: string }
 
 /** 界面 / Main bot 共用的待确认载荷；密钥只在内存中随载荷流转。 */
@@ -100,7 +105,7 @@ export interface ModelSettingsInput {
   defaultModelId: string
   /** botId -> 覆盖；null 表示取消该 bot 的覆盖。 */
   overrides: Record<string, ModelRef | null>
-  /** providerId -> 密钥；null 表示不改动，空串表示清除。仅在内存里存在。 */
+  /** providerId -> 密钥；null 与空串都表示不改动（删除请用 remove_key）。仅在内存里存在。 */
   apiKeys?: Record<string, string | null>
   /** 新交互的操作列表；存在时优先走操作路径。旧卡片没有这个字段。 */
   operations?: ModelSettingsOperation[]
