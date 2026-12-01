@@ -408,6 +408,14 @@ export function ChatPanel({
   }, [session.messages, isSystem, isChief, proposals, taskEvents, tasks, chiefBotId, organizationId, conversationId])
 
   const hasVisibleContent = timeline.some((item) => item.kind !== 'day')
+  // 失败时 runtime 既写入持久 system 消息又设置 session.error：同一文案只展示一次。
+  const persistentErrorTexts = new Set(
+    session.messages
+      .filter((message) => message.role === 'system' && message.status === 'error')
+      .map((message) => message.text.trim())
+  )
+  const sessionErrorText = session.error?.trim() ?? ''
+  const showSessionError = sessionErrorText.length > 0 && !persistentErrorTexts.has(sessionErrorText)
   const starters = isSystem
     ? isAppDev
       ? APP_DEV_STARTERS
@@ -643,7 +651,11 @@ export function ChatPanel({
                 )
               })}
 
-              {session.error ? <div className="hint-line is-error">{session.error}</div> : null}
+              {showSessionError ? (
+                <div className="hint-line is-error" data-session-error>
+                  {session.error}
+                </div>
+              ) : null}
               {commandError ? <div className="hint-line is-error">{commandError}</div> : null}
               {isReadOnly ? <div className="hint-line">{session.readOnlyReason}</div> : null}
             </div>
