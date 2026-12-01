@@ -68,6 +68,16 @@ export interface ChatGetStateRequest {
   conversationId: string
 }
 
+/**
+ * 显式用户导航：只有这个请求会写「上次活动会话」。
+ * 侧栏预览、启动预热、后台读取一律不写 —— 否则多会话时会被最后返回的预览抢走。
+ */
+export interface ChatSetActiveRequest {
+  type: 'chat-set-active'
+  requestId: string
+  conversationId: string
+}
+
 export interface ChatSendRequest {
   type: 'chat-send'
   requestId: string
@@ -229,6 +239,7 @@ export interface RuntimeCloseRequest {
 export type MainToRuntimeMessage =
   | PingRequest
   | ChatGetStateRequest
+  | ChatSetActiveRequest
   | ChatSendRequest
   | ChatCancelRequest
   | ChatNewRequest
@@ -266,7 +277,7 @@ export interface ChatDeltaMessage {
   delta: string
 }
 
-/** 对 chat-get-state / chat-send / chat-cancel / chat-new 的统一应答。 */
+/** 对 chat-get-state / chat-send / chat-cancel / chat-new / chat-set-active 的统一应答。 */
 export interface ChatAckMessage {
   type: 'chat-ack'
   requestId: string

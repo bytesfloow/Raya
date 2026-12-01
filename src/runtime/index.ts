@@ -336,13 +336,23 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
 
     case 'chat-get-state': {
       try {
+        // 注意：读状态不等于用户打开了会话。这里**不写**活动会话，
+        // 否则侧栏为每条会话拉预览时会把「上次会话」覆盖成最后返回的那条。
         const state = await requireManager().getState(message.conversationId)
-        // 打开任务会话 = 明确的用户选择；团队 Chief 在启动时也会被读一次，
-        // 不参与记录，避免重启时把上次的任务会话覆盖成 Chief。
+        postChatAck(message.requestId, true, state)
+      } catch (error) {
+        postChatAck(message.requestId, false, undefined, errorText(error))
+      }
+      return
+    }
+
+    case 'chat-set-active': {
+      try {
+        // 显式导航（界面真正打开了这条会话）：只有这里记录「上次活动会话」。
         if (recordActiveConversation(requireRepo(), message.conversationId)) {
           emitSnapshot()
         }
-        postChatAck(message.requestId, true, state)
+        postChatAck(message.requestId, true)
       } catch (error) {
         postChatAck(message.requestId, false, undefined, errorText(error))
       }

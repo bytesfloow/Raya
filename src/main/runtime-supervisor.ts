@@ -271,6 +271,21 @@ export class RuntimeSupervisor {
     }
   }
 
+  /**
+   * 显式导航：用户真的打开了这条会话，才记成「上次活动会话」。
+   * 这是 fire-and-forget：记不住也不应该阻塞界面，失败只记录日志。
+   */
+  markActiveConversation(conversationId: string): void {
+    if (!this.child) return
+    void this.request<ChatAckMessage>(
+      { type: 'chat-set-active', requestId: randomUUID(), conversationId },
+      '记录当前会话',
+      3_000
+    ).catch((error: unknown) => {
+      console.warn('[raya:main] mark active conversation failed', error)
+    })
+  }
+
   async sendChatMessage(conversationId: string, text: string): Promise<ChatSessionState> {
     const ack = await this.request<ChatAckMessage>(
       { type: 'chat-send', requestId: randomUUID(), conversationId, text },

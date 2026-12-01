@@ -32,6 +32,8 @@ export const IPC_CHANNELS = {
   runtimeHealthChanged: 'runtime:health-changed',
   appGetInfo: 'app:get-info',
   chatGetState: 'chat:get-state',
+  /** 显式导航（打开某条会话）：唯一会写「上次活动会话」的入口。 */
+  chatSetActive: 'chat:set-active',
   chatSend: 'chat:send',
   chatCancel: 'chat:cancel',
   chatNew: 'chat:new',
@@ -104,6 +106,8 @@ export interface RayaApi {
   }
   chat: {
     getState: (conversationId: string) => Promise<ChatSessionState>
+    /** 用户打开某条会话时调用；后台预览与启动预热一律不调。 */
+    setActive: (conversationId: string) => Promise<void>
     send: (conversationId: string, text: string) => Promise<ChatSessionState>
     cancel: (conversationId: string) => Promise<ChatSessionState>
     newConversation: (conversationId: string) => Promise<ChatSessionState>

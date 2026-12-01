@@ -210,6 +210,10 @@ export function ChatPanel({
       setSession((current) => applyDelta(current, event))
     })
 
+    // 界面真的打开了这条会话 = 用户的显式导航：只有这里写「上次活动会话」。
+    // 侧栏预览 / 后台预热一律不调 setActive，否则多会话时会被最后返回的预览抢走。
+    if (!uncreatedActive) void api.chat.setActive(conversationId).catch(() => undefined)
+
     void api.chat
       .getState(conversationId)
       .then((next) => {

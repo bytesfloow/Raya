@@ -29,6 +29,9 @@ const api: RayaApi = {
   chat: {
     getState: (conversationId) =>
       ipcRenderer.invoke(IPC_CHANNELS.chatGetState, conversationId) as Promise<ChatSessionState>,
+    setActive: async (conversationId) => {
+      await ipcRenderer.invoke(IPC_CHANNELS.chatSetActive, conversationId)
+    },
     send: (conversationId, text) =>
       ipcRenderer.invoke(IPC_CHANNELS.chatSend, conversationId, text) as Promise<ChatSessionState>,
     cancel: (conversationId) =>
