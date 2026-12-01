@@ -89,6 +89,8 @@ function describeOrganizations(repo: OrganizationRepository): Record<string, unk
 export interface OrganizationToolOptions {
   repo: OrganizationRepository
   proposals: ProposalService
+  /** 当前会话 id：任务会话（task:<id>）用于「同一任务同一变更只出一次卡」的幂等。 */
+  conversationId: string
 }
 
 /* --------------------------------- 参数读取 --------------------------------- */
@@ -133,10 +135,11 @@ function draftListParam(
 
 async function propose(
   proposals: ProposalService,
+  conversationId: string,
   payload: ProposalPayload,
   signal?: AbortSignal
 ): Promise<ProposalOutcome> {
-  const outcome = await proposals.propose(payload, signal)
+  const outcome = await proposals.propose(payload, signal, conversationId)
   return {
     status: outcome.status,
     proposalId: outcome.proposal.id,
@@ -176,7 +179,8 @@ function readOrganizationTool(repo: OrganizationRepository): unknown {
 
 function manageBotTool(
   repo: OrganizationRepository,
-  proposals: ProposalService
+  proposals: ProposalService,
+  conversationId: string
 ): unknown {
   return {
     name: 'manage_bot',
@@ -252,7 +256,7 @@ function manageBotTool(
                 : resolveOrganization(repo, team).id
           }
           return proposalOutcomeResult(
-            await propose(proposals, { kind: 'create_bot', input }, signal)
+            await propose(proposals, conversationId, { kind: 'create_bot', input }, signal)
           )
         }
 
@@ -285,7 +289,7 @@ function manageBotTool(
           if (unassigned) input.organizationId = null
           else if (team !== undefined) input.organizationId = resolveOrganization(repo, team).id
           return proposalOutcomeResult(
-            await propose(proposals, { kind: 'update_bot', input }, signal)
+            await propose(proposals, conversationId, { kind: 'update_bot', input }, signal)
           )
         }
 
@@ -294,7 +298,7 @@ function manageBotTool(
           reason: textParam(params, 'reason')
         }
         return proposalOutcomeResult(
-          await propose(proposals, { kind: 'delete_bot', input }, signal)
+          await propose(proposals, conversationId, { kind: 'delete_bot', input }, signal)
         )
       } catch (error) {
         return toolFailure('管理 bot', target, error)
@@ -305,7 +309,8 @@ function manageBotTool(
 
 function manageTeamTool(
   repo: OrganizationRepository,
-  proposals: ProposalService
+  proposals: ProposalService,
+  conversationId: string
 ): unknown {
   return {
     name: 'manage_team',
@@ -419,7 +424,7 @@ function manageTeamTool(
             input.existingMemberBotIds = existingMembers.map((ref) => resolveBot(repo, ref).id)
           }
           return proposalOutcomeResult(
-            await propose(proposals, { kind: 'create_organization', input }, signal)
+            await propose(proposals, conversationId, { kind: 'create_organization', input }, signal)
           )
         }
 
@@ -455,7 +460,7 @@ function manageTeamTool(
             input.removeMemberBotIds = removeMembers.map((ref) => resolveBot(repo, ref).id)
           }
           return proposalOutcomeResult(
-            await propose(proposals, { kind: 'update_organization', input }, signal)
+            await propose(proposals, conversationId, { kind: 'update_organization', input }, signal)
           )
         }
 
@@ -470,13 +475,13 @@ function manageTeamTool(
             name: textParam(params, 'name') ?? `${organization.name}（副本）`
           }
           return proposalOutcomeResult(
-            await propose(proposals, { kind: 'copy_organization', input }, signal)
+            await propose(proposals, conversationId, { kind: 'copy_organization', input }, signal)
           )
         }
 
         const input: DeleteOrganizationInput = { organizationId: organization.id }
         return proposalOutcomeResult(
-          await propose(proposals, { kind: 'delete_organization', input }, signal)
+          await propose(proposals, conversationId, { kind: 'delete_organization', input }, signal)
         )
       } catch (error) {
         return toolFailure('管理团队', target, error)
@@ -487,7 +492,8 @@ function manageTeamTool(
 
 function manageMemberTool(
   repo: OrganizationRepository,
-  proposals: ProposalService
+  proposals: ProposalService,
+  conversationId: string
 ): unknown {
   return {
     name: 'manage_member',
@@ -532,7 +538,7 @@ function manageMemberTool(
         if (action === 'delete') {
           const input: DeleteMemberInput = { botId: bot.id, reason: textParam(params, 'reason') }
           return proposalOutcomeResult(
-            await propose(proposals, { kind: 'delete_member', input }, signal)
+            await propose(proposals, conversationId, { kind: 'delete_member', input }, signal)
           )
         }
 
@@ -541,7 +547,7 @@ function manageMemberTool(
         if (action === 'move') {
           const input: MoveMemberInput = { botId: bot.id, toOrganizationId: organization.id }
           return proposalOutcomeResult(
-            await propose(proposals, { kind: 'move_member', input }, signal)
+            await propose(proposals, conversationId, { kind: 'move_member', input }, signal)
           )
         }
 
@@ -551,7 +557,7 @@ function manageMemberTool(
           name: requiredText(params, 'name', '新成员名称')
         }
         return proposalOutcomeResult(
-          await propose(proposals, { kind: 'copy_member', input }, signal)
+          await propose(proposals, conversationId, { kind: 'copy_member', input }, signal)
         )
       } catch (error) {
         return toolFailure('管理团队成员', target, error)
@@ -561,11 +567,11 @@ function manageMemberTool(
 }
 
 export function createOrganizationTools(options: OrganizationToolOptions): unknown[] {
-  const { repo, proposals } = options
+  const { repo, proposals, conversationId } = options
   return [
     readOrganizationTool(repo),
-    manageBotTool(repo, proposals),
-    manageTeamTool(repo, proposals),
-    manageMemberTool(repo, proposals)
+    manageBotTool(repo, proposals, conversationId),
+    manageTeamTool(repo, proposals, conversationId),
+    manageMemberTool(repo, proposals, conversationId)
   ]
 }

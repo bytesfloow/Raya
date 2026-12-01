@@ -87,7 +87,11 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
     case 'org_admin':
       return [
         ...computerTools,
-        ...createOrganizationTools({ repo: services.repo, proposals: services.proposals }),
+        ...createOrganizationTools({
+          repo: services.repo,
+          proposals: services.proposals,
+          conversationId: identity.conversationId
+        }),
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
         ...customAppTools
       ]

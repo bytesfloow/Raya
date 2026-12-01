@@ -6,7 +6,7 @@
  * 并把结果返回给模型。
  */
 import { randomUUID } from 'node:crypto'
-import { MAIN_CONVERSATION_ID } from '../../shared/chat'
+import { MAIN_CONVERSATION_ID, isTaskConversationId } from '../../shared/chat'
 import type {
   BotRecord,
   CopyMemberInput,
@@ -77,6 +77,46 @@ interface PendingProposal {
   settled: boolean
   restored: boolean
   detachAbort: (() => void) | null
+}
+
+/** 稳定序列化：键顺序不同但语义相同的载荷要命中同一个幂等键。 */
+function stablePayloadKey(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stablePayloadKey).join(',')}]`
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${stablePayloadKey(record[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+/**
+ * 同一任务的同一变更此前被待确认卡片拦下：旧卡处理完、同一任务再次投递时不再自动出卡。
+ * code 是稳定错误码，会出现在工具结果的 details.error 里。
+ *
+ * 用户拒绝（rejected）不在此列：拒绝后用户可以明确要求重做，属于新的用户决策。
+ */
+export class ProposalAttemptBlockedError extends Error {
+  readonly code = 'proposal_attempt_blocked'
+
+  constructor(readonly previous: { id: string; title: string }) {
+    super(
+      `本次任务提交的变更此前已被待确认卡片「${previous.title}」（${previous.id}）拦下，不再自动出卡。请先在确认面板处理那张卡片；如需重做，请由用户重新发起任务。`
+    )
+    this.name = 'ProposalAttemptBlockedError'
+  }
+}
+
+/** 同一任务的同一变更已经生效过：不重复出卡，也不重复执行。 */
+export class ProposalAlreadyAppliedError extends Error {
+  readonly code = 'proposal_already_applied'
+
+  constructor(readonly proposalId: string) {
+    super(`本次任务的同一变更已经生效（${proposalId}），不会重复出卡或重复执行。`)
+    this.name = 'ProposalAlreadyAppliedError'
+  }
 }
 
 const PROPOSAL_KINDS = new Set<ProposalPayload['kind']>([
@@ -204,6 +244,14 @@ export class ProposalService {
    * model_settings 的密钥在落盘时已被剔除，重启后不再列入可重试。
    */
   private readonly retryable = new Map<string, ProposalPayload>()
+  /**
+   * 被待确认卡片拦下过的任务会话。用来打断
+   * 「被 pending 拦下 → 旧卡处理 → 同一任务再次投递 → 又出一张卡」的幽灵链：
+   * 该任务不再自动出卡，重做必须由用户重新发起（新任务会话）。
+   */
+  private readonly blockedTasks = new Map<string, { id: string; title: string }>()
+  /** 任务会话 + 变更载荷的幂等键：同一任务同一变更只成功出卡一次。 */
+  private readonly appliedChanges = new Map<string, string>()
 
   constructor(
     private readonly repo: OrganizationRepository,
@@ -257,12 +305,55 @@ export class ProposalService {
     return cloneProposal(this.createPending(payload, UI_PROPOSAL_CONVERSATION_ID).view)
   }
 
+  private changeKey(conversationId: string, payload: ProposalPayload): string {
+    // 幂等键只在内存里用；模型设置载荷先剔除密钥，避免明文进堆上的长字符串。
+    const safePayload: ProposalPayload =
+      payload.kind === 'model_settings'
+        ? { ...payload, input: stripModelSettingKeys(payload.input) }
+        : payload
+    return `${conversationId}\u0000${stablePayloadKey(safePayload)}`
+  }
+
+  /** 只有在任务会话里才做幂等：界面纸面确认与 Main 对话仍可重新发起。 */
+  private rememberBlocked(
+    conversationId: string,
+    pending: { id: string; title: string }
+  ): void {
+    if (!isTaskConversationId(conversationId)) return
+    if (!this.blockedTasks.has(conversationId)) {
+      this.blockedTasks.set(conversationId, { id: pending.id, title: pending.title })
+    }
+  }
+
+  private rememberApplied(
+    conversationId: string,
+    payload: ProposalPayload,
+    proposalId: string
+  ): void {
+    if (!isTaskConversationId(conversationId)) return
+    this.appliedChanges.set(this.changeKey(conversationId, payload), proposalId)
+  }
+
+  private assertTaskAttemptAllowed(conversationId: string, payload: ProposalPayload): void {
+    if (!isTaskConversationId(conversationId)) return
+    const blocked = this.blockedTasks.get(conversationId)
+    if (blocked) throw new ProposalAttemptBlockedError(blocked)
+    const applied = this.appliedChanges.get(this.changeKey(conversationId, payload))
+    if (applied) throw new ProposalAlreadyAppliedError(applied)
+  }
+
   private createPending(payload: ProposalPayload, conversationId: string): PendingProposal {
+    this.assertTaskAttemptAllowed(conversationId, payload)
     if (this.pending.size > 0) {
       const existing = Array.from(this.pending.values())[0]
       console.warn(
         `[raya:org] propose rejected: pending exists id=${existing.view.id} title=${existing.view.title} incoming kind=${payload.kind}`
       )
+      // 该任务被 pending 拦下：槽位释放后重新投递也不再自动出卡。
+      this.rememberBlocked(conversationId, {
+        id: existing.view.id,
+        title: existing.view.title
+      })
       // 不排队、不延迟重试：立即以结构化错误返回当前 pending 的标题，调用方据此提示去处理。
       throw new ProposalConflictError({ id: existing.view.id, title: existing.view.title })
     }
@@ -318,6 +409,7 @@ export class ProposalService {
       view.resultText = resultText
       view.retryable = false
       this.retryable.delete(view.id)
+      this.rememberApplied(entry.view.conversationId, entry.payload, view.id)
       this.persistSafely(view, entry.payload)
       this.recent.unshift(view)
       this.emitSnapshot()
@@ -539,6 +631,11 @@ export class ProposalService {
     const settled: ProposalView[] = []
     for (const record of records) {
       const view = viewFromRecord(record)
+      // 重启后仍要拦住「同一任务重复投递同一变更」：已生效的尝试从库里重建。
+      if (record.status === 'applied') {
+        const payload = parsePayload(record.payloadJson)
+        if (payload) this.rememberApplied(record.conversationId, payload, record.id)
+      }
       if (record.status !== 'pending') {
         // 失败卡可以重试：只在内存里恢复可重试载荷；模型设置的密钥已在落盘时剔除，
         // 重启后不再列入可重试，避免用残缺载荷重新执行。
