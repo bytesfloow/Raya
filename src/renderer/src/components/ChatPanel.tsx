@@ -664,6 +664,11 @@ export function ChatPanel({
           )}
 
           <div className="composer">
+            {uncreatedActive && session.statusText ? (
+              <div className="draft-notice" data-uncreated-notice>
+                {session.statusText}
+              </div>
+            ) : null}
             <div className="box">
               <textarea
                 ref={textareaRef}

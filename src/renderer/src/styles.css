@@ -1401,6 +1401,14 @@ button.system-task-line:hover {
   margin-top: 8px;
 }
 
+/* 草稿窗口（尚未创建会话）的说明，紧贴在输入框上方。 */
+.draft-notice {
+  max-width: 720px;
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
 /* Task drawer */
 .drawer {
   width: 280px;
