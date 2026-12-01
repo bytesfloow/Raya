@@ -477,6 +477,8 @@ async function main(): Promise<void> {
     }) as Array<{ name: string; parameters?: unknown }>
     const residentNames = resident.map((item) => item.name)
     const expectedNames = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image', 'run_raya_cli']
+    const organizationNames = ['read_organization', 'manage_bot', 'manage_team', 'manage_member']
+    const mainNames = [...expectedNames.slice(0, 5), ...organizationNames, 'run_raya_cli']
     const oldNames = [
       'raya_run_command',
       'raya_dispatch_task',
@@ -590,18 +592,21 @@ async function main(): Promise<void> {
     const taskService = (manager as any).services.get(userTask.task.conversationId)
     const wiring = {
       main: {
+        expected: mainNames,
         toolNames: (mainService as any).toolNames,
         customTools: ((mainService as any).customTools as Array<{ name: string }>).map((item) => item.name),
         promptHasShortCatalog: (mainService as any).systemPrompt.includes('可用应用'),
         promptHasEchoApp: (mainService as any).systemPrompt.includes('echo-app')
       },
       chief: {
+        expected: expectedNames,
         toolNames: (chiefService as any).toolNames,
         customTools: ((chiefService as any).customTools as Array<{ name: string }>).map((item) => item.name),
         promptHasShortCatalog: (chiefService as any).systemPrompt.includes('可用应用'),
         promptHasEchoApp: (chiefService as any).systemPrompt.includes('echo-app')
       },
       task: {
+        expected: expectedNames,
         toolNames: (taskService as any).toolNames,
         customTools: ((taskService as any).customTools as Array<{ name: string }>).map((item) => item.name),
         promptHasShortCatalog: (taskService as any).systemPrompt.includes('可用应用')
@@ -609,8 +614,8 @@ async function main(): Promise<void> {
     }
     const wiringOk = Object.values(wiring).every(
       (entry) =>
-        JSON.stringify(entry.toolNames) === JSON.stringify(expectedNames) &&
-        JSON.stringify(entry.customTools) === JSON.stringify(expectedNames) &&
+        JSON.stringify(entry.toolNames) === JSON.stringify(entry.expected) &&
+        JSON.stringify(entry.customTools) === JSON.stringify(entry.expected) &&
         entry.promptHasShortCatalog
     )
     record(

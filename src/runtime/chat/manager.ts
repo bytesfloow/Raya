@@ -40,8 +40,7 @@ import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
 import { createToolsForRole, toolNamesForRole } from '../computer/toolset'
-import type { RayaToolRole } from '../computer/toolset'
-import type { RayaCliIdentity, RayaCliServices } from '../apps/types'
+import type { RayaBotRole, RayaCliIdentity, RayaCliServices } from '../apps/types'
 import type { CustomAppService } from '../apps/custom'
 import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
 import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
@@ -454,7 +453,7 @@ export class ConversationManager {
   }
 
   private toolsForRole(
-    role: RayaToolRole,
+    role: RayaBotRole,
     workspaceDir: string,
     access: 'readwrite' | 'readonly',
     identity: RayaCliIdentity
