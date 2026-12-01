@@ -1908,12 +1908,22 @@ button.system-task-line:hover {
   margin-top: 20px;
 }
 
-.app-toast {
+.app-toast-stack {
   position: fixed;
   right: 24px;
-  bottom: 24px;
   z-index: 50;
-  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 48px));
+  /* 容器本身不接纳点击，只有单条通知可点，避免空区域挡住界面。 */
+  pointer-events: none;
+}
+
+.app-toast {
+  max-width: 100%;
+  pointer-events: auto;
   background: var(--bg-elev);
   border: 1px solid var(--line-strong);
   border-radius: 10px;
