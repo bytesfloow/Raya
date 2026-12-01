@@ -36,6 +36,11 @@ interface SettingsPageProps {
   onRequestClose: () => void
 }
 
+/** 没有可用密钥的模型：标注出来并禁止选中，避免把默认模型指向必然失败的供应商。 */
+function candidateLabel(item: ModelSettingsView['candidates'][number]): string {
+  return item.available ? item.label : `${item.label}（密钥未配置）`
+}
+
 function summaryOf(names: string[]): string {
   if (!names.length) return '尚未预选模型'
   if (names.length <= 3) return `预选 ${names.join('、')}`
@@ -437,7 +442,7 @@ export function SettingsPage({
     category === 'apps'
       ? 'apps'
       : category === 'models'
-        ? candidates.length
+        ? candidates.some((item) => item.available)
           ? 'models'
           : 'models-empty'
         : `providers-${providerView}`
@@ -874,12 +879,26 @@ export function SettingsPage({
                       onChange={(event) => void setDefault(event.target.value)}
                     >
                       {candidates.map((item) => (
-                        <option key={`${item.providerId}|${item.modelId}`} value={encodeModelRef(item)}>
-                          {item.label}
+                        <option
+                          key={`${item.providerId}|${item.modelId}`}
+                          value={encodeModelRef(item)}
+                          disabled={!item.available}
+                        >
+                          {candidateLabel(item)}
                         </option>
                       ))}
                     </select>
                   </label>
+                  {settings?.defaultAvailable === false ? (
+                    <p className="settings-hint" data-settings-default-unavailable>
+                      当前默认模型现在不可用：这家供应商还没有可用的密钥。请先在「供应商」里填写密钥后再选择。
+                    </p>
+                  ) : null}
+                  {candidates.some((item) => !item.available) ? (
+                    <p className="settings-hint" data-settings-models-unavailable>
+                      标有「密钥未配置」的模型暂时不能选；在「供应商」里填好密钥后即可选择。
+                    </p>
+                  ) : null}
                 </div>
                 <div className="set-section">
                   <h3>按 bot 覆盖</h3>
@@ -908,8 +927,9 @@ export function SettingsPage({
                                 <option
                                   key={`${item.providerId}|${item.modelId}`}
                                   value={encodeModelRef(item)}
+                                  disabled={!item.available}
                                 >
-                                  {item.label}
+                                  {candidateLabel(item)}
                                 </option>
                               ))}
                             </select>
@@ -928,7 +948,9 @@ export function SettingsPage({
               <div className="settings-inner empty-state">
                 <h2>还没有可用的模型</h2>
                 <p className="settings-lead">
-                  先在「供应商」里绑定服务商，并勾选要用的模型。没有预选的模型时，这里不会列出全部目录。
+                  {candidates.length
+                    ? '已绑定的供应商还没有可用密钥，配置后这里会出现可选模型。先在「供应商」里填写密钥。'
+                    : '先在「供应商」里绑定服务商，并勾选要用的模型。没有预选的模型时，这里不会列出全部目录。'}
                 </p>
                 <div className="set-actions">
                   <button
