@@ -149,6 +149,26 @@ async function clearLeftovers() {
   }
 }
 
+async function waitForCurrentOrganization(organizationId, timeoutMs = 5000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    const current = await evaluate(
+      `(async () => (await window.raya.org.getSnapshot()).currentOrganizationId)()`
+    )
+    if (current === organizationId) return true
+    await sleep(50)
+  }
+  return false
+}
+
+async function currentSessionOrganizationId(conversationId) {
+  return evaluate(`(async () => {
+    const snapshot = await window.raya.org.getSnapshot()
+    const taskId = ${JSON.stringify(String(conversationId))}.replace(/^task:/, '')
+    return (snapshot.tasks || []).find((task) => task.id === taskId)?.organizationId ?? null
+  })()`)
+}
+
 function uiState() {
   return evaluate(`(() => {
     const el = document.querySelector('[data-chat-phase]')
@@ -164,6 +184,7 @@ function uiState() {
 }
 
 const teams = await evaluate(`(() => [...document.querySelectorAll('[data-team-card]')].map((card) => ({
+  id: card.dataset.orgId,
   name: card.dataset.orgName,
   current: card.classList.contains('is-current'),
   members: [...card.querySelectorAll('[data-member-bot]')].map((bot) => bot.dataset.memberBot)
@@ -182,8 +203,17 @@ for (const team of teams) {
     const selector = `[data-team-card][data-org-name=${JSON.stringify(team.name)}] [data-member-bot=${JSON.stringify(member)}]`
     const box = await clickSelector(selector)
     const state = await uiState()
-    const step = { team: team.name, member, click: box, state }
+    const switched = await waitForCurrentOrganization(team.id)
+    const currentTeamName = await evaluate(
+      `document.querySelector('[data-team-card][aria-current=true]')?.dataset.orgName ?? null`
+    )
+    const step = { team: team.name, teamId: team.id, member, click: box, state, switched, currentTeamName }
     report.steps.push(step)
+    check(
+      `avatar-switches-to-team:${team.name}/${member}`,
+      switched && currentTeamName === team.name,
+      `expected=${team.name} current=${currentTeamName}`
+    )
     check(
       `avatar-opens-draft:${team.name}/${member}`,
       state.uncreated === 'true' &&
@@ -231,6 +261,13 @@ if (sendEnabled) {
       'draft-send-does-not-touch-main',
       afterSend.conversationId !== 'main' && afterSend.messageCount > 0,
       `cid=${afterSend.conversationId} msgs=${afterSend.messageCount}`
+    )
+    const taskOrganizationId = await currentSessionOrganizationId(afterSend.conversationId)
+    report.send.taskOrganizationId = taskOrganizationId
+    check(
+      'draft-send-belongs-to-the-avatar-team',
+      taskOrganizationId === firstTeam.id,
+      `taskOrg=${taskOrganizationId} team=${firstTeam.id}`
     )
 
     await clearLeftovers()

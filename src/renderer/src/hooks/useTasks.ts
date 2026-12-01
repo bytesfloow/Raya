@@ -40,7 +40,7 @@ export interface TasksState {
   taskConversationLoading: string | null
   openTask: (task: TaskView) => void
   startTask: (input: StartTaskInput) => Promise<TaskStartResult | null>
-  pickDirectBot: (bot: BotRecord) => void
+  pickDirectBot: (bot: BotRecord) => Promise<void>
   sendDraft: (draft: DraftDirectView, text: string) => Promise<void>
   archiveTask: (task: TaskView, openDetail?: boolean) => Promise<void>
   requestDelete: (task: TaskView) => void
@@ -121,13 +121,26 @@ export function useTasks({
    * 每次点击都用一个全新的本地 draftId，因此即使该成员已有旧会话，也总是新窗口。
    */
   const pickDirectBot = useCallback(
-    (bot: BotRecord): void => {
+    async (bot: BotRecord): Promise<void> => {
       if (!snapshot) return
       const organizationId = bot.organizationId ?? snapshot.currentOrganizationId
       if (!organizationId) return
-      draftSeqRef.current += 1
       setActionError(null)
       setTaskError(null)
+      // 点头像等同于点这位成员：先切到它所属团队，否则草稿会落在当前团队之外，
+      // 侧栏看不到这条会话，消息归属也和用户眼前的团队不一致。
+      if (organizationId !== snapshot.currentOrganizationId) {
+        try {
+          const next = await window.raya.org.setCurrentOrganization(organizationId)
+          setSnapshot(next)
+        } catch (error) {
+          setActionError(
+            `切换到「${bot.name}」所在团队失败：${humanizeIpcError(error)}`
+          )
+          return
+        }
+      }
+      draftSeqRef.current += 1
       closeArchive()
       setActiveView({
         kind: 'draft',
@@ -139,7 +152,7 @@ export function useTasks({
         botInitials: bot.initials
       })
     },
-    [closeArchive, setActionError, setActiveView, snapshot]
+    [closeArchive, setActionError, setActiveView, setSnapshot, snapshot]
   )
 
   /** 草稿窗口里真正发出第一条消息时，才创建正式会话并把界面切到它。 */
