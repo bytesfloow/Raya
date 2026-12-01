@@ -1,12 +1,24 @@
 /**
- * 按角色装配常驻工具：电脑操作工具 + 组织管理工具（仅 main）+ 任务工具（chief / worker）+ CLI 执行器（main / app_dev）。
+ * 按角色装配常驻工具：电脑操作工具 + 组织管理工具（main）+ 应用 / 模型工具 + 任务工具（chief / worker）。
+ *
+ * 没有任何角色再暴露命令行执行器；应用与模型能力全部由各自角色的工具承担。
  */
 import { COMPUTER_TOOL_NAMES, createComputerTools } from './tools'
-import { RUN_RAYA_CLI_TOOL_NAME, createRunRayaCliTool } from '../apps/tool'
 import {
   ORGANIZATION_TOOL_NAMES,
   createOrganizationTools
 } from '../agent-tools/organization'
+import {
+  APP_DEV_APP_TOOL_NAMES,
+  MAIN_APP_TOOL_NAMES,
+  createAppDevAppTools,
+  createManageAppAccessTool,
+  createReadAppsTool
+} from '../agent-tools/apps'
+import {
+  MODEL_TOOL_NAMES,
+  createReadModelsTool
+} from '../agent-tools/models'
 import { createTaskTools, taskToolNamesForRole } from '../agent-tools/tasks'
 import type { RayaBotRole, RayaCliIdentity, RayaCliServices, RayaTaskGateway } from '../apps/types'
 
@@ -27,13 +39,21 @@ function requireTaskGateway(services: RayaCliServices): RayaTaskGateway {
 
 export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
   const { role, workspaceDir, access, cliServices, identity } = options
+  const appOptions = {
+    repo: cliServices.repo,
+    proposals: cliServices.proposals,
+    conversationId: identity.conversationId,
+    customApps: cliServices.customApps
+  }
 
   switch (role) {
     case 'main':
       return [
         ...createComputerTools({ workspaceDir, access }),
         ...createOrganizationTools({ repo: cliServices.repo, proposals: cliServices.proposals }),
-        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+        createReadAppsTool(appOptions),
+        createManageAppAccessTool(appOptions),
+        createReadModelsTool({ modelSettings: cliServices.modelSettings })
       ]
     case 'chief':
       return [
@@ -48,7 +68,8 @@ export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
     case 'app_dev':
       return [
         ...createComputerTools({ workspaceDir, access }),
-        createRunRayaCliTool(cliServices, identity, { workspaceDir })
+        createReadAppsTool(appOptions),
+        ...createAppDevAppTools(appOptions)
       ]
   }
 }
@@ -56,12 +77,17 @@ export function createToolsForRole(options: RayaToolsetOptions): unknown[] {
 export function toolNamesForRole(role: RayaBotRole): string[] {
   switch (role) {
     case 'main':
-      return [...COMPUTER_TOOL_NAMES, ...ORGANIZATION_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+      return [
+        ...COMPUTER_TOOL_NAMES,
+        ...ORGANIZATION_TOOL_NAMES,
+        ...MAIN_APP_TOOL_NAMES,
+        ...MODEL_TOOL_NAMES
+      ]
     case 'chief':
       return [...COMPUTER_TOOL_NAMES, ...taskToolNamesForRole('chief')]
     case 'worker':
       return [...COMPUTER_TOOL_NAMES, ...taskToolNamesForRole('worker')]
     case 'app_dev':
-      return [...COMPUTER_TOOL_NAMES, RUN_RAYA_CLI_TOOL_NAME]
+      return [...COMPUTER_TOOL_NAMES, ...APP_DEV_APP_TOOL_NAMES]
   }
 }

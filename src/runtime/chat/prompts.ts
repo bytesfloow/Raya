@@ -1,8 +1,8 @@
 /**
  * 团队 Chief 与任务执行者（worker）的系统提示词。
  *
- * 只注入当前 bot 已开通应用的短目录；main / app_dev 的完整命令由模型按需用 run_raya_cli 执行 -h 查询。
- * chief / worker 没有 CLI 通道，任务相关能力全部由任务工具提供。
+ * 只注入当前 bot 已开通应用的短目录；四个角色的应用 / 模型能力都由各自的常驻工具提供。
+ * chief / worker 没有命令行通道，任务相关能力全部由任务工具提供。
  * 提示词不写死具体角色名，只根据当前团队 / bot / 任务动态生成。
  */
 import type { AppCatalogEntry } from '../../shared/apps'
@@ -58,7 +58,7 @@ ${taskLines}
 - worker 不能再向其他成员下派。你看不到执行者会话的内部内容，只有他们向你汇报时你才会收到。
 
 可用应用（由 Main bot 开通，此处只作说明）：
-${renderAppCatalog(apps, { helpTool: null })}
+${renderAppCatalog(apps)}
 
 任务工具（直接调用；本窗口不提供命令行通道）：
 - dispatch_task：向本团队内除你以外的成员派发任务。必填 to / title / instructions；instructions 要写清目标、交付物与验收标准。只有确实要延续同一执行者手上的同一项工作时才传 append=true，否则新开任务会话。
@@ -133,7 +133,7 @@ ${memberLines(organization)}
 - 本会话不提供派发或归档能力。如果有人要求你把工作转派给其他成员，请明确说明你不能派发，并请对方通过团队 Chief 协调。
 
 可用应用（由 Main bot 开通，此处只作说明）：
-${renderAppCatalog(input.apps, { helpTool: null })}
+${renderAppCatalog(input.apps)}
 
 任务工具（直接调用；本窗口不提供命令行通道）：
 - report_task：本任务由 bot 派发时，用 summary 把结果、交付物位置、未完成项与风险提交给直接派发者；提交后任务状态变为 reported。归档由派发者决定，你不需要也不能替派发者归档。

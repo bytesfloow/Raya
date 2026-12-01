@@ -26,6 +26,7 @@ import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
+import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
 import type { SessionBackend } from '../src/runtime/chat/backend.ts'
 import { runRayaCli } from '../src/runtime/apps/run.ts'
 import { CustomAppService, CustomAppError } from '../src/runtime/apps/custom.ts'
@@ -682,6 +683,195 @@ async function main(): Promise<void> {
       fakeRun.exitCode === 3,
       `exit=${fakeRun.exitCode} payload=${JSON.stringify(fakeRun.payload)}`,
       { fakeRun: fakeRun.payload }
+    )
+
+    /* ------------------------- 应用域工具（角色裁剪与确认卡片） ------------------------- */
+    interface Tool {
+      name: string
+      execute: (
+        toolCallId: string,
+        params: Record<string, unknown>,
+        signal?: AbortSignal
+      ) => Promise<{ content: Array<{ text: string }>; details: Record<string, unknown>; isError?: boolean }>
+    }
+    const toolsFor = (role: 'main' | 'app_dev', identity: RayaCliIdentity): Map<string, Tool> =>
+      new Map(
+        (
+          createToolsForRole({
+            role,
+            workspaceDir: role === 'app_dev' ? APPS_ROOT : join(WORKSPACE_ROOT, 'main'),
+            access: 'readwrite',
+            cliServices: services,
+            identity
+          }) as Tool[]
+        ).map((tool) => [tool.name, tool])
+      )
+    const appDevTools = toolsFor('app_dev', appDevIdentity)
+    const mainTools = toolsFor('main', mainIdentity)
+    const toolCall = async (
+      tools: Map<string, Tool>,
+      name: string,
+      params: Record<string, unknown>,
+      decision: 'confirm' | 'reject' | null = null
+    ) => {
+      const tool = tools.get(name)
+      if (!tool) throw new Error(`工具不存在：${name}`)
+      const pendingCall = tool.execute(`call-${name}`, params)
+      let pendingKind: string | null = null
+      let pendingConversationId: string | null = null
+      if (decision) {
+        const view = await waitForPending(proposals)
+        pendingKind = view.kind
+        pendingConversationId = view.conversationId
+        if (decision === 'confirm') await proposals.confirm(view.id)
+        else await proposals.reject(view.id)
+      }
+      const result = await pendingCall
+      const text = result.content[0]?.text ?? ''
+      let data: unknown = text
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = text
+      }
+      return { result, data: data as any, pendingKind, pendingConversationId }
+    }
+    record(
+      'app-tools-role-clipped',
+      JSON.stringify([...appDevTools.keys()]) === JSON.stringify(toolNamesForRole('app_dev')) &&
+        JSON.stringify([...mainTools.keys()]) === JSON.stringify(toolNamesForRole('main')) &&
+        appDevTools.has('read_apps') &&
+        appDevTools.has('manage_app') &&
+        appDevTools.has('test_app') &&
+        !appDevTools.has('manage_app_access') &&
+        !appDevTools.has('run_raya_cli') &&
+        mainTools.has('read_apps') &&
+        mainTools.has('manage_app_access') &&
+        !mainTools.has('manage_app') &&
+        !mainTools.has('test_app') &&
+        !mainTools.has('run_raya_cli'),
+      `appDev=${[...appDevTools.keys()].join(',')} main=${[...mainTools.keys()].join(',')}`,
+      { appDevTools: [...appDevTools.keys()], mainTools: [...mainTools.keys()] }
+    )
+
+    /* ------------------------- read_apps：清单与受控目录清单 ------------------------- */
+    const toolList = await toolCall(appDevTools, 'read_apps', { action: 'list' })
+    const toolShow = await toolCall(appDevTools, 'read_apps', {
+      action: 'show',
+      app: 'weather-cli'
+    })
+    const toolShowOfficial = await toolCall(appDevTools, 'read_apps', {
+      action: 'show',
+      app: OFFICIAL_RAYA_APP_ID
+    })
+    record(
+      'read-apps-list-and-show',
+      toolList.result.isError !== true &&
+        toolShow.result.isError !== true &&
+        toolList.data.apps?.some((app: any) => app.id === 'weather-cli' && app.canDelete) &&
+        toolList.data.apps?.some((app: any) => app.id === OFFICIAL_RAYA_APP_ID && app.isSystem) &&
+        toolShow.data.controlled === true &&
+        toolShow.data.manifest?.command === 'weather-cli' &&
+        toolShowOfficial.data.isSystem === true &&
+        toolShowOfficial.data.controlled === false,
+      `list=${toolList.data.apps?.length ?? 0} showControlled=${String(toolShow.data.controlled)} officialControlled=${String(toolShowOfficial.data.controlled)}`,
+      { toolList: toolList.data, toolShow: toolShow.data, toolShowOfficial: toolShowOfficial.data }
+    )
+
+    /* ------------------------- test_app：唯一的子进程入口 ------------------------- */
+    const markerBeforeToolTest = await runMarkerCount('weather-cli')
+    const toolTest = await toolCall(appDevTools, 'test_app', {
+      app: 'weather-cli',
+      args: ['--city', '深圳']
+    })
+    const toolTestPayload = JSON.parse(toolTest.data.stdout ?? '{}')
+    const markerAfterToolTest = await runMarkerCount('weather-cli')
+    record(
+      'test-app-runs-user-code-in-controlled-dir',
+      toolTest.result.isError !== true &&
+        toolTest.data.exitCode === 0 &&
+        toolTest.data.timedOut === false &&
+        toolTest.data.truncated === false &&
+        toolTest.data.appId === 'weather-cli' &&
+        toolTest.data.command === 'weather-cli' &&
+        JSON.stringify(toolTestPayload.args) === JSON.stringify(['--city', '深圳']) &&
+        toolTestPayload.cwdIsAppDir === true &&
+        markerAfterToolTest === markerBeforeToolTest + 1,
+      `exit=${toolTest.data.exitCode} timedOut=${toolTest.data.timedOut} truncated=${toolTest.data.truncated} stdout=${toolTest.data.stdout?.slice(0, 80)}`,
+      { toolTest: toolTest.data, toolTestPayload }
+    )
+    const officialTest = await toolCall(appDevTools, 'test_app', { app: OFFICIAL_RAYA_APP_ID })
+    record(
+      'test-app-rejects-official-app',
+      officialTest.result.isError === true &&
+        officialTest.result.content[0].text.includes('官方'),
+      `isError=${officialTest.result.isError} text=${officialTest.result.content[0].text}`,
+      { officialTest: officialTest.result.details }
+    )
+
+    /* ------------------------- manage_app：新建 / 更新走确认卡片 ------------------------- */
+    await writeFixtureApp('tool-app', 'tool-app', { version: '1' })
+    const toolCreate = await toolCall(
+      appDevTools,
+      'manage_app',
+      { action: 'create', app: 'tool-app' },
+      'confirm'
+    )
+    const toolCreatedApp = repo.getApp('tool-app')
+    const toolCreatedRegistrations = repo.listAppRegistrations('tool-app')
+    record(
+      'manage-app-create-through-confirmation',
+      toolCreate.result.isError !== true &&
+        toolCreate.result.details.status === 'applied' &&
+        toolCreate.pendingKind === 'create_app' &&
+        toolCreate.pendingConversationId === APP_DEV_CONVERSATION_ID &&
+        toolCreatedApp?.entry === 'custom:tool-app' &&
+        toolCreatedRegistrations.length === 0,
+      `status=${String(toolCreate.result.details.status)} isError=${String(toolCreate.result.isError)} kind=${toolCreate.pendingKind} conversation=${String(toolCreate.pendingConversationId)} registrations=${toolCreatedRegistrations.length} app=${JSON.stringify(toolCreatedApp)}`,
+      { toolCreate: toolCreate.result.details, toolCreatedApp }
+    )
+    await writeFixtureApp('tool-app', 'tool-app', { version: '2' })
+    const toolUpdate = await toolCall(
+      appDevTools,
+      'manage_app',
+      { action: 'update', app: 'tool-app' },
+      'confirm'
+    )
+    record(
+      'manage-app-update-through-confirmation',
+      toolUpdate.result.isError !== true &&
+        toolUpdate.result.details.status === 'applied' &&
+        toolUpdate.pendingKind === 'update_app' &&
+        repo.getApp('tool-app')?.version === '2',
+      `status=${String(toolUpdate.result.details.status)} kind=${toolUpdate.pendingKind} version=${repo.getApp('tool-app')?.version}`,
+      { toolUpdate: toolUpdate.result.details }
+    )
+    await writeFixtureApp('tool-app', 'tool-app', { version: '3' })
+    const toolReject = await toolCall(
+      appDevTools,
+      'manage_app',
+      { action: 'update', app: 'tool-app' },
+      'reject'
+    )
+    record(
+      'manage-app-reject-is-not-tool-error',
+      toolReject.result.isError === false &&
+        toolReject.result.details.status === 'rejected' &&
+        toolReject.result.details.changesApplied === false &&
+        repo.getApp('tool-app')?.version === '2',
+      `isError=${toolReject.result.isError} status=${String(toolReject.result.details.status)} version=${repo.getApp('tool-app')?.version}`,
+      { toolReject: toolReject.result.details }
+    )
+    const missingAppTool = await toolCall(appDevTools, 'manage_app', {
+      action: 'create',
+      app: 'not-in-controlled-dir'
+    })
+    record(
+      'manage-app-missing-directory-is-tool-error',
+      missingAppTool.result.isError === true &&
+        missingAppTool.result.content[0].text.includes('受控目录中不存在应用'),
+      `isError=${missingAppTool.result.isError} text=${missingAppTool.result.content[0].text}`,
+      { missingAppTool: missingAppTool.result.details }
     )
 
     /* ------------------------- 列表 / 删除服务 ------------------------- */

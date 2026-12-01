@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
+import { OFFICIAL_RAYA_APP_ID } from '../src/shared/apps.ts'
 import type { RayaCliIdentity } from '../src/runtime/apps/types.ts'
 import type { BotRecord, OrganizationView } from '../src/shared/organization.ts'
 import type { ToolResult } from '../src/runtime/agent-tools/result.ts'
@@ -90,11 +91,58 @@ async function main(): Promise<void> {
       taskId: null,
       dispatcherKind: null
     }
+    const modelKeyMarker = 'fixture-plaintext-key-should-never-reach-the-model'
+    const modelSettings = {
+      getCatalog: () => ({
+        providers: [
+          {
+            id: 'deepseek',
+            name: 'DeepSeek',
+            keyRequired: true,
+            configured: true,
+            apiKey: modelKeyMarker,
+            models: [{ id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' }]
+          },
+          {
+            id: 'openai',
+            name: 'OpenAI',
+            keyRequired: true,
+            configured: false,
+            apiKey: modelKeyMarker,
+            models: [{ id: 'gpt-5', name: 'GPT-5' }]
+          }
+        ],
+        source: '本机 PI SDK（验收替身）'
+      }),
+      getView: () => ({
+        defaultProviderId: 'deepseek',
+        defaultModelId: 'deepseek-v4-pro',
+        customized: true,
+        overrides: {},
+        boundProviders: [
+          { providerId: 'deepseek', name: 'DeepSeek', keyConfigured: true, preselected: true }
+        ],
+        candidates: ['DeepSeek / DeepSeek V4 Pro'],
+        apiKey: modelKeyMarker
+      }),
+      describeForBot: () => ({
+        default: { providerId: 'deepseek', modelId: 'deepseek-v4-pro' },
+        overrides: {},
+        boundProviders: [
+          { providerId: 'deepseek', name: 'DeepSeek', keyConfigured: true, preselected: true }
+        ],
+        candidates: ['DeepSeek / DeepSeek V4 Pro'],
+        providers: [
+          { id: 'deepseek', name: 'DeepSeek', keyRequired: true, configured: true, models: ['deepseek-v4-pro'] }
+        ],
+        note: '密钥只显示已配置 / 未配置，不返回明文。'
+      })
+    }
     const assembled = createToolsForRole({
       role: 'main',
       workspaceDir: join(WORKSPACE_ROOT, 'main'),
       access: 'readwrite',
-      cliServices: { repo, proposals },
+      cliServices: { repo, proposals, modelSettings: modelSettings as never },
       identity
     }) as Tool[]
     const tools = new Map(assembled.map((tool) => [tool.name, tool]))
@@ -102,9 +150,18 @@ async function main(): Promise<void> {
     record(
       'main-tools-assembled',
       names.join(',') === toolNamesForRole('main').join(',') &&
-        ['read_organization', 'manage_bot', 'manage_team', 'manage_member', 'run_raya_cli'].every(
-          (name) => names.includes(name)
-        ),
+        [
+          'read_organization',
+          'manage_bot',
+          'manage_team',
+          'manage_member',
+          'read_apps',
+          'manage_app_access',
+          'read_models'
+        ].every((name) => names.includes(name)) &&
+        !names.includes('run_raya_cli') &&
+        !names.includes('manage_app') &&
+        !names.includes('test_app'),
       `tools=${names.join(',')}`
     )
 
@@ -267,6 +324,122 @@ async function main(): Promise<void> {
       'step6-delete-team-applied',
       deleted.details.status === 'applied' && organization('验收组织团队') === null,
       `status=${String(deleted.details.status)} teamExists=${organization('验收组织团队') !== null}`
+    )
+
+    /* ------------------- 7. 应用开通关系（确认卡片） ------------------- */
+    const verifyApp = repo.upsertApp({
+      command: 'org-tools-app',
+      name: '组织工具验收应用',
+      description: '仅用于验证 manage_app_access 的确认路径。',
+      kind: 'custom',
+      entry: 'builtin:verify'
+    })
+    const readApps = await call('read_apps', { action: 'list' })
+    const appList = (JSON.parse(readApps.content[0].text).apps ?? []) as Array<
+      Record<string, unknown>
+    >
+    record(
+      'step7-read-apps-list',
+      readApps.isError !== true &&
+        appList.some((app) => app.id === OFFICIAL_RAYA_APP_ID && app.isSystem === true) &&
+        appList.some((app) => app.id === verifyApp.id && app.canDelete === true),
+      `apps=${appList.map((app) => String(app.id)).join(',')}`
+    )
+    const readAppShowWithoutService = await call('read_apps', {
+      action: 'show',
+      app: verifyApp.command
+    })
+    record(
+      'step7-read-apps-show-needs-controlled-dir',
+      readAppShowWithoutService.isError === true &&
+        readAppShowWithoutService.content[0].text.includes('受控应用目录'),
+      `isError=${readAppShowWithoutService.isError === true}`
+    )
+
+    const grantTarget = repo
+      .listOrganizations()
+      .find((item) => item.name === '最小团队')!
+      .bots.find((bot) => !bot.isChief)!
+    const activeGrants = (): number =>
+      repo.listAppRegistrations(verifyApp.id).filter((item) => item.status === 'active').length
+    const deniedGrant = await call(
+      'manage_app_access',
+      { action: 'grant', app: verifyApp.command, bot: grantTarget.name },
+      'reject'
+    )
+    evidence.deniedGrant = show('manage_app_access(grant,reject)', deniedGrant)
+    record(
+      'step7-grant-rejected-is-not-tool-error',
+      deniedGrant.isError === false &&
+        deniedGrant.details.status === 'rejected' &&
+        deniedGrant.details.changesApplied === false &&
+        activeGrants() === 0,
+      `isError=${deniedGrant.isError} status=${String(deniedGrant.details.status)} active=${activeGrants()}`
+    )
+    const granted = await call(
+      'manage_app_access',
+      { action: 'grant', app: verifyApp.command, bot: grantTarget.name },
+      'confirm'
+    )
+    evidence.granted = show('manage_app_access(grant,confirm)', granted)
+    const grantedBotId = repo
+      .listAppRegistrations(verifyApp.id)
+      .find((item) => item.status === 'active')?.botId
+    record(
+      'step7-grant-applied',
+      granted.details.status === 'applied' &&
+        granted.details.changesApplied === true &&
+        grantedBotId === grantTarget.id,
+      `status=${String(granted.details.status)} bot=${grantedBotId ?? 'none'}`
+    )
+    const revoked = await call(
+      'manage_app_access',
+      { action: 'revoke', app: verifyApp.id, bot: grantTarget.id },
+      'confirm'
+    )
+    evidence.revoked = show('manage_app_access(revoke,confirm)', revoked)
+    record(
+      'step7-revoke-applied',
+      revoked.details.status === 'applied' && activeGrants() === 0,
+      `status=${String(revoked.details.status)} active=${activeGrants()}`
+    )
+
+    /* ------------------- 8. 模型只读视图：只回布尔，不回密钥 ------------------- */
+    const catalogResult = await call('read_models', { action: 'catalog' })
+    const catalogText = catalogResult.content[0].text
+    const catalogData = JSON.parse(catalogText)
+    evidence.modelsCatalog = show('read_models(catalog)', catalogResult)
+    record(
+      'step8-read-models-catalog-booleans-only',
+      catalogResult.isError !== true &&
+        catalogData.providers?.length === 2 &&
+        catalogData.providers[0].configured === true &&
+        catalogData.providers[0].keyRequired === true &&
+        catalogData.providers[0].modelCount === 1 &&
+        catalogData.providers[1].configured === false &&
+        !catalogText.includes(modelKeyMarker) &&
+        !catalogText.includes('apiKey'),
+      `providers=${JSON.stringify(
+        (catalogData.providers ?? []).map((provider: Record<string, unknown>) => ({
+          id: provider.id,
+          configured: provider.configured
+        }))
+      )} leaksKey=${catalogText.includes(modelKeyMarker)}`
+    )
+    const modelsGet = await call('read_models', { action: 'get' })
+    const modelsGetText = modelsGet.content[0].text
+    const modelsGetData = JSON.parse(modelsGetText)
+    evidence.modelsGet = show('read_models(get)', modelsGet)
+    record(
+      'step8-read-models-get-default-and-key-flags',
+      modelsGet.isError !== true &&
+        modelsGetData.default?.providerId === 'deepseek' &&
+        modelsGetData.default?.modelId === 'deepseek-v4-pro' &&
+        modelsGetData.boundProviders?.[0]?.keyConfigured === true &&
+        !modelsGetText.includes(modelKeyMarker),
+      `default=${JSON.stringify(modelsGetData.default)} keyConfigured=${String(
+        modelsGetData.boundProviders?.[0]?.keyConfigured
+      )} leaksKey=${modelsGetText.includes(modelKeyMarker)}`
     )
 
     /* ------------------- 错误路径仍是工具错误 ------------------- */

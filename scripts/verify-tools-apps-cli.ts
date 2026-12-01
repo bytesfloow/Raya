@@ -16,7 +16,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { chiefConversationId } from '../src/shared/chat'
-import { OFFICIAL_RAYA_APP_ID } from '../src/shared/apps'
+import { APP_DEV_CONVERSATION_ID, OFFICIAL_RAYA_APP_ID } from '../src/shared/apps'
 import { createOrganizationRepository, SCHEMA_VERSION } from '../src/persistence/index.ts'
 import { ProposalService } from '../src/runtime/organization/proposals.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
@@ -30,6 +30,7 @@ import { createOfficialRayaApp } from '../src/runtime/apps/official/raya.ts'
 import { createToolsForRole, toolNamesForRole } from '../src/runtime/computer/toolset.ts'
 import { createComputerTools } from '../src/runtime/computer/tools.ts'
 import { buildMainBotSystemPrompt } from '../src/runtime/main-bot/prompt.ts'
+import { buildAppDevSystemPrompt } from '../src/runtime/app-dev/prompt.ts'
 import { buildChiefSystemPrompt } from '../src/runtime/chat/prompts.ts'
 import type { AppCatalogEntry } from '../src/shared/apps'
 import type { BotRecord, OrganizationView } from '../src/shared/organization'
@@ -208,6 +209,7 @@ async function main(): Promise<void> {
       chiefCatalog
     )
     const mainPrompt = buildMainBotSystemPrompt(mainCatalog)
+    const appDevPrompt = buildAppDevSystemPrompt(workerCatalog, join(WORKSPACE_ROOT, 'app-dev-prompt'))
     record(
       'prompt-short-catalog',
       chiefPrompt.includes('echo-app') &&
@@ -218,7 +220,18 @@ async function main(): Promise<void> {
         !chiefPrompt.includes('raya task dispatch --to') &&
         !chiefPrompt.includes('raya bot create --name') &&
         !mainPrompt.includes('echo-app'),
-      `chiefCatalogLine=${renderAppCatalog(chiefCatalog, { helpTool: null }).split('\n')[0]}`
+      `chiefCatalogLine=${renderAppCatalog(chiefCatalog).split('\n')[0]}`
+    )
+    record(
+      'prompt-points-at-tools-not-cli',
+      !mainPrompt.includes('run_raya_cli') &&
+        ['read_apps', 'manage_app_access', 'read_models'].every((name) =>
+          mainPrompt.includes(name)
+        ) &&
+        !appDevPrompt.includes('run_raya_cli') &&
+        ['read_apps', 'manage_app', 'test_app'].every((name) => appDevPrompt.includes(name)) &&
+        !chiefPrompt.includes('run_raya_cli'),
+      `main=${['read_apps', 'manage_app_access', 'read_models'].filter((name) => mainPrompt.includes(name)).join(',')} appDev=${['read_apps', 'manage_app', 'test_app'].filter((name) => appDevPrompt.includes(name)).join(',')}`
     )
 
     repo.revokeApp(echoApp.id, chief.id, 'verify')
@@ -476,6 +489,7 @@ async function main(): Promise<void> {
       proposals,
       tasks: taskStore,
       workspaceRoot: WORKSPACE_ROOT,
+      appsRoot: join(WORKSPACE_ROOT, 'apps'),
       backend: {
         async create() {
           return {
@@ -505,7 +519,14 @@ async function main(): Promise<void> {
     const computerNames = ['read_file', 'write_file', 'edit_file', 'find_files', 'read_image']
     const expectedNames = [...computerNames, 'report_task', 'read_tasks']
     const organizationNames = ['read_organization', 'manage_bot', 'manage_team', 'manage_member']
-    const mainNames = [...computerNames, ...organizationNames, 'run_raya_cli']
+    const mainNames = [
+      ...computerNames,
+      ...organizationNames,
+      'read_apps',
+      'manage_app_access',
+      'read_models'
+    ]
+    const appDevNames = [...computerNames, 'read_apps', 'manage_app', 'test_app']
     const chiefNames = [
       ...computerNames,
       'dispatch_task',
@@ -529,10 +550,13 @@ async function main(): Promise<void> {
       JSON.stringify(residentNames) === JSON.stringify(expectedNames) &&
         JSON.stringify(toolNamesForRole('worker')) === JSON.stringify(expectedNames) &&
         JSON.stringify(toolNamesForRole('chief')) === JSON.stringify(chiefNames) &&
-        !toolNamesForRole('worker').includes('run_raya_cli') &&
-        !toolNamesForRole('chief').includes('run_raya_cli') &&
+        JSON.stringify(toolNamesForRole('main')) === JSON.stringify(mainNames) &&
+        JSON.stringify(toolNamesForRole('app_dev')) === JSON.stringify(appDevNames) &&
+        (['main', 'chief', 'worker', 'app_dev'] as const).every(
+          (role) => !toolNamesForRole(role).includes('run_raya_cli')
+        ) &&
         !residentNames.some((name) => oldNames.includes(name)),
-      `chief=${toolNamesForRole('chief').join(',')} worker=${residentNames.join(',')}`
+      `main=${mainNames.join(',')} appDev=${appDevNames.join(',')} chief=${toolNamesForRole('chief').join(',')} worker=${residentNames.join(',')}`
     )
 
     const computerDir = join(WORKSPACE_ROOT, 'computer-check')
@@ -606,6 +630,7 @@ async function main(): Promise<void> {
       instructions: ''
     })
     const taskService = (manager as any).services.get(userTask.task.conversationId)
+    const appDevService = await (manager as any).createService(APP_DEV_CONVERSATION_ID)
     const wiring = {
       main: {
         expected: mainNames,
@@ -613,6 +638,13 @@ async function main(): Promise<void> {
         customTools: ((mainService as any).customTools as Array<{ name: string }>).map((item) => item.name),
         promptHasShortCatalog: (mainService as any).systemPrompt.includes('可用应用'),
         promptHasEchoApp: (mainService as any).systemPrompt.includes('echo-app')
+      },
+      appDev: {
+        expected: appDevNames,
+        toolNames: (appDevService as any).toolNames,
+        customTools: ((appDevService as any).customTools as Array<{ name: string }>).map((item) => item.name),
+        promptHasShortCatalog: (appDevService as any).systemPrompt.includes('可用应用'),
+        promptHasEchoApp: (appDevService as any).systemPrompt.includes('echo-app')
       },
       chief: {
         expected: chiefNames,
@@ -638,11 +670,17 @@ async function main(): Promise<void> {
       'runtime-tools-array',
       wiringOk &&
         wiring.main.promptHasEchoApp === false &&
+        wiring.appDev.promptHasEchoApp === false &&
         wiring.chief.promptHasEchoApp === false &&
-        !wiring.chief.customTools.includes('run_raya_cli') &&
-        !wiring.task.customTools.includes('run_raya_cli') &&
-        wiring.main.customTools.includes('run_raya_cli'),
-      `main=${wiring.main.toolNames.join(',')} chief=${wiring.chief.toolNames.join(',')} task=${wiring.task.toolNames.join(',')}`
+        ['main', 'appDev', 'chief', 'task'].every(
+          (role) => !wiring[role as keyof typeof wiring].customTools.includes('run_raya_cli')
+        ) &&
+        wiring.main.customTools.includes('read_apps') &&
+        wiring.main.customTools.includes('read_models') &&
+        wiring.appDev.customTools.includes('manage_app') &&
+        wiring.appDev.customTools.includes('test_app') &&
+        !wiring.main.customTools.includes('manage_app'),
+      `main=${wiring.main.toolNames.join(',')} appDev=${wiring.appDev.toolNames.join(',')} chief=${wiring.chief.toolNames.join(',')} task=${wiring.task.toolNames.join(',')}`
     )
     await writeFile(join(OUTPUT_DIR, 'runtime-tools.json'), JSON.stringify(wiring, null, 2), 'utf8')
 

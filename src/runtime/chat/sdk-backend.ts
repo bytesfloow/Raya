@@ -29,7 +29,12 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   read_tasks: '正在查看任务…',
   archive_task: '正在归档任务…',
   read_archives: '正在查看任务归档…',
-  read_task_workspace: '正在查看任务工作区…'
+  read_task_workspace: '正在查看任务工作区…',
+  read_apps: '正在读取应用清单…',
+  manage_app_access: '正在提交应用开通变更…',
+  manage_app: '正在提交应用登记…',
+  test_app: '正在运行自定义应用…',
+  read_models: '正在读取模型设置…'
 }
 
 export class SdkSessionBackend implements SessionBackend {

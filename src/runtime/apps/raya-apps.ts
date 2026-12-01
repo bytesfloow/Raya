@@ -14,7 +14,7 @@ import type { OrganizationRepository } from '../../persistence'
 import { RayaCliError, CLI_EXIT } from './cli'
 import { CustomAppError, type CustomAppService } from './custom'
 import type { ProposalService } from '../organization/proposals'
-import { runProposal, resolveAppRef, type ProposalCommandResult } from './official/raya-admin'
+import { resolveAppRef, type ProposalCommandResult } from './official/raya-admin'
 
 export interface AppListEntry {
   id: string
@@ -116,6 +116,39 @@ function resolveAppRefLoose(repo: OrganizationRepository, ref: string): AppRecor
   }
 }
 
+/**
+ * 提交绑定提案并返回 ProposalOutcome：拒绝 / 取消 / 失败都不抛错，
+ * 由调用方决定是当 CLI 错误还是当「用户拒绝」这样的正常结果处理。
+ */
+export async function proposeAppBinding(
+  customApps: CustomAppService,
+  proposals: ProposalService,
+  kind: 'create_app' | 'update_app',
+  appId: string,
+  signal?: AbortSignal,
+  conversationId?: string
+): Promise<ProposalCommandResult> {
+  const input = await readBindingInput(customApps, appId)
+  const outcome = await proposals.propose({ kind, input }, signal, conversationId)
+  return {
+    status: outcome.status,
+    proposalId: outcome.proposal.id,
+    message: outcome.message,
+    changesApplied: outcome.status === 'applied'
+  }
+}
+
+function requireApplied(outcome: ProposalCommandResult): ProposalCommandResult {
+  if (outcome.status !== 'applied') {
+    throw new RayaCliError(
+      outcome.status === 'rejected' ? 'rejected' : outcome.status,
+      outcome.message,
+      CLI_EXIT.notApplied
+    )
+  }
+  return outcome
+}
+
 export async function proposeCreateApp(
   customApps: CustomAppService,
   proposals: ProposalService,
@@ -123,8 +156,9 @@ export async function proposeCreateApp(
   signal?: AbortSignal,
   conversationId?: string
 ): Promise<ProposalCommandResult> {
-  const input = await readBindingInput(customApps, appId)
-  return runProposal(proposals, { kind: 'create_app', input }, signal, conversationId)
+  return requireApplied(
+    await proposeAppBinding(customApps, proposals, 'create_app', appId, signal, conversationId)
+  )
 }
 
 export async function proposeUpdateApp(
@@ -134,8 +168,9 @@ export async function proposeUpdateApp(
   signal?: AbortSignal,
   conversationId?: string
 ): Promise<ProposalCommandResult> {
-  const input = await readBindingInput(customApps, appId)
-  return runProposal(proposals, { kind: 'update_app', input }, signal, conversationId)
+  return requireApplied(
+    await proposeAppBinding(customApps, proposals, 'update_app', appId, signal, conversationId)
+  )
 }
 
 async function readBindingInput(customApps: CustomAppService, appId: string) {

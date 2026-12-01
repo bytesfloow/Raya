@@ -121,8 +121,6 @@ export interface AppCatalogEntry {
   name: string
   description: string
   kind: AppKind
-  /** 模型查看完整帮助时应调用的 argv。 */
-  helpArgv: string[]
 }
 
 export interface CreateAppInput {
