@@ -44,13 +44,27 @@ interface SessionPreview {
 }
 
 interface ItemMenu {
-  kind: 'task' | 'member'
+  kind: 'task' | 'member' | 'org'
   id: string
   left: number
   top: number
 }
 
 const WORKER_ORDER = ['审查', '架构师', '开发']
+const MAX_CARD_MEMBERS = 8
+const VISIBLE_CARD_MEMBERS = 7
+
+function initialOf(name: string): string {
+  return Array.from(name.trim())[0] ?? '?'
+}
+
+function ongoingCount(snapshot: OrganizationSnapshot | null, organizationId: string): number {
+  return (snapshot?.tasks ?? []).filter(
+    (task) =>
+      task.organizationId === organizationId &&
+      (task.status === 'dispatched' || task.status === 'working')
+  ).length
+}
 
 function workerSort(a: BotRecord, b: BotRecord): number {
   const ai = WORKER_ORDER.indexOf(a.name)
@@ -79,7 +93,6 @@ export function Sidebar({
   settingsOpen,
   onOpenSettings
 }: SidebarProps): JSX.Element {
-  const [teamOpen, setTeamOpen] = useState(false)
   const [filterText, setFilterText] = useState('')
   const [filterVisible, setFilterVisible] = useState(false)
   const [previews, setPreviews] = useState<Record<string, SessionPreview>>({})
@@ -110,9 +123,6 @@ export function Sidebar({
     return currentOrganization
   })()
 
-  const chief = displayedOrganization?.bots.find((bot) => bot.isChief) ?? null
-  const workers = (displayedOrganization?.bots.filter((bot) => !bot.isChief) ?? []).slice().sort(workerSort)
-
   /** 活动会话：只看当前团队、用户自己发起、未归档的直达对话，按最近活动时间扁平排列。 */
   const directTasks = useMemo(() => {
     const list = (snapshot?.tasks ?? []).filter((task) => {
@@ -137,10 +147,6 @@ export function Sidebar({
 
   const mainActive = !settingsOpen && activeView?.kind === 'main'
   const appDevActive = !settingsOpen && activeView?.kind === 'app_dev'
-  const chiefActive =
-    !settingsOpen &&
-    activeView?.kind === 'chief' &&
-    Boolean(displayedOrganization && activeView.organizationId === displayedOrganization.id)
   const pendingCount = (snapshot?.pendingProposals ?? []).filter(
     (proposal) => proposal.conversationId === 'main'
   ).length
@@ -209,20 +215,16 @@ export function Sidebar({
   }, [directTasks.length, filterVisible, filterText])
 
   useEffect(() => {
-    if (!teamOpen && !itemMenu) return
+    if (!itemMenu) return
     const onPointer = (event: MouseEvent): void => {
       const target = event.target as Node
       if (rootRef.current?.contains(target)) {
         if (menuRef.current?.contains(target)) return
       }
-      setTeamOpen(false)
       setItemMenu(null)
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        setTeamOpen(false)
-        setItemMenu(null)
-      }
+      if (event.key === 'Escape') setItemMenu(null)
     }
     document.addEventListener('mousedown', onPointer)
     document.addEventListener('keydown', onKey)
@@ -230,7 +232,7 @@ export function Sidebar({
       document.removeEventListener('mousedown', onPointer)
       document.removeEventListener('keydown', onKey)
     }
-  }, [teamOpen, itemMenu])
+  }, [itemMenu])
 
   const menuTask =
     itemMenu?.kind === 'task'
@@ -238,7 +240,13 @@ export function Sidebar({
       : null
   const menuBot =
     itemMenu?.kind === 'member'
-      ? workers.find((bot) => bot.id === itemMenu.id) ?? null
+      ? (organizations
+          .flatMap((organization) => organization.bots)
+          .find((bot) => bot.id === itemMenu.id) ?? null)
+      : null
+  const menuOrganization =
+    itemMenu?.kind === 'org'
+      ? organizations.find((organization) => organization.id === itemMenu.id) ?? null
       : null
 
   /** 右键菜单出现在指针附近，必要时向内 / 向上翻，不超出窗口。 */
@@ -252,7 +260,6 @@ export function Sidebar({
     const width = 176
     const left = Math.max(8, Math.min(clientX, window.innerWidth - width - 12))
     const top = Math.max(8, Math.min(clientY, window.innerHeight - height - 12))
-    setTeamOpen(false)
     setItemMenu({ kind, id, left, top })
   }
 
@@ -264,7 +271,12 @@ export function Sidebar({
   }
 
   return (
-    <aside className="sidebar" aria-label="团队与对话" ref={rootRef}>
+    <aside
+      className="sidebar"
+      aria-label="团队与对话"
+      data-organization-id={displayedOrganization?.id ?? ''}
+      ref={rootRef}
+    >
       <div className="system-block">
         <div className="nav-label">系统</div>
         <button
@@ -300,124 +312,109 @@ export function Sidebar({
 
       {snapshot && organizations.length === 0 ? null : (
       <div className="team-block">
-        <div className="team-switch-wrap">
-          <button
-            type="button"
-            className={`team-switch${teamOpen ? ' is-open' : ''}`}
-            data-team-switch
-            aria-expanded={teamOpen}
-            aria-haspopup="menu"
-            onClick={() => setTeamOpen((open) => !open)}
-          >
-            <span className="team-name">{displayedOrganization?.name ?? '团队'}</span>
-            <span className="chev" aria-hidden="true">
-              ▾
-            </span>
-          </button>
-          {teamOpen ? (
-            <div className="team-menu" role="menu" data-team-menu>
-              {organizations.map((organization) => {
-                const selected = organization.id === displayedOrganization?.id
-                return (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    key={organization.id}
-                    data-org-id={organization.id}
-                    data-org-name={organization.name}
-                    data-current={organization.id === snapshot?.currentOrganizationId ? 'true' : 'false'}
-                    onClick={() => {
-                      setTeamOpen(false)
-                      onSelectOrganization(organization.id)
-                    }}
-                  >
-                    <span>{organization.name}</span>
-                    {selected ? (
-                      <span className="check" aria-hidden="true">
-                        ✓
-                      </span>
-                    ) : null}
-                  </button>
-                )
-              })}
-              <div className="sep" />
-              <button
-                type="button"
-                role="menuitem"
-                data-team-copy
-                onClick={() => {
-                  setTeamOpen(false)
-                  if (displayedOrganization) onCopyOrganization(displayedOrganization)
+        <div className="nav-label">团队</div>
+        <nav className="team-cards" aria-label="团队，点击卡片切换">
+          {organizations.map((organization) => {
+            const organizationChief = organization.bots.find((bot) => bot.isChief) ?? null
+            const members = organization.bots
+              .filter((bot) => !bot.isChief)
+              .slice()
+              .sort(workerSort)
+            const visibleMembers =
+              members.length > MAX_CARD_MEMBERS ? members.slice(0, VISIBLE_CARD_MEMBERS) : members
+            const foldedMembers =
+              members.length > MAX_CARD_MEMBERS ? members.slice(VISIBLE_CARD_MEMBERS) : []
+            const ongoing = ongoingCount(snapshot, organization.id)
+            const isCurrent = organization.id === snapshot?.currentOrganizationId
+            const isDisplayed = organization.id === displayedOrganization?.id
+            const openTeam = (): void => onSelectOrganization(organization.id)
+            return (
+              <div
+                key={organization.id}
+                className={`team-card${isCurrent ? ' is-current' : ''}`}
+                role="button"
+                tabIndex={0}
+                data-team-card
+                data-org-id={organization.id}
+                data-org-name={organization.name}
+                aria-current={isCurrent ? 'true' : undefined}
+                aria-label={`${organization.name}，${
+                  ongoing > 0 ? `${ongoing} 个任务进行中，` : ''
+                }共 ${organization.bots.length} 位成员`}
+                onClick={openTeam}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    openTeam()
+                  }
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  openMenu('org', organization.id, event.clientX, event.clientY, 88)
                 }}
               >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <rect x="5.4" y="5.4" width="8" height="8" rx="1.2" />
-                  <path d="M10.6 5.4V3.6c0-.66-.54-1.2-1.2-1.2H3.6c-.66 0-1.2.54-1.2 1.2v5.8c0 .66.54 1.2 1.2 1.2h1.8" />
-                </svg>
-                复制这个团队
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="danger"
-                data-team-delete
-                onClick={() => {
-                  setTeamOpen(false)
-                  if (displayedOrganization) onDeleteOrganization(displayedOrganization)
-                }}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M3.2 4.5h9.6" />
-                  <path d="M6.25 4.5V3.35h3.5V4.5" />
-                  <path d="M4.55 4.5l.7 8.15h5.5l.7-8.15" />
-                </svg>
-                删除这个团队
-              </button>
-              <div className="sep" />
-              <div className="hint">新建团队请和 Main bot 说</div>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="nav-label">团队成员</div>
-        <div className="member-list" aria-label="团队成员">
-          {chief ? (
-            <button
-              type="button"
-              className={`member-item${chiefActive ? ' active' : ''}`}
-              data-nav="chief"
-              data-member-chief
-              aria-current={chiefActive ? 'true' : undefined}
-              onClick={() => displayedOrganization && onSelectOrganization(displayedOrganization.id)}
-              onContextMenu={(event) => event.preventDefault()}
-            >
-              <span className="avatar">{chief.initials}</span>
-              <span className="label">
-                <span>{chief.name}</span>
-              </span>
-            </button>
-          ) : null}
-
-          {workers.map((bot) => (
-            <button
-              type="button"
-              className="member-item"
-              key={bot.id}
-              data-member-bot={bot.name}
-              data-start-task-bot={bot.id}
-              onClick={() => onPickNewTaskBot(bot)}
-              onContextMenu={(event) => {
-                event.preventDefault()
-                openMenu('member', bot.id, event.clientX, event.clientY, 124)
-              }}
-            >
-              <span className="avatar">{bot.initials}</span>
-              <span className="label">
-                <span>{bot.name}</span>
-              </span>
-            </button>
-          ))}
-        </div>
+                {isCurrent ? <span className="current-bar" aria-hidden="true" /> : null}
+                <span className="card-head">
+                  <span className="team-name">{organization.name}</span>
+                  {ongoing > 0 ? <span className="count">{ongoing} 进行中</span> : null}
+                </span>
+                <span
+                  className="chief-row"
+                  data-nav={isDisplayed ? 'chief' : undefined}
+                  data-member-chief
+                >
+                  <span className="avatar chief" aria-hidden="true">
+                    {organizationChief ? initialOf(organizationChief.name) : '—'}
+                  </span>
+                  <span className="chief-name">{organizationChief?.name ?? '未设 Chief'}</span>
+                  {organizationChief?.title ? (
+                    <span className="chief-title">{organizationChief.title}</span>
+                  ) : null}
+                </span>
+                <span className="member-row">
+                  {members.length === 0 ? (
+                    <span className="member-empty">暂无其他成员</span>
+                  ) : (
+                    <>
+                      {visibleMembers.map((bot, index) => (
+                        <button
+                          type="button"
+                          key={bot.id}
+                          className={`avatar member t${(index % 6) + 1}`}
+                          data-name={bot.name}
+                          data-member-bot={bot.name}
+                          data-start-task-bot={bot.id}
+                          title={`${bot.name} · ${bot.title}`}
+                          aria-label={`和 ${bot.name} 开始新会话`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onPickNewTaskBot(bot)
+                          }}
+                          onContextMenu={(event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            openMenu('member', bot.id, event.clientX, event.clientY, 124)
+                          }}
+                        >
+                          {initialOf(bot.name)}
+                        </button>
+                      ))}
+                      {foldedMembers.length > 0 ? (
+                        <span
+                          className="more-chip"
+                          title={foldedMembers.map((bot) => bot.name).join('、')}
+                        >
+                          +{foldedMembers.length}
+                        </span>
+                      ) : null}
+                    </>
+                  )}
+                </span>
+              </div>
+            )
+          })}
+        </nav>
       </div>
       )}
 
@@ -618,6 +615,51 @@ export function Sidebar({
               <path d="M4.55 4.5l.7 8.15h5.5l.7-8.15" />
             </svg>
             删除成员
+          </button>
+        </div>
+      ) : null}
+
+      {itemMenu && menuOrganization ? (
+        <div
+          className="session-menu"
+          role="menu"
+          aria-label="团队操作"
+          data-org-menu
+          data-org-menu-id={itemMenu.id}
+          ref={menuRef}
+          style={{ left: itemMenu.left, top: itemMenu.top }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-team-copy
+            onClick={() => {
+              setItemMenu(null)
+              onCopyOrganization(menuOrganization)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="5.4" y="5.4" width="8" height="8" rx="1.2" />
+              <path d="M10.6 5.4V3.6c0-.66-.54-1.2-1.2-1.2H3.6c-.66 0-1.2.54-1.2 1.2v5.8c0 .66.54 1.2 1.2 1.2h1.8" />
+            </svg>
+            复制这个团队
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            data-team-delete
+            onClick={() => {
+              setItemMenu(null)
+              onDeleteOrganization(menuOrganization)
+            }}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.2 4.5h9.6" />
+              <path d="M6.25 4.5V3.35h3.5V4.5" />
+              <path d="M4.55 4.5l.7 8.15h5.5l.7-8.15" />
+            </svg>
+            删除这个团队
           </button>
         </div>
       ) : null}
