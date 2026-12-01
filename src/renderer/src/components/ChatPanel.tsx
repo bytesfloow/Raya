@@ -408,6 +408,8 @@ export function ChatPanel({
   }, [session.messages, isSystem, isChief, proposals, taskEvents, tasks, chiefBotId, organizationId, conversationId])
 
   const hasVisibleContent = timeline.some((item) => item.kind !== 'day')
+  // 取消是终态：界面落定后回到 ready（气泡自己保留「已取消」标记）。
+  const displayPhase = session.phase === 'cancelled' ? 'ready' : session.phase
   // 失败时 runtime 既写入持久 system 消息又设置 session.error：同一文案只展示一次。
   const persistentErrorTexts = new Set(
     session.messages
@@ -469,7 +471,7 @@ export function ChatPanel({
   return (
     <div
       className="main"
-      data-chat-phase={session.phase}
+      data-chat-phase={displayPhase}
       data-chat-sending={sending ? 'true' : 'false'}
       data-conversation-id={conversationId}
       data-agent-kind={kind}
