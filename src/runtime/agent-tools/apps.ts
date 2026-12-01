@@ -334,9 +334,10 @@ function readAppsTool(options: AppToolOptions): unknown {
       _toolCallId: string,
       params: Record<string, unknown>
     ): Promise<ToolResult> {
-      const action = actionParam(params, READ_ACTIONS)
-      const app = textParam(params, 'app')
+      let app: string | undefined
       try {
+        const action = actionParam(params, READ_ACTIONS)
+        app = textParam(params, 'app')
         if (action === 'list') {
           return textResult(JSON.stringify({ apps: listAppEntries(options.repo) }, null, 2), {
             action,
@@ -384,9 +385,10 @@ function manageAppAccessTool(options: AppToolOptions): unknown {
       params: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<ToolResult> {
-      const action = actionParam(params, ACCESS_ACTIONS)
-      const target = textParam(params, 'app') ?? textParam(params, 'bot') ?? null
+      let target: string | null = null
       try {
+        const action = actionParam(params, ACCESS_ACTIONS)
+        target = textParam(params, 'app') ?? textParam(params, 'bot') ?? null
         const app = resolveAppRef(options.repo, requiredText(params, 'app', '应用 id、command 或名称'))
         const bot = resolveBot(options.repo, requiredText(params, 'bot', 'bot id 或名称'))
         const outcome =
@@ -454,9 +456,10 @@ function manageAppTool(options: AppToolOptions): unknown {
       params: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<ToolResult> {
-      const action = actionParam(params, BIND_ACTIONS)
-      const app = textParam(params, 'app')
+      let app: string | undefined
       try {
+        const action = actionParam(params, BIND_ACTIONS)
+        app = textParam(params, 'app')
         const appId = requiredText(params, 'app', '受控目录下的 appId')
         const outcome = await proposeAppBinding(
           requireCustomApps(options),
@@ -507,8 +510,9 @@ function testAppTool(options: AppToolOptions): unknown {
       params: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<ToolResult> {
-      const app = textParam(params, 'app')
+      let app: string | undefined
       try {
+        app = textParam(params, 'app')
         const ref = requiredText(params, 'app', '应用 id 或 command')
         const result = await runAppSelfTest(
           options.repo,

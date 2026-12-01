@@ -194,8 +194,9 @@ function dispatchTaskTool(
       _toolCallId: string,
       params: Record<string, unknown>
     ): Promise<ToolResult> {
-      const to = textParam(params, 'to') ?? null
+      let to: string | null = null
       try {
+        to = textParam(params, 'to') ?? null
         if (identity.role !== 'chief') {
           throw new ToolArgumentError('只有团队 Chief 可以派发任务。')
         }
@@ -391,8 +392,9 @@ function archiveTaskTool(
       _toolCallId: string,
       params: Record<string, unknown>
     ): Promise<ToolResult> {
-      const taskId = textParam(params, 'task') ?? null
+      let taskId: string | null = null
       try {
+        taskId = textParam(params, 'task') ?? null
         if (identity.role !== 'chief') {
           throw new ToolArgumentError('只有团队 Chief 可以归档任务。')
         }
@@ -452,9 +454,11 @@ function readArchivesTool(
       _toolCallId: string,
       params: Record<string, unknown>
     ): Promise<ToolResult> {
-      const action = actionParam(params, 'action', ARCHIVE_ACTIONS)
-      const archiveRef = textParam(params, 'archive') ?? textParam(params, 'task') ?? null
+      let action: string | null = null
+      let archiveRef: string | null = null
       try {
+        action = actionParam(params, 'action', ARCHIVE_ACTIONS)
+        archiveRef = textParam(params, 'archive') ?? textParam(params, 'task') ?? null
         if (identity.role !== 'chief') {
           throw new ToolArgumentError('只有团队 Chief 可以查看任务归档。')
         }
@@ -524,9 +528,11 @@ function readTaskWorkspaceTool(
       _toolCallId: string,
       params: Record<string, unknown>
     ): Promise<ToolResult> {
-      const action = actionParam(params, 'action', WORKSPACE_ACTIONS)
-      const taskId = textParam(params, 'task') ?? null
+      let action: string | null = null
+      let taskId: string | null = null
       try {
+        action = actionParam(params, 'action', WORKSPACE_ACTIONS)
+        taskId = textParam(params, 'task') ?? null
         if (identity.role !== 'chief') {
           throw new ToolArgumentError('只有团队 Chief 可以查看任务工作区。')
         }
@@ -582,7 +588,7 @@ function readTaskWorkspaceTool(
           { taskId: file.taskId, path: file.path, returnedLines: file.returnedLines }
         )
       } catch (error) {
-        return toolFailure(`查看任务工作区（${action}）`, taskId, error)
+        return toolFailure(`查看任务工作区（${action ?? 'action 未识别'}）`, taskId, error)
       }
     }
   }

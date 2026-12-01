@@ -176,6 +176,33 @@ async function writeFixtureApp(appId: string, version = '1'): Promise<void> {
   await writeFile(join(dir, 'index.js'), 'console.log(JSON.stringify({ ok: true }))\n', 'utf8')
 }
 
+/** 带声明参数的应用：用来验证参数类型错也被收口成结构化结果。 */
+async function writeParameterizedFixtureApp(appId: string): Promise<void> {
+  const dir = join(APPS_ROOT, appId)
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    join(dir, 'app.json'),
+    `${JSON.stringify(
+      {
+        id: appId,
+        name: `${appId} 参数验收`,
+        command: appId,
+        description: '工具验收用的带参数受控应用。',
+        entry: 'index.js',
+        version: '1',
+        parameters: {
+          properties: { city: { type: 'string', description: '城市名。' } },
+          required: ['city']
+        }
+      },
+      null,
+      2
+    )}\n`,
+    'utf8'
+  )
+  await writeFile(join(dir, 'index.js'), 'console.log(JSON.stringify({ ok: true }))\n', 'utf8')
+}
+
 async function main(): Promise<void> {
   // 会话重建的 defer / 放弃证据需要收到 console.warn 里。
   const rebuildLogs: string[] = []
@@ -768,6 +795,150 @@ async function main(): Promise<void> {
         line.includes('session rebuild still waiting') ||
         line.includes('session rebuild abandoned') ||
         line.includes('session rebuilt')
+    )
+
+    /* ----------------- 非法参数矩阵：任何错误路径都必须回结构化结果 ----------------- */
+    await writeParameterizedFixtureApp('param-probe')
+    const paramApp = repo.upsertApp({
+      id: 'param-probe',
+      command: 'param-probe',
+      name: '参数验收应用',
+      description: '仅用于非法参数矩阵。',
+      kind: 'custom',
+      entry: 'custom:param-probe',
+      version: '1'
+    })
+    repo.grantApp(paramApp.id, identities.chief.botId, 'verify')
+
+    const matrixWorkspace = join(WORKSPACE_ROOT, 'matrix')
+    await mkdir(matrixWorkspace, { recursive: true })
+    const chiefMatrixTools = new Map(
+      (
+        (await createToolsForRole({
+          role: 'chief',
+          workspaceDir: matrixWorkspace,
+          access: 'readonly',
+          services,
+          identity: identities.chief
+        })) as Tool[]
+      ).map((tool) => [tool.name, tool])
+    )
+    const workerMatrixTools = new Map(
+      (
+        (await createToolsForRole({
+          role: 'worker',
+          workspaceDir: matrixWorkspace,
+          access: 'readwrite',
+          services,
+          identity: botIdentity(worker, 'worker', 'task:matrix-worker', {
+            taskId: 'matrix-worker',
+            dispatcherKind: 'bot'
+          })
+        })) as Tool[]
+      ).map((tool) => [tool.name, tool])
+    )
+
+    interface MatrixCase {
+      tools: Map<string, Tool>
+      tool: string
+      params: Record<string, unknown>
+      why: string
+      expectsError: boolean
+    }
+
+    const matrix: MatrixCase[] = [
+      { tools: mainTools, tool: 'read_organization', params: {}, why: '无需参数', expectsError: false },
+      { tools: mainTools, tool: 'manage_bot', params: {}, why: '缺 action', expectsError: true },
+      { tools: mainTools, tool: 'manage_bot', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: mainTools, tool: 'manage_bot', params: { action: 'create', name: 42 }, why: '类型错', expectsError: true },
+      { tools: mainTools, tool: 'manage_bot', params: { action: 'update', bot: '不存在的 bot', name: 'x' }, why: '目标不存在', expectsError: true },
+      { tools: mainTools, tool: 'manage_team', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: mainTools, tool: 'manage_team', params: { action: 'create', name: 'x' }, why: '缺 Chief', expectsError: true },
+      { tools: mainTools, tool: 'manage_team', params: { action: 'update', team: '不存在的团队', name: 'x' }, why: '目标不存在', expectsError: true },
+      { tools: mainTools, tool: 'manage_member', params: {}, why: '缺 action', expectsError: true },
+      { tools: mainTools, tool: 'manage_member', params: { action: 'delete', bot: 42 }, why: '类型错', expectsError: true },
+      { tools: mainTools, tool: 'manage_member', params: { action: 'move', bot: '审查', to: '不存在的团队' }, why: '目标不存在', expectsError: true },
+      { tools: mainTools, tool: 'read_apps', params: {}, why: '缺 action', expectsError: true },
+      { tools: mainTools, tool: 'read_apps', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: mainTools, tool: 'read_apps', params: { action: 'show' }, why: '缺必填 app', expectsError: true },
+      { tools: mainTools, tool: 'read_apps', params: { action: 'show', app: 42 }, why: '类型错', expectsError: true },
+      { tools: mainTools, tool: 'read_apps', params: { action: 'show', app: '不存在的应用' }, why: '目标不存在', expectsError: true },
+      { tools: mainTools, tool: 'manage_app_access', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: mainTools, tool: 'manage_app_access', params: { action: 'grant', app: 'raya' }, why: '缺必填 bot', expectsError: true },
+      { tools: mainTools, tool: 'manage_app_access', params: { action: 'grant', app: '不存在的应用', bot: 'x' }, why: '目标不存在', expectsError: true },
+      { tools: mainTools, tool: 'read_models', params: {}, why: '缺 action', expectsError: true },
+      { tools: mainTools, tool: 'read_models', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: appDevTools, tool: 'manage_app', params: {}, why: '缺 action', expectsError: true },
+      { tools: appDevTools, tool: 'manage_app', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: appDevTools, tool: 'manage_app', params: { action: 'create', app: '不存在的应用' }, why: '目标不存在', expectsError: true },
+      { tools: appDevTools, tool: 'test_app', params: {}, why: '缺必填 app', expectsError: true },
+      { tools: appDevTools, tool: 'test_app', params: { app: '不存在的应用' }, why: '目标不存在', expectsError: true },
+      { tools: appDevTools, tool: 'test_app', params: { app: 'weather-cli', args: [1] }, why: '类型错', expectsError: true },
+      { tools: appDevTools, tool: 'read_apps', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_tasks', params: {}, why: '无需参数', expectsError: false },
+      { tools: chiefMatrixTools, tool: 'read_tasks', params: { scope: 'bogus' }, why: 'scope 非法', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'dispatch_task', params: {}, why: '缺必填', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'dispatch_task', params: { to: '不存在的成员', title: 't', instructions: 'i' }, why: '目标不存在', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'dispatch_task', params: { to: 'x', title: 't', instructions: 'i', append: 'yes' }, why: '类型错', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'archive_task', params: {}, why: '缺必填', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'archive_task', params: { task: 'no-such-task' }, why: '目标不存在', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_archives', params: {}, why: '缺 action', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_archives', params: { action: 'view', archive: 'no-such-archive' }, why: '目标不存在', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_task_workspace', params: { action: 'bogus' }, why: 'action 非法', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_task_workspace', params: { action: 'read', task: 'no-such-task', path: 'a.txt' }, why: '目标不存在', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_task_workspace', params: { action: 'read', task: 'any-task', path: 'a.txt', offset: 0 }, why: '整数越界', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_file', params: {}, why: '缺必填 path', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'edit_file', params: {}, why: '缺必填 path', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'read_image', params: { path: 'missing.png' }, why: '目标不存在', expectsError: true },
+      { tools: chiefMatrixTools, tool: 'app_param_probe', params: { city: 42 }, why: '应用参数类型错', expectsError: true },
+      { tools: workerMatrixTools, tool: 'report_task', params: {}, why: '缺必填 summary', expectsError: true },
+      { tools: workerMatrixTools, tool: 'report_task', params: { summary: 42 }, why: '类型错', expectsError: true },
+      { tools: workerMatrixTools, tool: 'read_tasks', params: { status: 'bogus' }, why: 'status 非法', expectsError: true }
+    ]
+
+    const matrixRows: Array<{ tool: string; why: string; ok: boolean; detail: string }> = []
+    for (const testCase of matrix) {
+      const tool = testCase.tools.get(testCase.tool)
+      let result: ToolResult | null = null
+      let thrown: string | null = null
+      try {
+        result = tool ? await tool.execute('matrix', testCase.params) : null
+      } catch (error) {
+        thrown = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      }
+      const structured =
+        result !== null &&
+        Array.isArray(result.content) &&
+        typeof result.content[0]?.text === 'string' &&
+        typeof result.details === 'object' &&
+        result.details !== null
+      const errorCode = result?.details?.error
+      const behaved = testCase.expectsError
+        ? result?.isError === true && typeof errorCode === 'string'
+        : result?.isError !== true
+      matrixRows.push({
+        tool: testCase.tool,
+        why: testCase.why,
+        ok: Boolean(tool) && thrown === null && structured && behaved,
+        detail:
+          thrown !== null
+            ? `抛出异常：${thrown}`
+            : `isError=${String(result?.isError)} error=${String(errorCode)}`
+      })
+    }
+
+    console.log('\n非法参数矩阵：')
+    for (const row of matrixRows) {
+      console.log(
+        `  ${row.ok ? 'PASS' : 'FAIL'}  ${row.tool.padEnd(20)} ${row.why.padEnd(16)} ${row.detail}`
+      )
+    }
+    const matrixFailed = matrixRows.filter((row) => !row.ok)
+    record(
+      'invalid-argument-matrix-stays-structured',
+      matrixFailed.length === 0,
+      `${matrixRows.length - matrixFailed.length}/${matrixRows.length} 个调用返回结构化结果，details.error 均为稳定 code`,
+      { matrix: matrixRows }
     )
 
     await writeFile(

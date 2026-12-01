@@ -133,76 +133,76 @@ function buildTool(options: CustomAppToolsOptions, validated: ValidatedCustomApp
       signal?: AbortSignal
     ): Promise<ToolResult> {
       const target = manifest.name
-      const customApps = options.customApps
-      if (!customApps) {
-        return toolErrorResult(`运行应用「${target}」`, target, new LookupError(
-          'not_found',
-          '当前运行时没有注入受控应用目录服务，无法运行自定义应用。'
-        ))
-      }
+      try {
+        const customApps = options.customApps
+        if (!customApps) {
+          return toolErrorResult(
+            `运行应用「${target}」`,
+            target,
+            new LookupError('not_found', '当前运行时没有注入受控应用目录服务，无法运行自定义应用。')
+          )
+        }
 
-      // 防幽灵工具：会话装配后才被取消开通的应用，不能继续执行。
-      const stillGranted = options.repo
-        .listEnabledAppsForBot(options.botId)
-        .some((app) => app.id === validated.appId && app.kind === 'custom')
-      if (!stillGranted) {
-        return toolErrorResult(
-          `运行应用「${target}」`,
-          target,
-          new LookupError('not_found', '该应用已不再开通给当前 bot。')
+        // 防幽灵工具：会话装配后才被取消开通的应用，不能继续执行。
+        const stillGranted = options.repo
+          .listEnabledAppsForBot(options.botId)
+          .some((app) => app.id === validated.appId && app.kind === 'custom')
+        if (!stillGranted) {
+          return toolErrorResult(
+            `运行应用「${target}」`,
+            target,
+            new LookupError('not_found', '该应用已不再开通给当前 bot。')
+          )
+        }
+
+        // 入口与清单以执行前的重新校验为准：目录被改坏时给出可读错误。
+        const current = await customApps.validate(validated.appId)
+
+        let argv: string[]
+        try {
+          argv = current.manifest.parameters
+            ? buildArgsFromParameters(current.manifest, params)
+            : rawArgs(params)
+        } catch (error) {
+          if (error instanceof ToolArgumentError) return argumentErrorResult(error.message)
+          return toolErrorResult(`运行应用「${target}」`, target, error)
+        }
+
+        const result = await customApps.run(current, argv, { signal })
+        const output = JSON.stringify(
+          {
+            exitCode: result.exitCode,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            timedOut: result.timedOut,
+            truncated: result.truncated
+          },
+          null,
+          2
         )
-      }
-
-      // 入口与清单以执行前的重新校验为准：目录被改坏时给出可读错误。
-      let current: ValidatedCustomApp
-      try {
-        current = await customApps.validate(validated.appId)
-      } catch (error) {
-        return toolErrorResult(`运行应用「${target}」`, target, error)
-      }
-
-      let argv: string[]
-      try {
-        argv = current.manifest.parameters
-          ? buildArgsFromParameters(current.manifest, params)
-          : rawArgs(params)
-      } catch (error) {
-        if (error instanceof ToolArgumentError) return argumentErrorResult(error.message)
-        return toolErrorResult(`运行应用「${target}」`, target, error)
-      }
-
-      const result = await customApps.run(current, argv, { signal })
-      const output = JSON.stringify(
-        {
+        // 超时与取消是运行环境故障；应用自身的非 0 退出码只是运行结果。
+        if (result.timedOut || signal?.aborted) {
+          return {
+            content: [{ type: 'text', text: output }],
+            details: {
+              ok: false,
+              error: result.timedOut ? 'timed_out' : 'cancelled',
+              app: current.appId,
+              exitCode: result.exitCode
+            },
+            isError: true
+          }
+        }
+        return textResult(output, {
+          action: 'run',
+          app: current.appId,
           exitCode: result.exitCode,
-          stdout: result.stdout,
-          stderr: result.stderr,
           timedOut: result.timedOut,
           truncated: result.truncated
-        },
-        null,
-        2
-      )
-      // 超时与取消是运行环境故障；应用自身的非 0 退出码只是运行结果。
-      if (result.timedOut || signal?.aborted) {
-        return {
-          content: [{ type: 'text', text: output }],
-          details: {
-            ok: false,
-            error: result.timedOut ? 'timed_out' : 'cancelled',
-            app: current.appId,
-            exitCode: result.exitCode
-          },
-          isError: true
-        }
+        })
+      } catch (error) {
+        return toolErrorResult(`运行应用「${target}」`, target, error)
       }
-      return textResult(output, {
-        action: 'run',
-        app: current.appId,
-        exitCode: result.exitCode,
-        timedOut: result.timedOut,
-        truncated: result.truncated
-      })
     }
   }
 }

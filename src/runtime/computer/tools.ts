@@ -56,10 +56,16 @@ function textResult(
 
 function errorResult(prefix: string, error: unknown): ToolResult {
   const detail = error instanceof Error ? error.message : String(error)
+  // details.error 必须是稳定 code：文件系统错误用 errno，工作区拒绝用 WORKSPACE_ACCESS_DENIED。
+  const code = (error as { code?: unknown } | null)?.code
   if (!(error instanceof WorkspaceAccessError)) {
     console.error(`[raya:computer] ${prefix}: ${detail}`)
   }
-  return textResult(`${prefix}：${detail}`, { ok: false, error: detail }, true)
+  return textResult(
+    `${prefix}：${detail}`,
+    { ok: false, error: typeof code === 'string' ? code : 'failed' },
+    true
+  )
 }
 
 function relativeToWorkspace(workspaceDir: string, absolutePath: string): string {

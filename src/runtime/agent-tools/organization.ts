@@ -278,9 +278,10 @@ function manageBotTool(
       params: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<ToolResult> {
-      const action = actionParam(params, BOT_ACTIONS)
-      const target = textParam(params, 'bot') ?? textParam(params, 'name') ?? null
+      let target: string | null = null
       try {
+        const action = actionParam(params, BOT_ACTIONS)
+        target = textParam(params, 'bot') ?? textParam(params, 'name') ?? null
         if (action === 'create') {
           const unassigned = booleanParam(params, 'unassigned')
           const team = textParam(params, 'team')
@@ -440,9 +441,10 @@ function manageTeamTool(
       params: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<ToolResult> {
-      const action = actionParam(params, TEAM_ACTIONS)
-      const target = textParam(params, 'team') ?? textParam(params, 'name') ?? null
+      let target: string | null = null
       try {
+        const action = actionParam(params, TEAM_ACTIONS)
+        target = textParam(params, 'team') ?? textParam(params, 'name') ?? null
         if (action === 'create') {
           const existingChief = textParam(params, 'existingChief')
           const newChief = draftParam(params, 'newChief')
@@ -567,9 +569,10 @@ function manageMemberTool(
       params: Record<string, unknown>,
       signal?: AbortSignal
     ): Promise<ToolResult> {
-      const action = actionParam(params, MEMBER_ACTIONS)
-      const target = textParam(params, 'bot') ?? null
+      let target: string | null = null
       try {
+        const action = actionParam(params, MEMBER_ACTIONS)
+        target = textParam(params, 'bot') ?? null
         const bot = resolveManageableMember(repo, requiredText(params, 'bot', '成员 id 或名称'))
 
         if (action === 'delete') {
