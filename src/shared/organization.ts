@@ -124,6 +124,11 @@ export interface OrganizationSnapshot {
   taskEvents: TaskEventView[]
   /** 归档索引；正文是 Markdown 文件。 */
   archives: ArchiveView[]
+  /**
+   * 上次活动会话（只存服务端可验证的 id）：团队 Chief 为 `chief:<orgId>`，
+   * 直达会话为 `task:<taskId>`。目标已删除时回落到当前团队 Chief；没有业务团队时为 null。
+   */
+  activeConversationId: string | null
   storage: StorageInfo
   /** 数据版本，便于界面判断是否需要重新拉取。 */
   revision: number

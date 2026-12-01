@@ -46,6 +46,10 @@ import { createTaskStoreService, type TaskStoreService } from './tasks/store'
 import { ModelSettingsService } from './settings/model-settings'
 import { CustomAppService } from './apps/custom'
 import { deleteCustomApp, listAppAdminViews } from './apps/service'
+import {
+  recordActiveConversation,
+  resolveActiveConversation
+} from './navigation/active-conversation'
 
 const runtimeVersion = '0.4.0-dispatch'
 const startedAt = Date.now()
@@ -112,6 +116,7 @@ function buildSnapshot(): OrganizationSnapshot {
     tasks: taskStore?.listTaskViews() ?? [],
     taskEvents: visibleTaskEvents(),
     archives: taskStore?.listArchiveViews() ?? [],
+    activeConversationId: resolveActiveConversation(activeRepo),
     storage: {
       driver: 'node:sqlite',
       status: storageStatus,
@@ -332,6 +337,11 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'chat-get-state': {
       try {
         const state = await requireManager().getState(message.conversationId)
+        // 打开任务会话 = 明确的用户选择；团队 Chief 在启动时也会被读一次，
+        // 不参与记录，避免重启时把上次的任务会话覆盖成 Chief。
+        if (recordActiveConversation(requireRepo(), message.conversationId)) {
+          emitSnapshot()
+        }
         postChatAck(message.requestId, true, state)
       } catch (error) {
         postChatAck(message.requestId, false, undefined, errorText(error))
@@ -342,6 +352,9 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'chat-send': {
       try {
         const state = await requireManager().send(message.conversationId, message.text)
+        if (recordActiveConversation(requireRepo(), message.conversationId)) {
+          emitSnapshot()
+        }
         postChatAck(message.requestId, true, state)
       } catch (error) {
         console.error('[raya:runtime] chat send rejected', error)
@@ -457,6 +470,7 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'task-start': {
       try {
         const result = await requireManager().startUserTask(message.input)
+        recordActiveConversation(requireRepo(), result.task.conversationId)
         const snapshot = buildSnapshot()
         emitSnapshot()
         postTaskAck(message.requestId, true, {
