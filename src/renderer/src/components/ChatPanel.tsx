@@ -356,9 +356,10 @@ export function ChatPanel({
       raw.push({ key: `msg:${message.id}`, at: message.createdAt, kind: 'message', message })
     }
 
-    if (isSystem) {
-      // Main bot 的确认卡片按时间插入；应用开发 bot 的 create_app / update_app 卡片同理。
-      // 每个卡片只出现在发起它的系统会话里，不串到另一个窗口。
+    // 确认卡片按时间插进它所属的会话窗口：Main bot、应用开发，以及团队 Chief。
+    // Chief 窗口也要渲染：Chief 派下去的任务里的变更，卡片归属就是这条 Chief 会话，
+    // 侧栏索引「去处理」跳过来必须能看到那张卡，不能落在一个空窗口上。
+    if (isSystem || isChief) {
       for (const proposal of proposals) {
         if (proposal.conversationId !== conversationId) continue
         const at = proposal.status === 'pending' ? proposal.createdAt : (proposal.resolvedAt ?? proposal.createdAt)
