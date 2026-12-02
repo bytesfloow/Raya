@@ -15,19 +15,26 @@
 import { randomUUID } from 'node:crypto'
 import {
   EMPTY_CHAT_STATE,
+  cloneChatMessage,
   type ChatErrorCode,
   type ChatEvent,
   type ChatKind,
   type ChatMessage,
-  type ChatSessionState
+  type ChatSessionState,
+  type ChatToolCall
 } from '../../shared/chat'
 import type { TaskRecord } from '../../shared/organization'
 import type { AgentSessionHandle, SessionBackend, SessionBackendEvent } from './backend'
 import { EMPTY_REPLY_MESSAGE, classifySessionError, isAbortError } from './errors'
+import { fitToolOutput, upsertTool } from './tool-summary'
 
 interface PendingRun {
   assistantId: string
   buffer: string
+  /** 本轮思考文本（内存态，不落库）。 */
+  reasoning: string
+  /** 本轮工具调用（内存态，不落库）。 */
+  tools: ChatToolCall[]
   cancelled: boolean
 }
 
@@ -169,7 +176,7 @@ export class ConversationService {
   getState(): ChatSessionState {
     return {
       ...this.state,
-      messages: this.state.messages.map((message) => ({ ...message }))
+      messages: this.state.messages.map((message) => cloneChatMessage(message))
     }
   }
 
@@ -295,7 +302,7 @@ export class ConversationService {
       createdAt: now
     }
 
-    this.pendingRun = { assistantId, buffer: '', cancelled: false }
+    this.pendingRun = { assistantId, buffer: '', reasoning: '', tools: [], cancelled: false }
     this.patchState({
       phase: 'streaming',
       statusText: `${this.subjectName} 正在生成回复…`,
@@ -529,7 +536,7 @@ export class ConversationService {
       createdAt: new Date().toISOString()
     }
 
-    this.pendingRun = { assistantId, buffer: '', cancelled: false }
+    this.pendingRun = { assistantId, buffer: '', reasoning: '', tools: [], cancelled: false }
     this.patchState({
       phase: 'streaming',
       statusText: `${this.subjectName} 正在处理系统通知…`,
@@ -586,6 +593,36 @@ export class ConversationService {
 
     const run = this.pendingRun
     if (!run || run.cancelled) return
+
+    if (event.type === 'reasoning') {
+      if (!event.delta) return
+      run.reasoning += event.delta
+      const patch: Partial<ChatMessage> = { reasoning: run.reasoning }
+      if (this.patchMessageReasoningOrTools(run.assistantId, patch)) {
+        this.emit({
+          type: 'reasoning',
+          conversationId: this.conversationId,
+          messageId: run.assistantId,
+          delta: event.delta
+        })
+      }
+      return
+    }
+
+    if (event.type === 'tool') {
+      run.tools = upsertTool(run.tools, fitToolOutput(run.tools, event.tool))
+      const tool = run.tools.find((item) => item.id === event.tool.id) ?? event.tool
+      if (this.patchMessageReasoningOrTools(run.assistantId, { tools: run.tools.slice() })) {
+        this.emit({
+          type: 'tool',
+          conversationId: this.conversationId,
+          messageId: run.assistantId,
+          tool: { ...tool }
+        })
+      }
+      return
+    }
+
     run.buffer += event.delta
 
     const index = this.state.messages.findIndex((message) => message.id === run.assistantId)
@@ -608,6 +645,31 @@ export class ConversationService {
   }
 
   /**
+   * 只改一条消息的思考 / 工具字段，不广播 state（高频，走增量事件）。
+   * 返回 false 表示目标消息已经不在 state 里（例如刚被新对话重置）。
+   */
+  private patchMessageReasoningOrTools(id: string, patch: Partial<ChatMessage>): boolean {
+    const index = this.state.messages.findIndex((message) => message.id === id)
+    if (index === -1) return false
+    const messages = this.state.messages.slice()
+    messages[index] = { ...messages[index], ...patch }
+    this.state = {
+      ...this.state,
+      messages,
+      updatedAt: new Date().toISOString()
+    }
+    return true
+  }
+
+  /** 收口时把本轮已收到的思考 / 工具挂到助手消息上（内存态，不落库）。 */
+  private settleExtras(message: ChatMessage, run: PendingRun): ChatMessage {
+    const settled: ChatMessage = { ...message }
+    if (run.reasoning) settled.reasoning = run.reasoning
+    if (run.tools.length > 0) settled.tools = run.tools.map((tool) => ({ ...tool }))
+    return settled
+  }
+
+  /**
    * 会话在生成过程中被关闭：把流式占位消息收口成可见的「已取消」，持久化已生成的部分；
    * 若还没有任何内容，则追加一条系统提示，避免只剩用户消息、界面看起来什么都没发生。
    * 这里不触发 onRunSettled / 队列，避免关闭路径再创建会话或继续生成。
@@ -620,12 +682,15 @@ export class ConversationService {
 
     const messages = this.state.messages.slice()
     const interruptedAt = completionTimestamp(messages[index].createdAt)
-    messages[index] = {
-      ...messages[index],
-      text: run.buffer,
-      status: 'cancelled',
-      createdAt: interruptedAt
-    }
+    messages[index] = this.settleExtras(
+      {
+        ...messages[index],
+        text: run.buffer,
+        status: 'cancelled',
+        createdAt: interruptedAt
+      },
+      run
+    )
     this.onMessage?.(messages[index])
 
     if (!run.buffer.trim()) {
@@ -671,14 +736,17 @@ export class ConversationService {
 
     this.pendingRun = null
     const messages = this.state.messages.slice()
-    messages[index] = {
-      ...messages[index],
-      text,
-      // 占位消息在发送时就已插入以便显示骨架；完成时写入真实完成时间，
-      // 否则回复与用户消息同一时间戳，按时间排序后会退化成随机顺序。
-      createdAt: completionTimestamp(messages[index].createdAt),
-      status: status === 'cancelled' ? 'cancelled' : 'complete'
-    }
+    messages[index] = this.settleExtras(
+      {
+        ...messages[index],
+        text,
+        // 占位消息在发送时就已插入以便显示骨架；完成时写入真实完成时间，
+        // 否则回复与用户消息同一时间戳，按时间排序后会退化成随机顺序。
+        createdAt: completionTimestamp(messages[index].createdAt),
+        status: status === 'cancelled' ? 'cancelled' : 'complete'
+      },
+      run
+    )
 
     this.patchState({
       phase: status === 'cancelled' ? 'cancelled' : 'ready',
@@ -699,6 +767,9 @@ export class ConversationService {
     })
 
     console.log(`[raya:chat] assistant conversation=${this.conversationId} textLength=${text.length}`)
+    console.log(
+      `[raya:chat] assistant extras conversation=${this.conversationId} reasoningLength=${run.reasoning.length} tools=${run.tools.length} toolOutput=${run.tools.reduce((sum, tool) => sum + (tool.output?.length ?? 0), 0)}`
+    )
     if (text) {
       console.log(`[raya:chat] assistant: ${text}`)
     }
@@ -715,11 +786,14 @@ export class ConversationService {
     const failedAt =
       index === -1 ? new Date().toISOString() : completionTimestamp(messages[index].createdAt)
     if (index !== -1) {
-      messages[index] = {
-        ...messages[index],
-        status: 'error',
-        createdAt: failedAt
-      }
+      messages[index] = this.settleExtras(
+        {
+          ...messages[index],
+          status: 'error',
+          createdAt: failedAt
+        },
+        run
+      )
     }
     messages.push({
       id: `system-${randomUUID()}`,

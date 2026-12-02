@@ -168,6 +168,24 @@ function postChatEvent(event: ChatEvent): void {
     post(message)
     return
   }
+  if (event.type === 'reasoning') {
+    post({
+      type: 'chat-reasoning',
+      conversationId: event.conversationId,
+      messageId: event.messageId,
+      delta: event.delta
+    })
+    return
+  }
+  if (event.type === 'tool') {
+    post({
+      type: 'chat-tool',
+      conversationId: event.conversationId,
+      messageId: event.messageId,
+      tool: event.tool
+    })
+    return
+  }
   post({
     type: 'chat-delta',
     conversationId: event.conversationId,

@@ -6,10 +6,18 @@
  * 当前实现是 PI SDK（sdk-backend.ts）；以后换成 `pi --mode rpc` 时，
  * 新增一个实现同一接口的 RpcSessionBackend 即可，界面与 IPC 协议不用改。
  */
+import type { ChatToolCall } from '../../shared/chat'
 
 export type SessionBackendEvent =
   | { type: 'delta'; delta: string }
   | { type: 'status'; text: string }
+  /** 模型思考增量（thinking_start / thinking_delta / message_end 兑底）。 */
+  | { type: 'reasoning'; delta: string }
+  /**
+   * 工具调用状态变化。同一次调用会在 start / update / end 里重发，
+   * 上层按 tool.id 幂等 upsert，不需要自己合并。
+   */
+  | { type: 'tool'; tool: ChatToolCall }
 
 export interface SessionCreateOptions {
   /** 会话工作目录；用于 PI 的会话分组与资源发现。 */

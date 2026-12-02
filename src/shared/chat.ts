@@ -44,6 +44,32 @@ export type ChatErrorCode =
   | 'empty_reply'
   | 'unknown'
 
+export type ChatToolStatus = 'running' | 'ok' | 'error'
+
+/**
+ * 一次工具调用在界面上的最小描述。
+ *
+ * 只承载「看得懂过程」需要的信息：动作名、参数摘要、结果文本（都已在 runtime
+ * 脱敏并限长）。它属于内存态：会话重启后不恢复，重新只保留助手正文。
+ */
+export interface ChatToolCall {
+  /** PI 的 toolCallId；同一条消息里按它幂等 upsert。 */
+  id: string
+  /** 原始工具名，例如 read_file。 */
+  name: string
+  /** 面向用户的中文动作名，例如「读取文件」；没有映射时回落到 name。 */
+  label?: string
+  status: ChatToolStatus
+  /** 参数摘要（白名单字段，已脱敏、限长）。 */
+  summary?: string
+  /** 结果文本（只取 text 内容，丢图片 / base64，已限长）。 */
+  output?: string
+  /** 工具自身执行耗时；未结束时为空。 */
+  durationMs?: number
+  /** ISO 8601，工具开始执行的时刻。 */
+  startedAt: string
+}
+
 export interface ChatMessage {
   id: string
   role: ChatMessageRole
@@ -51,6 +77,24 @@ export interface ChatMessage {
   status: ChatMessageStatus
   /** ISO 8601。 */
   createdAt: string
+  /**
+   * 模型本轮思考过程（流式累积）。内存态：不落库，重启后为空。
+   * 为空表示这一轮没有思考内容或模型不支持，界面自然不渲染思考块。
+   */
+  reasoning?: string
+  /** 本轮助手发起的工具调用，按发生顺序排列。内存态，不落库。 */
+  tools?: ChatToolCall[]
+}
+
+/**
+ * 消息的深拷贝：正文是字符串，但 reasoning / tools 是引用类型。
+ * 每次 emit state 都走这里，保证订阅方拿到的 tools 是新数组（不会与
+ * runtime 内部累积的那一份共享，也不会两个订阅方互相污染）。
+ */
+export function cloneChatMessage(message: ChatMessage): ChatMessage {
+  const copy: ChatMessage = { ...message }
+  if (message.tools) copy.tools = message.tools.map((tool) => ({ ...tool }))
+  return copy
 }
 
 /**
@@ -164,6 +208,10 @@ export interface ChatSessionPreview {
 export type ChatEvent =
   | { type: 'state'; state: ChatSessionState }
   | { type: 'delta'; conversationId: string; messageId: string; delta: string }
+  /** 思考增量：追加到对应消息的 reasoning 后面。 */
+  | { type: 'reasoning'; conversationId: string; messageId: string; delta: string }
+  /** 工具状态变化：按 tool.id 幂等 upsert 到对应消息的 tools 里。 */
+  | { type: 'tool'; conversationId: string; messageId: string; tool: ChatToolCall }
 
 export const MAIN_CONVERSATION_ID = 'main'
 

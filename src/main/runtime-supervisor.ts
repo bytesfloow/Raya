@@ -5,7 +5,8 @@ import type {
   TaskArchiveResult,
   TaskStartResult
 } from '../shared/ipc'
-import type { ChatEvent, ChatSessionPreview, ChatSessionState, TaskConversationView } from '../shared/chat'
+import type { ChatEvent, ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from '../shared/chat'
+import { cloneChatMessage } from '../shared/chat'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
@@ -32,7 +33,9 @@ import {
   type ChatAckMessage,
   type ChatDeltaMessage,
   type ChatPreviewsAckMessage,
+  type ChatReasoningMessage,
   type ChatStateMessage,
+  type ChatToolMessage,
   type MainToRuntimeMessage,
   type OrgAckMessage,
   type OrgSnapshotMessage,
@@ -681,6 +684,12 @@ export class RuntimeSupervisor {
       case 'chat-delta':
         this.handleChatDelta(message)
         return
+      case 'chat-reasoning':
+        this.handleChatReasoning(message)
+        return
+      case 'chat-tool':
+        this.handleChatTool(message)
+        return
       case 'chat-ack':
         this.resolveRequest(message.requestId, message)
         return
@@ -791,28 +800,67 @@ export class RuntimeSupervisor {
   }
 
   private handleChatDelta(message: ChatDeltaMessage): void {
-    const state = this.chatStates.get(message.conversationId)
-    if (state) {
-      const index = state.messages.findIndex((item) => item.id === message.messageId)
-      if (index !== -1) {
-        const messages = state.messages.slice()
-        messages[index] = {
-          ...messages[index],
-          text: messages[index].text + message.delta
-        }
-        this.chatStates.set(message.conversationId, {
-          ...state,
-          messages,
-          updatedAt: new Date().toISOString()
-        })
-      }
-    }
+    this.patchCachedMessage(message.conversationId, message.messageId, (item) => ({
+      ...item,
+      text: item.text + message.delta
+    }))
 
     this.notifyChat({
       type: 'delta',
       conversationId: message.conversationId,
       messageId: message.messageId,
       delta: message.delta
+    })
+  }
+
+  private handleChatReasoning(message: ChatReasoningMessage): void {
+    this.patchCachedMessage(message.conversationId, message.messageId, (item) => ({
+      ...item,
+      reasoning: (item.reasoning ?? '') + message.delta
+    }))
+
+    this.notifyChat({
+      type: 'reasoning',
+      conversationId: message.conversationId,
+      messageId: message.messageId,
+      delta: message.delta
+    })
+  }
+
+  private handleChatTool(message: ChatToolMessage): void {
+    // 同一次调用会多次下发（start / update / end），缓存与界面都按 tool.id upsert。
+    this.patchCachedMessage(message.conversationId, message.messageId, (item) => {
+      const tools = item.tools ? item.tools.map((tool) => ({ ...tool })) : []
+      const index = tools.findIndex((tool) => tool.id === message.tool.id)
+      if (index === -1) tools.push({ ...message.tool })
+      else tools[index] = { ...tools[index], ...message.tool }
+      return { ...item, tools }
+    })
+
+    this.notifyChat({
+      type: 'tool',
+      conversationId: message.conversationId,
+      messageId: message.messageId,
+      tool: { ...message.tool } as ChatToolCall
+    })
+  }
+
+  /** 主进程缓存的会话状态也要跟着增量走，否则切回来会是旧的。 */
+  private patchCachedMessage(
+    conversationId: string,
+    messageId: string,
+    patch: (message: ChatSessionState['messages'][number]) => ChatSessionState['messages'][number]
+  ): void {
+    const state = this.chatStates.get(conversationId)
+    if (!state) return
+    const index = state.messages.findIndex((item) => item.id === messageId)
+    if (index === -1) return
+    const messages = state.messages.slice()
+    messages[index] = patch(messages[index])
+    this.chatStates.set(conversationId, {
+      ...state,
+      messages,
+      updatedAt: new Date().toISOString()
     })
   }
 
@@ -1019,7 +1067,7 @@ export class RuntimeSupervisor {
 function cloneChatState(state: ChatSessionState): ChatSessionState {
   return {
     ...state,
-    messages: state.messages.map((message) => ({ ...message }))
+    messages: state.messages.map((message) => cloneChatMessage(message))
   }
 }
 

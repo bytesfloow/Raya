@@ -6,7 +6,7 @@
  * - org-*：团队快照、当前团队、待确认变更的确认 / 拒绝。
  * 消息只使用可结构化克隆的普通对象，不依赖 PI SDK 或 Electron 类型。
  */
-import type { ChatSessionPreview, ChatSessionState, TaskConversationView } from './chat'
+import type { ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from './chat'
 import type {
   ArchiveDetail,
   ArchiveView,
@@ -30,7 +30,13 @@ import type {
 } from './model-settings'
 import type { AppAdminView, DeleteAppResult } from './apps'
 
-export const RUNTIME_PROTOCOL_VERSION = 7
+/**
+ * 8：会话事件新增 reasoning（思考流）与 tool（工具调用）两种；ChatMessage 新增
+ * 可选 reasoning / tools。新增都是加字段 / 加消息类型，旧运行时下发的状态仍可消费；
+ * 提升版本只是让「新主进程 + 旧 runtime 进程」在握手时就报版本不匹配，
+ * 而不是静默丢掉思考与工具行。
+ */
+export const RUNTIME_PROTOCOL_VERSION = 8
 
 export interface PingRequest {
   type: 'ping'
@@ -299,6 +305,22 @@ export interface ChatDeltaMessage {
   delta: string
 }
 
+/** 思考增量：与 chat-delta 分开，界面据此填「思考块」而不是正文。 */
+export interface ChatReasoningMessage {
+  type: 'chat-reasoning'
+  conversationId: string
+  messageId: string
+  delta: string
+}
+
+/** 工具调用状态变化：同一次调用会多次下发，界面按 tool.id 幂等 upsert。 */
+export interface ChatToolMessage {
+  type: 'chat-tool'
+  conversationId: string
+  messageId: string
+  tool: ChatToolCall
+}
+
 /** 对 chat-get-state / chat-send / chat-cancel / chat-new / chat-set-active 的统一应答。 */
 export interface ChatAckMessage {
   type: 'chat-ack'
@@ -379,6 +401,8 @@ export type RuntimeToMainMessage =
   | RuntimeReadyMessage
   | ChatStateMessage
   | ChatDeltaMessage
+  | ChatReasoningMessage
+  | ChatToolMessage
   | ChatAckMessage
   | ChatPreviewsAckMessage
   | OrgSnapshotMessage

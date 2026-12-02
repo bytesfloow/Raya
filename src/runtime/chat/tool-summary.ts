@@ -1,0 +1,169 @@
+/**
+ * 工具调用事件的脱敏与限长。
+ *
+ * 界面要展示「模型在做什么」，但绝不能把整份文件、base64 图片或密钥搬进 state：
+ * - 参数只取白名单字段拼摘要，其余（content、edits、密钥等）一律不进摘要；
+ * - 结果只取 content 里的 text 部分，图片 / base64 直接丢弃；
+ * - 单条输出 ≤2KB，每消息所有输出之和 ≤16KB，截断处写明原长；
+ * - tool_execution_update 限流，避免长输出工具把 state 打成风暴。
+ *
+ * 这一层不依赖 PI SDK 类型：传进来的都是 `unknown`，按结构宽松读取。
+ */
+import type { ChatToolCall } from '../../shared/chat'
+
+/** 单条工具输出上限（字符数，含截断说明）。 */
+export const TOOL_OUTPUT_LIMIT = 2048
+/** 每条消息里所有工具输出之和的上限。 */
+export const MESSAGE_TOOL_OUTPUT_LIMIT = 16 * 1024
+/** 同一个工具的 tool_execution_update 最短间隔。 */
+export const TOOL_UPDATE_THROTTLE_MS = 120
+/** 参数摘要上限。 */
+const SUMMARY_LIMIT = 120
+
+/** 只接受这些参数名，必要时截断取值；其余参数不进摘要。 */
+const ARG_WHITELIST = [
+  'path',
+  'pattern',
+  'query',
+  'command',
+  'action',
+  'task',
+  'taskId',
+  'name',
+  'title',
+  'ids',
+  'file',
+  'url'
+]
+
+const TOOL_LABEL: Record<string, string> = {
+  read_file: '读取文件',
+  write_file: '写入文件',
+  edit_file: '编辑文件',
+  find_files: '搜索文件',
+  read_image: '读取图片',
+  dispatch_task: '派发任务',
+  report_task: '汇报任务',
+  read_tasks: '查看任务',
+  archive_task: '归档任务',
+  read_archives: '查看任务归档',
+  read_task_workspace: '查看任务工作区',
+  read_apps: '读取应用清单',
+  manage_app_access: '提交应用开通变更',
+  manage_app: '提交应用登记',
+  test_app: '运行自定义应用',
+  read_models: '读取模型设置',
+  manage_model: '提交模型分配变更',
+  read_organization: '读取团队结构',
+  manage_bot: '提交成员变更',
+  manage_team: '提交团队变更',
+  manage_member: '提交成员变更'
+}
+
+export function toolLabel(name: string): string {
+  return TOOL_LABEL[name] ?? name
+}
+
+/** 截断并写明原长；未截断时原样返回。 */
+export function clipText(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  const note = `…（已截断，原长 ${text.length} 字符）`
+  return text.slice(0, Math.max(0, limit - note.length)) + note
+}
+
+function argValue(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() || null
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) {
+    const parts = value
+      .filter((item) => typeof item === 'string' || typeof item === 'number')
+      .map((item) => String(item))
+    return parts.length > 0 ? parts.join(',') : null
+  }
+  return null
+}
+
+/**
+ * 参数摘要：只拼白名单字段的取值（`path=README.md`），不输出键值对象，
+ * 也不回显 content / edits 这类大块内容。
+ */
+export function summarizeToolArgs(args: unknown): string {
+  const record =
+    args && typeof args === 'object' && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : null
+  const parts: string[] = []
+  if (record) {
+    for (const key of ARG_WHITELIST) {
+      const value = argValue(record[key])
+      if (!value) continue
+      parts.push(`${key}=${value}`)
+    }
+  }
+  if (parts.length === 0) return ''
+  return clipText(parts.join(' '), SUMMARY_LIMIT)
+}
+
+function textFromContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const texts: string[] = []
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue
+    const item = part as { type?: unknown; text?: unknown }
+    // 只认文本；图片（含 base64 data）在这里被丢弃。
+    if (item.type !== 'text') continue
+    if (typeof item.text === 'string' && item.text.length > 0) texts.push(item.text)
+  }
+  return texts.join('\n')
+}
+
+/**
+ * 结果文本：只取 content 里的 text，图片丢弃；没有任何文本时给出可读说明，
+ * 这样失败的工具有错误摘要可展示。
+ */
+export function toolOutputText(result: unknown, isError: boolean): string {
+  const record =
+    result && typeof result === 'object' ? (result as Record<string, unknown>) : null
+  const content = record ? record.content : result
+  const text = textFromContent(content).trim()
+  if (text) return clipText(text, TOOL_OUTPUT_LIMIT)
+  return isError ? '工具返回失败，没有文本输出。' : '（本次调用没有文本输出）'
+}
+
+/**
+ * 把一条工具输出压进「每消息总量」预算里。
+ * 先到先得：前面的工具占住额度，后面的输出按剩余额度截断，保证新工具行仍然可见。
+ */
+export function fitToolOutput(tools: ChatToolCall[], next: ChatToolCall): ChatToolCall {
+  if (!next.output) return next
+  const used = tools.reduce(
+    (sum, tool) => (tool.id === next.id ? sum : sum + (tool.output?.length ?? 0)),
+    0
+  )
+  const allowance = Math.max(0, MESSAGE_TOOL_OUTPUT_LIMIT - used)
+  if (next.output.length <= allowance) return next
+  const note = `…（已截断，本条消息输出总量上限 ${MESSAGE_TOOL_OUTPUT_LIMIT} 字符）`
+  const kept =
+    allowance <= note.length
+      ? clipText(next.output, TOOL_OUTPUT_LIMIT).slice(0, Math.max(0, allowance))
+      : next.output.slice(0, allowance - note.length) + note
+  return { ...next, output: kept }
+}
+
+/** 按 id 幂等 upsert：同一次调用的 start / update / end 只留一行。 */
+export function upsertTool(tools: ChatToolCall[], next: ChatToolCall): ChatToolCall[] {
+  const index = tools.findIndex((tool) => tool.id === next.id)
+  if (index === -1) return [...tools, next]
+  const merged: ChatToolCall = { ...tools[index], ...next }
+  // 未结束时不带 output 的更新不能清掉已经收到的部分输出。
+  if (!next.output && tools[index].output) merged.output = tools[index].output
+  const copy = tools.slice()
+  copy[index] = merged
+  return copy
+}
+
+/** 一条消息里所有工具输出的总字符数（测试与日志用）。 */
+export function totalToolOutputLength(tools: ChatToolCall[]): number {
+  return tools.reduce((sum, tool) => sum + (tool.output?.length ?? 0), 0)
+}
