@@ -1442,6 +1442,15 @@ button.system-task-line:hover {
   color: var(--text-2);
 }
 
+/* 审批门禁：输入区上方的常驻提示，确认 / 取消后立即消失。 */
+.approval-gate-notice {
+  max-width: 720px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
 /* 会话切换中的轻量占位：移到底部对齐的骨架，不用误导性的空态。 */
 .chat-skeleton {
   display: flex;

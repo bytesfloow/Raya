@@ -155,7 +155,19 @@ export function ChatPanel({
   // 成员被删除后会话成孤儿（orphaned）：历史仍可读，但不能再发消息。
   const orphaned = Boolean(task?.orphaned)
   const isReadOnly = Boolean(session.readOnlyReason) || orphaned
-  const canSend = draft.trim().length > 0 && !isBusy && !sending && !isReadOnly
+  // 审批门禁严格按会话粒度：只有卡片就挂在这条窗口里的会话才锁，别的会话不受影响。
+  // 卡片本身仍然渲染，确认 / 取消就在下面；处理完快照更新，输入区立刻恢复。
+  const pendingApproval = useMemo(
+    () =>
+      proposals.some(
+        (proposal) => proposal.status === 'pending' && proposal.conversationId === conversationId
+      ),
+    [proposals, conversationId]
+  )
+  // 已有只读原因（归档 / 只读会话）优先，提示文案不能被待确认门禁盖掉。
+  const approvalLocked = pendingApproval && !isReadOnly
+  const canSend =
+    draft.trim().length > 0 && !isBusy && !sending && !isReadOnly && !pendingApproval
   const lastMessage = session.messages[session.messages.length - 1]
   const lastMessageText = lastMessage?.text ?? ''
 
@@ -258,7 +270,7 @@ export function ChatPanel({
 
   const sendMessage = useCallback(async (): Promise<void> => {
     const text = draft.trim()
-    if (!text || sending || isReadOnly) return
+    if (!text || sending || isReadOnly || pendingApproval) return
     // 按钮会在状态变成 streaming 后变成「停止」；记下发送时刻，让紧随其后的点击不被当成停止。
     lastSendAtRef.current = Date.now()
     setSending(true)
@@ -278,7 +290,7 @@ export function ChatPanel({
       setSending(false)
       textareaRef.current?.focus()
     }
-  }, [conversationId, draft, sending, isReadOnly, uncreatedActive])
+  }, [conversationId, draft, sending, isReadOnly, pendingApproval, uncreatedActive])
 
   const cancelGeneration = useCallback(async (): Promise<void> => {
     // 双击发送时第二击会落在同位置的停止按钮上：发送后极短窗口内的点击一律忽略。
@@ -356,10 +368,9 @@ export function ChatPanel({
       raw.push({ key: `msg:${message.id}`, at: message.createdAt, kind: 'message', message })
     }
 
-    // 确认卡片按时间插进它所属的会话窗口：Main bot、应用开发，以及团队 Chief。
-    // Chief 窗口也要渲染：Chief 派下去的任务里的变更，卡片归属就是这条 Chief 会话，
-    // 切回发起变更的会话时必须能看到那张卡，不能落在一个空窗口上。
-    if (isSystem || isChief) {
+    // 确认卡片按时间插进它所属的会话窗口：Main bot、应用开发、团队 Chief，
+    // 以及用户直达任务会话（卡片归属就是那条会话，必须能看到并处理，否则会被門禁锁死）。
+    if (isSystem || isChief || isTask) {
       for (const proposal of proposalsForConversation(proposals, conversationId)) {
         const at = proposal.status === 'pending' ? proposal.createdAt : (proposal.resolvedAt ?? proposal.createdAt)
         raw.push({ key: `proposal:${proposal.id}`, at, kind: 'proposal', proposal })
@@ -490,9 +501,11 @@ export function ChatPanel({
     ? '成员已被删除，不能再发送消息'
     : isReadOnly
       ? (session.readOnlyReason ?? '当前任务只读')
-    : isBusy
-      ? `${subjectName} 正在回复…`
-      : `给 ${subjectName} 发消息…`
+      : approvalLocked
+        ? '请先确认或取消下方的待确认变更'
+        : isBusy
+          ? `${subjectName} 正在回复…`
+          : `给 ${subjectName} 发消息…`
 
   const composerHint = isMain
     ? '创建或调整团队、bot，确认后才会生效。'
@@ -533,6 +546,7 @@ export function ChatPanel({
       data-task-id={task?.id ?? ''}
       data-task-status={task?.status ?? ''}
       data-chat-error-code={session.errorCode ?? ''}
+      data-approval-gate={approvalLocked ? 'true' : 'false'}
     >
       <header className="chat-head">
         <div>
@@ -759,6 +773,11 @@ export function ChatPanel({
           )}
 
           <div className="composer">
+            {approvalLocked ? (
+              <div className="approval-gate-notice" data-approval-gate-hint role="status">
+                请先确认或取消下方的待确认变更。
+              </div>
+            ) : null}
             {uncreatedActive && session.statusText ? (
               <div className="draft-notice" data-uncreated-notice>
                 {session.statusText}
@@ -772,7 +791,7 @@ export function ChatPanel({
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder={composerPlaceholder}
-                disabled={isReadOnly}
+                disabled={isReadOnly || pendingApproval}
                 aria-label={`给 ${subjectName} 的消息`}
               />
               {isBusy ? (
