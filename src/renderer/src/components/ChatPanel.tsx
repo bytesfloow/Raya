@@ -6,7 +6,8 @@ import {
   parseTaskNotice,
   type ChatEvent,
   type ChatMessage,
-  type ChatSessionState
+  type ChatSessionState,
+  type ChatToolCall
 } from '@shared/chat'
 import type { ProposalView, TaskEventView, TaskView } from '@shared/organization'
 import { formatDayLabel } from '../lib/format'
@@ -78,11 +79,23 @@ type TimelineItem =
   | { key: string; at: string; kind: 'hint'; text: string }
 
 function applyDelta(current: ChatSessionState, event: ChatEvent): ChatSessionState {
-  if (event.type !== 'delta' || event.conversationId !== current.conversationId) return current
+  if (event.type === 'state' || event.conversationId !== current.conversationId) return current
   const index = current.messages.findIndex((message) => message.id === event.messageId)
   if (index === -1) return current
   const messages = current.messages.slice()
-  messages[index] = { ...messages[index], text: messages[index].text + event.delta }
+  const message = messages[index]
+  if (event.type === 'delta') {
+    messages[index] = { ...message, text: message.text + event.delta }
+  } else if (event.type === 'reasoning') {
+    messages[index] = { ...message, reasoning: (message.reasoning ?? '') + event.delta }
+  } else {
+    // 工具事件会多次抵达（start / update / end），按 id 幂等 upsert。
+    const tools = message.tools ? message.tools.slice() : []
+    const at = tools.findIndex((tool) => tool.id === event.tool.id)
+    if (at === -1) tools.push(event.tool)
+    else tools[at] = { ...tools[at], ...event.tool }
+    messages[index] = { ...message, tools }
+  }
   return { ...current, messages, updatedAt: new Date().toISOString() }
 }
 
@@ -98,6 +111,80 @@ function autoResize(el: HTMLTextAreaElement | null): void {
   if (!el) return
   el.style.height = 'auto'
   el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+}
+
+/**
+ * 思考块：助手气泡内、正文上方。
+ *
+ * - streaming 时默认展开，标题「思考中…」；完成后自动收起为「思考过程」。
+ * - 用户亲自点过 summary 就尊重用户选择（pinned），不再自动开合。
+ *   只认 trusted 的 toggle：改 `open` 属性也会派发 toggle，那种不算用户操作。
+ */
+function ThinkingBlock({ text, streaming }: { text: string; streaming: boolean }): JSX.Element {
+  const [pinned, setPinned] = useState<boolean | null>(null)
+  const open = pinned ?? streaming
+  return (
+    <details
+      className="thinking"
+      data-thinking
+      data-thinking-streaming={streaming ? 'true' : 'false'}
+      data-thinking-length={text.length}
+      open={open}
+      onToggle={(event) => {
+        const native = event.nativeEvent
+        if (!native.isTrusted) return
+        setPinned((event.currentTarget as HTMLDetailsElement).open)
+      }}
+    >
+      <summary aria-label={streaming ? '思考中，展开或收起思考过程' : '思考过程'}>
+        {streaming ? '思考中…' : '思考过程'}
+      </summary>
+      <div className="thinking-body">{text}</div>
+    </details>
+  )
+}
+
+const TOOL_STATUS_TEXT: Record<ChatToolCall['status'], string> = {
+  running: '执行中',
+  ok: '已完成',
+  error: '失败'
+}
+
+/** 工具行：按发生顺序排列，点击 summary 展开输出（输出已在 runtime 限长）。 */
+function ToolRow({ tool }: { tool: ChatToolCall }): JSX.Element {
+  const label = tool.label || tool.name
+  const statusText = TOOL_STATUS_TEXT[tool.status]
+  const durationText =
+    tool.durationMs === undefined ? '' : `${Math.max(1, Math.round(tool.durationMs / 100)) / 10}s`
+  const output = tool.output ?? ''
+  return (
+    <details
+      className={`tool-row is-${tool.status}`}
+      data-tool-id={tool.id}
+      data-tool-name={tool.name}
+      data-tool-status={tool.status}
+    >
+      <summary
+        aria-label={`${label}，${statusText}${tool.summary ? `，${tool.summary}` : ''}${durationText ? `，耗时 ${durationText}` : ''}`}
+      >
+        <span className="tool-mark" aria-hidden="true">
+          {tool.status === 'running' ? (
+            <span className="tool-spin" />
+          ) : tool.status === 'ok' ? (
+            '✓'
+          ) : (
+            '×'
+          )}
+        </span>
+        <span className="tool-label">{label}</span>
+        {tool.summary ? <span className="tool-args">{tool.summary}</span> : null}
+        <span className="tool-meta">
+          {tool.status === 'running' ? statusText : durationText ? `${statusText} · ${durationText}` : statusText}
+        </span>
+      </summary>
+      {output ? <pre className="tool-output">{output}</pre> : <div className="tool-output is-empty">还没有输出</div>}
+    </details>
+  )
 }
 
 export function ChatPanel({
@@ -170,6 +257,13 @@ export function ChatPanel({
     draft.trim().length > 0 && !isBusy && !sending && !isReadOnly && !pendingApproval
   const lastMessage = session.messages[session.messages.length - 1]
   const lastMessageText = lastMessage?.text ?? ''
+  // 思考 / 工具也在长：自动滚动要跟着它们的长度走，否则思考或工具行会被截在视野外。
+  const lastMessageReasoning = lastMessage?.reasoning ?? ''
+  const lastMessageTools = lastMessage?.tools
+  const lastToolOutputLength = useMemo(
+    () => (lastMessageTools ?? []).reduce((sum, tool) => sum + (tool.output?.length ?? 0), 0),
+    [lastMessageTools]
+  )
 
   useEffect(() => {
     activeRef.current = true
@@ -258,7 +352,18 @@ export function ChatPanel({
       top: scroller.scrollHeight,
       behavior: isBusy ? 'auto' : 'smooth'
     })
-  }, [session.messages.length, lastMessageText, session.phase, commandError, proposals, taskEvents, isBusy])
+  }, [
+    session.messages.length,
+    lastMessageText,
+    lastMessageReasoning.length,
+    lastMessageTools?.length,
+    lastToolOutputLength,
+    session.phase,
+    commandError,
+    proposals,
+    taskEvents,
+    isBusy
+  ])
 
   useEffect(() => {
     autoResize(textareaRef.current)
@@ -446,7 +551,13 @@ export function ChatPanel({
     if (item.kind === 'day') return false
     if (item.kind === 'message') {
       const message = item.message
-      if (message.role === 'assistant' && message.status === 'cancelled' && !message.text.trim()) {
+      if (
+        message.role === 'assistant' &&
+        message.status === 'cancelled' &&
+        !message.text.trim() &&
+        !message.reasoning &&
+        !(message.tools && message.tools.length > 0)
+      ) {
         return false
       }
     }
@@ -652,10 +763,21 @@ export function ChatPanel({
                     )
                   }
                   const isAssistant = message.role === 'assistant'
-                  // 首个 token 之前就取消：不渲染空气泡（消息本身仍留在会话状态里）。
-                  if (isAssistant && message.status === 'cancelled' && !message.text.trim()) {
+                  const reasoning = isAssistant ? (message.reasoning ?? '') : ''
+                  const tools = isAssistant && message.tools ? message.tools : []
+                  // 首个 token 之前就取消，且什么都没有生成：不渲染空气泡（消息本身仍留在会话状态里）。
+                  if (
+                    isAssistant &&
+                    message.status === 'cancelled' &&
+                    !message.text.trim() &&
+                    !reasoning &&
+                    tools.length === 0
+                  ) {
                     return null
                   }
+                  const streaming = message.status === 'streaming'
+                  // 有思考就展示思考流，有工具就展示工具行；两者都无才回「正在生成…」。
+                  const hasProcess = reasoning.length > 0 || tools.length > 0
                   return (
                     <div
                       className={`msg${isAssistant ? '' : ' you'}`}
@@ -663,6 +785,8 @@ export function ChatPanel({
                       data-message-id={message.id}
                       data-role={message.role}
                       data-status={message.status}
+                      data-reasoning-length={reasoning.length}
+                      data-tool-count={tools.length}
                     >
                       <div className="av" aria-hidden="true">
                         {isAssistant ? subjectInitials : '你'}
@@ -670,18 +794,26 @@ export function ChatPanel({
                       <div className="body">
                         <div className="who">{isAssistant ? subjectName : '你'}</div>
                         <div className="bubble">
+                          {reasoning ? <ThinkingBlock text={reasoning} streaming={streaming} /> : null}
+                          {tools.length > 0 ? (
+                            <div className="tool-list" data-tool-list>
+                              {tools.map((tool) => (
+                                <ToolRow key={tool.id} tool={tool} />
+                              ))}
+                            </div>
+                          ) : null}
                           {message.text ? (
                             isAssistant ? (
                               <MarkdownBody text={message.text} />
                             ) : (
                               message.text
                             )
-                          ) : message.status === 'streaming' ? (
+                          ) : streaming && !hasProcess ? (
                             '正在生成…'
                           ) : (
                             ''
                           )}
-                          {message.status === 'streaming' && message.text ? (
+                          {streaming && message.text ? (
                             <span className="streaming-caret" aria-hidden="true" />
                           ) : null}
                         </div>
