@@ -8,26 +8,21 @@ import {
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react'
 import {
-  MAIN_CONVERSATION_ID,
-  isChiefConversationId,
   isTaskConversationId,
-  organizationIdFromConversation,
   taskConversationId,
   taskIdFromConversation,
   type ChatEvent
 } from '@shared/chat'
-import { APP_DEV_BOT_INITIALS, APP_DEV_CONVERSATION_ID } from '@shared/apps'
+import { APP_DEV_BOT_INITIALS } from '@shared/apps'
 import type {
   BotRecord,
   OrganizationSnapshot,
   OrganizationView,
-  ProposalView,
   TaskView
 } from '@shared/organization'
 import type { ActiveView } from '../App'
 import { formatSessionTime } from '../lib/format'
 import { businessOrganizations } from '../lib/organization-view'
-import { PendingProposalsPanel } from './PendingProposalsPanel'
 
 interface SidebarProps {
   snapshot: OrganizationSnapshot | null
@@ -44,12 +39,6 @@ interface SidebarProps {
   onDeleteMember: (bot: BotRecord) => void
   onCopyOrganization: (organization: OrganizationView) => void
   onDeleteOrganization: (organization: OrganizationView) => void
-  proposalBusy: Record<string, boolean>
-  proposalErrors: Record<string, string>
-  canOpenProposal: (proposal: ProposalView) => boolean
-  onOpenProposal: (proposal: ProposalView) => void
-  onConfirmProposal: (proposal: ProposalView) => void
-  onRejectProposal: (proposal: ProposalView) => void
   settingsOpen: boolean
   onOpenSettings: () => void
 }
@@ -106,12 +95,6 @@ export function Sidebar({
   onDeleteMember,
   onCopyOrganization,
   onDeleteOrganization,
-  proposalBusy,
-  proposalErrors,
-  canOpenProposal,
-  onOpenProposal,
-  onConfirmProposal,
-  onRejectProposal,
   settingsOpen,
   onOpenSettings
 }: SidebarProps): JSX.Element {
@@ -172,30 +155,6 @@ export function Sidebar({
 
   const mainActive = !settingsOpen && activeView?.kind === 'main'
   const appDevActive = !settingsOpen && activeView?.kind === 'app_dev'
-  const pendingCount = (snapshot?.pendingProposals ?? []).filter(
-    (proposal) => proposal.conversationId === 'main'
-  ).length
-  const appDevPendingCount = (snapshot?.pendingProposals ?? []).filter(
-    (proposal) => proposal.conversationId === APP_DEV_CONVERSATION_ID
-  ).length
-
-  /** 跨会话索引里的归属：点名的会话 / 团队，而不是笼统的「确认面板」。 */
-  const proposalLocation = (proposal: ProposalView): string => {
-    const conversationId = proposal.conversationId
-    if (conversationId === MAIN_CONVERSATION_ID) return 'Main bot'
-    if (conversationId === APP_DEV_CONVERSATION_ID) return '应用开发'
-    if (isChiefConversationId(conversationId)) {
-      const organizationId = organizationIdFromConversation(conversationId)
-      const organization = organizations.find((org) => org.id === organizationId)
-      return organization ? `${organization.name} · Chief` : '团队 Chief'
-    }
-    if (isTaskConversationId(conversationId)) {
-      const taskId = taskIdFromConversation(conversationId)
-      const task = snapshot?.tasks.find((item) => item.id === taskId)
-      return task ? task.title : '成员会话'
-    }
-    return '确认面板'
-  }
 
   /**
    * 会话预览：按会话 id 集合一次批量拉取（一个团队 = 1 次 IPC），
@@ -353,9 +312,6 @@ export function Sidebar({
             <span>{snapshot?.mainBot.name ?? 'Main bot'}</span>
             <span className="nav-sub">{snapshot?.mainBot.title ?? '系统首席'}</span>
           </span>
-          {pendingCount > 0 && !mainActive ? (
-            <span className="pending-dot" title={`${pendingCount} 项待确认`} />
-          ) : null}
         </button>
         <button
           type="button"
@@ -367,20 +323,7 @@ export function Sidebar({
           <span className="label">
             <span>{snapshot?.appDevBot.name ?? '应用开发'}</span>
           </span>
-          {appDevPendingCount > 0 && !appDevActive ? (
-            <span className="pending-dot" title={`${appDevPendingCount} 项待确认`} />
-          ) : null}
         </button>
-        <PendingProposalsPanel
-          proposals={snapshot?.pendingProposals ?? []}
-          busy={proposalBusy}
-          errors={proposalErrors}
-          locationOf={proposalLocation}
-          canOpen={canOpenProposal}
-          onOpen={onOpenProposal}
-          onConfirm={onConfirmProposal}
-          onReject={onRejectProposal}
-        />
       </div>
 
       {snapshot && organizations.length === 0 ? null : (

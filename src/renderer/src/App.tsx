@@ -1,13 +1,5 @@
 import { useCallback, type JSX } from 'react'
-import {
-  MAIN_CONVERSATION_ID,
-  isChiefConversationId,
-  isTaskConversationId,
-  organizationIdFromConversation,
-  taskIdFromConversation
-} from '@shared/chat'
-import { APP_DEV_CONVERSATION_ID } from '@shared/apps'
-import type { OrganizationView, ProposalView } from '@shared/organization'
+import type { OrganizationView } from '@shared/organization'
 import {
   NoTeamsPanel,
   SettingsKeyLeaveConfirm,
@@ -60,47 +52,6 @@ export default function App(): JSX.Element {
 
   const draftView = chat.draftView
 
-  /** 全局待确认列表里这条提案的目标会话现在能不能打开（打不开也能就地确认 / 取消）。 */
-  const canOpenProposal = (proposal: ProposalView): boolean => {
-    const conversationId = proposal.conversationId
-    if (conversationId === MAIN_CONVERSATION_ID || conversationId === APP_DEV_CONVERSATION_ID) {
-      return true
-    }
-    if (isChiefConversationId(conversationId)) {
-      const organizationId = organizationIdFromConversation(conversationId)
-      return Boolean(
-        snapshot?.organizations.some((org) => org.id === organizationId && !org.isSystem)
-      )
-    }
-    if (isTaskConversationId(conversationId)) {
-      const taskId = taskIdFromConversation(conversationId)
-      return Boolean(snapshot?.tasks.some((task) => task.id === taskId && task.canOpen))
-    }
-    return false
-  }
-
-  const openProposal = (proposal: ProposalView): void => {
-    const conversationId = proposal.conversationId
-    if (conversationId === MAIN_CONVERSATION_ID) {
-      chat.selectMain()
-      return
-    }
-    if (conversationId === APP_DEV_CONVERSATION_ID) {
-      chat.selectAppDev()
-      return
-    }
-    if (isChiefConversationId(conversationId)) {
-      const organizationId = organizationIdFromConversation(conversationId)
-      if (organizationId) void chat.selectOrganization(organizationId)
-      return
-    }
-    if (isTaskConversationId(conversationId)) {
-      const taskId = taskIdFromConversation(conversationId)
-      const task = snapshot?.tasks.find((item) => item.id === taskId)
-      if (task) tasks.openTask(task)
-    }
-  }
-
   const handleDismissToast = useCallback(
     (scope: AppToastScope): void => {
       if (scope === 'taskConversation') tasks.setTaskConversationError(null)
@@ -148,12 +99,6 @@ export default function App(): JSX.Element {
         onDeleteOrganization={(organization: OrganizationView) =>
           team.openOrganizationAction('delete_organization', organization)
         }
-        proposalBusy={proposals.proposalBusy}
-        proposalErrors={proposals.proposalErrors}
-        canOpenProposal={canOpenProposal}
-        onOpenProposal={openProposal}
-        onConfirmProposal={(proposal) => void proposals.confirmProposal(proposal)}
-        onRejectProposal={(proposal) => void proposals.rejectProposal(proposal)}
         settingsOpen={settings.settingsOpen}
         onOpenSettings={settings.openSettings}
       />
