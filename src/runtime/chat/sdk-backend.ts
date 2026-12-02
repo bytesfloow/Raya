@@ -17,6 +17,12 @@ import type {
   SessionCreateOptions
 } from './backend'
 import { ProviderFailure } from './errors'
+import {
+  TOOL_UPDATE_THROTTLE_MS,
+  summarizeToolArgs,
+  toolLabel,
+  toolOutputText
+} from './tool-summary'
 
 const TOOL_STATUS_TEXT: Record<string, string> = {
   read_file: '正在读取文件…',
@@ -114,6 +120,13 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
   private unsubscribe: (() => void) | null = null
   private closed = false
   private lastAssistantText: string | undefined
+  /** 当前这条 assistant 消息里已经上抛的思考文本（用于 message_end 兑底去重）。 */
+  private reasoningEmitted = ''
+  /** toolCallId → 工具开始时刻（毫秒），用于计算耗时与 update 限流。 */
+  private readonly toolStartedAt = new Map<string, number>()
+  private readonly toolUpdatedAt = new Map<string, number>()
+  /** toolCallId → 参数摘要；end 事件不带 args，沿用在 start / update 算过的摘要。 */
+  private readonly toolSummaries = new Map<string, string>()
   /**
    * SDK 会把 401 / 凭证失效吞成「没有最终文字」。这里记住 provider 给出的
    * errorMessage，send() 发现空回复时直接抛出，让上层按认证类错误处理。
@@ -125,32 +138,19 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
     private readonly onEvent: (event: SessionBackendEvent) => void
   ) {
     this.unsubscribe = this.session.subscribe((event) => {
-      if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
-        this.onEvent({ type: 'delta', delta: event.assistantMessageEvent.delta })
+      if (event.type === 'message_start' && event.message.role === 'assistant') {
+        // 每条 assistant 消息各算各的思考，避免多轮 tool use 之间互相去重。
+        this.reasoningEmitted = ''
+        return
+      }
+
+      if (event.type === 'message_update') {
+        this.handleAssistantEvent(event.assistantMessageEvent)
         return
       }
 
       if (event.type === 'message_end' && event.message.role === 'assistant') {
-        const contentTypes = Array.isArray(event.message.content)
-          ? event.message.content.map((part) => part.type).join(',')
-          : 'none'
-        let text = ''
-        if (Array.isArray(event.message.content)) {
-          for (const part of event.message.content) {
-            if (part.type === 'text') text += part.text
-          }
-        }
-        const failed =
-          event.message.stopReason === 'error' || Boolean(event.message.errorMessage)
-        if (failed) {
-          this.lastProviderError =
-            event.message.errorMessage?.trim() ||
-            `模型请求失败（stopReason=${event.message.stopReason}）。`
-        }
-        this.lastAssistantText = text
-        console.log(
-          `[raya:chat] message_end assistant content=${contentTypes} textLength=${text.length} stopReason=${event.message.stopReason}${failed ? ' providerError=yes' : ''}`
-        )
+        this.handleAssistantMessageEnd(event.message)
         return
       }
 
@@ -160,14 +160,66 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
           type: 'status',
           text: TOOL_STATUS_TEXT[event.toolName] ?? `正在调用工具 ${event.toolName}…`
         })
+        this.toolStartedAt.set(event.toolCallId, Date.now())
+        this.toolSummaries.set(event.toolCallId, summarizeToolArgs(event.args))
+        this.onEvent({
+          type: 'tool',
+          tool: {
+            id: event.toolCallId,
+            name: event.toolName,
+            label: toolLabel(event.toolName),
+            status: 'running',
+            summary: this.toolSummaries.get(event.toolCallId) ?? '',
+            startedAt: this.startedAtIso(event.toolCallId)
+          }
+        })
+        return
+      }
+
+      if (event.type === 'tool_execution_update') {
+        // 限流：长输出工具的 update 可能每几毫秒一次，不节流会把 state / IPC 打成风暴。
+        const now = Date.now()
+        const last = this.toolUpdatedAt.get(event.toolCallId) ?? 0
+        if (now - last < TOOL_UPDATE_THROTTLE_MS) return
+        this.toolUpdatedAt.set(event.toolCallId, now)
+        this.onEvent({
+          type: 'tool',
+          tool: {
+            id: event.toolCallId,
+            name: event.toolName,
+            label: toolLabel(event.toolName),
+            status: 'running',
+            summary:
+              this.toolSummaries.get(event.toolCallId) ?? summarizeToolArgs(event.args),
+            output: toolOutputText(event.partialResult, false),
+            startedAt: this.startedAtIso(event.toolCallId)
+          }
+        })
         return
       }
 
       if (event.type === 'tool_execution_end') {
+        const durationMs = event.durationMs ?? this.elapsedFor(event.toolCallId)
         console.log(
-          `[raya:chat] tool end name=${event.toolName} isError=${event.isError} durationMs=${event.durationMs ?? 'n/a'}`
+          `[raya:chat] tool end name=${event.toolName} isError=${event.isError} durationMs=${durationMs ?? 'n/a'}`
         )
         this.onEvent({ type: 'status', text: '工具执行完成，正在整理回复…' })
+        this.onEvent({
+          type: 'tool',
+          tool: {
+            id: event.toolCallId,
+            name: event.toolName,
+            label: toolLabel(event.toolName),
+            status: event.isError ? 'error' : 'ok',
+            summary: this.toolSummaries.get(event.toolCallId) ?? '',
+            output: toolOutputText(event.result, event.isError),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            startedAt: this.startedAtIso(event.toolCallId)
+          }
+        })
+        this.toolStartedAt.delete(event.toolCallId)
+        this.toolUpdatedAt.delete(event.toolCallId)
+        this.toolSummaries.delete(event.toolCallId)
         return
       }
 
@@ -201,6 +253,92 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
     })
   }
 
+  /** 思考流：thinking_start / thinking_delta 直接上抛，thinking_end 只兑底。 */
+  private handleAssistantEvent(event: {
+    type: string
+    contentIndex?: number
+    delta?: string
+    content?: string
+    partial?: unknown
+  }): void {
+    if (event.type === 'text_delta') {
+      this.onEvent({ type: 'delta', delta: event.delta ?? '' })
+      return
+    }
+
+    if (event.type === 'thinking_start') {
+      // 被安全策略删改的思考（redacted）在 start 时就是完整内容，之后不会再有 delta。
+      const partial = event.partial as { content?: Array<{ type?: string; thinking?: string }> }
+      const index = event.contentIndex ?? 0
+      const part = Array.isArray(partial?.content) ? partial.content[index] : undefined
+      if (part?.type === 'thinking' && typeof part.thinking === 'string' && part.thinking) {
+        this.emitReasoning(part.thinking)
+      }
+      return
+    }
+
+    if (event.type === 'thinking_delta') {
+      if (event.delta) this.emitReasoning(event.delta)
+      return
+    }
+
+    if (event.type === 'thinking_end') {
+      // 已经推过 delta 的不重复；个别 provider 只在 end 给全文时在这里补上。
+      this.emitMissingReasoning(event.content ?? '')
+    }
+  }
+
+  private handleAssistantMessageEnd(message: {
+    content?: unknown
+    stopReason?: string
+    errorMessage?: string
+  }): void {
+    const parts = Array.isArray(message.content) ? message.content : []
+    const contentTypes = parts.map((part) => (part as { type?: string }).type).join(',')
+    let text = ''
+    let thinking = ''
+    for (const raw of parts) {
+      const part = raw as { type?: string; text?: string; thinking?: string }
+      if (part.type === 'text' && typeof part.text === 'string') text += part.text
+      if (part.type === 'thinking' && typeof part.thinking === 'string') thinking += part.thinking
+    }
+    // 兑底：整条消息的思考块比已上抛的多，就把剩下的补上（不会重复）。
+    this.emitMissingReasoning(thinking)
+
+    const failed = message.stopReason === 'error' || Boolean(message.errorMessage)
+    if (failed) {
+      this.lastProviderError =
+        message.errorMessage?.trim() || `模型请求失败（stopReason=${message.stopReason}）。`
+    }
+    this.lastAssistantText = text
+    console.log(
+      `[raya:chat] message_end assistant content=${contentTypes} textLength=${text.length} reasoningLength=${thinking.length} stopReason=${message.stopReason}${failed ? ' providerError=yes' : ''}`
+    )
+  }
+
+  private emitReasoning(delta: string): void {
+    if (!delta) return
+    this.reasoningEmitted += delta
+    this.onEvent({ type: 'reasoning', delta })
+  }
+
+  /** 只补发「权威全文里已上抛部分之后」的差异，避免 start / end 两处重复。 */
+  private emitMissingReasoning(full: string): void {
+    if (!full || full.length <= this.reasoningEmitted.length) return
+    if (!full.startsWith(this.reasoningEmitted)) return
+    this.emitReasoning(full.slice(this.reasoningEmitted.length))
+  }
+
+  private startedAtIso(toolCallId: string): string {
+    const startedAt = this.toolStartedAt.get(toolCallId)
+    return new Date(startedAt ?? Date.now()).toISOString()
+  }
+
+  private elapsedFor(toolCallId: string): number | undefined {
+    const startedAt = this.toolStartedAt.get(toolCallId)
+    return startedAt === undefined ? undefined : Date.now() - startedAt
+  }
+
   get id(): string {
     return this.session.sessionId
   }
@@ -218,6 +356,10 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
     // 只认本次 prompt 期间产生的 assistant message，避免拿上一轮的文本兜底。
     this.lastAssistantText = undefined
     this.lastProviderError = null
+    this.reasoningEmitted = ''
+    this.toolStartedAt.clear()
+    this.toolUpdatedAt.clear()
+    this.toolSummaries.clear()
     await this.session.prompt(text, { expandPromptTemplates: false })
     const finalText = this.takeLastAssistantText()
     console.log(
