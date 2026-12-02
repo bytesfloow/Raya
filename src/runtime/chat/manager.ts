@@ -227,6 +227,11 @@ export class ConversationManager {
         throw new Error('这个任务已失败结束，请从角色入口新开任务会话。')
       }
     }
+    // 审批门禁：这条会话里还有待确认的变更时，新消息一律拒绝（文案可读，不静默写入）。
+    // 放在归档 / 成员删除等既有只读原因之后：那些原因优先，提示不会被这里覆盖。
+    if (this.proposals.hasPendingIn(conversationId)) {
+      throw new Error('本会话还有待确认的变更，请先确认或取消卡片上的变更，再发送新消息。')
+    }
     const service = await this.getService(conversationId)
     await service.startSend(text)
     return service.getState()

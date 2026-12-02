@@ -362,6 +362,15 @@ export class ProposalService {
     return this.pending.size > 0
   }
 
+  /**
+   * 这条会话（按展示归属）是否还有待确认变更。
+   * 审批门禁用它按会话加锁：只有「卡片就挂在这个窗口里」的会话被锁，
+   * 别的会话即使有待确认变更也照常可发。
+   */
+  hasPendingIn(conversationId: string): boolean {
+    return this.pendingInConversation(conversationId) !== null
+  }
+
   async propose(
     payload: ProposalPayload,
     signal?: AbortSignal,
