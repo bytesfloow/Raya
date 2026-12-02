@@ -117,8 +117,9 @@ function autoResize(el: HTMLTextAreaElement | null): void {
  * 思考块：助手气泡内、正文上方。
  *
  * - streaming 时默认展开，标题「思考中…」；完成后自动收起为「思考过程」。
- * - 用户亲自点过 summary 就尊重用户选择（pinned），不再自动开合。
- *   只认 trusted 的 toggle：改 `open` 属性也会派发 toggle，那种不算用户操作。
+ * - 用户亲自展开 / 收起后就尊重用户的选择（pinned），不再自动开合。
+ *   只认 summary 上的点击（鼠标与键盘 Enter / Space 都会走这里）：
+ *   改 `open` 属性也会派发 toggle，那条路不能当用户操作。
  */
 function ThinkingBlock({ text, streaming }: { text: string; streaming: boolean }): JSX.Element {
   const [pinned, setPinned] = useState<boolean | null>(null)
@@ -130,13 +131,16 @@ function ThinkingBlock({ text, streaming }: { text: string; streaming: boolean }
       data-thinking-streaming={streaming ? 'true' : 'false'}
       data-thinking-length={text.length}
       open={open}
-      onToggle={(event) => {
-        const native = event.nativeEvent
-        if (!native.isTrusted) return
-        setPinned((event.currentTarget as HTMLDetailsElement).open)
-      }}
     >
-      <summary aria-label={streaming ? '思考中，展开或收起思考过程' : '思考过程'}>
+      <summary
+        aria-label={streaming ? '思考中，展开或收起思考过程' : '思考过程'}
+        onClick={(event) => {
+          // 点击发生在浏览器翻转 open 之前，所以记录「接下来会变成什么」。
+          const details = event.currentTarget.parentElement as HTMLDetailsElement | null
+          if (!details) return
+          setPinned(!details.open)
+        }}
+      >
         {streaming ? '思考中…' : '思考过程'}
       </summary>
       <div className="thinking-body">{text}</div>
