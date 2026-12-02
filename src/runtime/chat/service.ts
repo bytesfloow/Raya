@@ -26,7 +26,7 @@ import {
 import type { TaskRecord } from '../../shared/organization'
 import type { AgentSessionHandle, SessionBackend, SessionBackendEvent } from './backend'
 import { EMPTY_REPLY_MESSAGE, classifySessionError, isAbortError } from './errors'
-import { fitToolOutput, upsertTool } from './tool-summary'
+import { applyToolEvent } from './tool-summary'
 
 interface PendingRun {
   assistantId: string
@@ -610,7 +610,7 @@ export class ConversationService {
     }
 
     if (event.type === 'tool') {
-      run.tools = upsertTool(run.tools, fitToolOutput(run.tools, event.tool))
+      run.tools = applyToolEvent(run.tools, event.tool)
       const tool = run.tools.find((item) => item.id === event.tool.id) ?? event.tool
       if (this.patchMessageReasoningOrTools(run.assistantId, { tools: run.tools.slice() })) {
         this.emit({

@@ -15,6 +15,8 @@ import type { ChatToolCall } from '../../shared/chat'
 export const TOOL_OUTPUT_LIMIT = 2048
 /** 每条消息里所有工具输出之和的上限。 */
 export const MESSAGE_TOOL_OUTPUT_LIMIT = 16 * 1024
+/** 预算收紧时，每行至少留这么多字符（够看到首行或错误摘要）。 */
+export const MIN_TOOL_OUTPUT = 256
 /** 同一个工具的 tool_execution_update 最短间隔。 */
 export const TOOL_UPDATE_THROTTLE_MS = 120
 /** 参数摘要上限。 */
@@ -135,20 +137,47 @@ export function toolOutputText(result: unknown, isError: boolean): string {
  * 把一条工具输出压进「每消息总量」预算里。
  * 先到先得：前面的工具占住额度，后面的输出按剩余额度截断，保证新工具行仍然可见。
  */
-export function fitToolOutput(tools: ChatToolCall[], next: ChatToolCall): ChatToolCall {
-  if (!next.output) return next
-  const used = tools.reduce(
-    (sum, tool) => (tool.id === next.id ? sum : sum + (tool.output?.length ?? 0)),
-    0
-  )
-  const allowance = Math.max(0, MESSAGE_TOOL_OUTPUT_LIMIT - used)
-  if (next.output.length <= allowance) return next
-  const note = `…（已截断，本条消息输出总量上限 ${MESSAGE_TOOL_OUTPUT_LIMIT} 字符）`
-  const kept =
-    allowance <= note.length
-      ? clipText(next.output, TOOL_OUTPUT_LIMIT).slice(0, Math.max(0, allowance))
-      : next.output.slice(0, allowance - note.length) + note
-  return { ...next, output: kept }
+/**
+ * 把一条工具事件合进列表：先按 id 幂等 upsert，再守「每消息总量」预算。
+ *
+ * 超预算时先削最长的旧输出（每行至少留 MIN_TOOL_OUTPUT，保证每行都还能看出点什么），
+ * 都削到下限还不够才压新来的这条。这样长输出工具不会把新工具行挤成空行。
+ */
+export function applyToolEvent(tools: ChatToolCall[], next: ChatToolCall): ChatToolCall[] {
+  const merged = upsertTool(tools, next).map((tool) => ({ ...tool }))
+  const index = merged.findIndex((tool) => tool.id === next.id)
+  if (index === -1) return merged
+  const target = merged[index]
+  if (!target.output) return merged
+  target.output = clipText(target.output, TOOL_OUTPUT_LIMIT)
+
+  const total = (): number => merged.reduce((sum, tool) => sum + (tool.output?.length ?? 0), 0)
+  while (total() > MESSAGE_TOOL_OUTPUT_LIMIT) {
+    let largestIndex = -1
+    let largest = MIN_TOOL_OUTPUT
+    merged.forEach((tool, at) => {
+      const length = tool.output?.length ?? 0
+      if (length > largest) {
+        largest = length
+        largestIndex = at
+      }
+    })
+    if (largestIndex === -1) break
+    const overflow = total() - MESSAGE_TOOL_OUTPUT_LIMIT
+    merged[largestIndex].output = truncateForBudget(
+      merged[largestIndex].output ?? '',
+      Math.max(MIN_TOOL_OUTPUT, largest - overflow)
+    )
+  }
+  return merged
+}
+
+function truncateForBudget(text: string, max: number): string {
+  if (text.length <= max) return text
+  if (max <= 0) return ''
+  const note = `…（已截断：本条消息工具输出总量上限 ${MESSAGE_TOOL_OUTPUT_LIMIT} 字符）`
+  if (max <= note.length) return text.slice(0, max)
+  return text.slice(0, max - note.length) + note
 }
 
 /** 按 id 幂等 upsert：同一次调用的 start / update / end 只留一行。 */
