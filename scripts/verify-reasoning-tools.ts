@@ -597,9 +597,9 @@ async function main(): Promise<void> {
         panel.includes('data-thinking') &&
           panel.includes('思考中…') &&
           panel.includes('思考过程') &&
-          panel.includes('isTrusted') &&
+          panel.includes('onClick={(event) => {') &&
           styles.includes('.thinking > summary'),
-        'details[data-thinking] + trusted toggle + 标题两态'
+        'details[data-thinking] + summary 点击才 pin + 标题两态'
       )
       record(
         'renderer-has-tool-rows-with-status-attributes',
