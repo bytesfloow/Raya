@@ -11,7 +11,7 @@ import {
 import type { ProposalView, TaskEventView, TaskView } from '@shared/organization'
 import { formatDayLabel } from '../lib/format'
 import { MarkdownBody } from '../lib/markdown'
-import { sortTimeline } from '../lib/timeline-order'
+import { proposalsForConversation, sortTimeline } from '../lib/timeline-order'
 import { ProposalCard } from './ProposalCard'
 
 interface ChatPanelProps {
@@ -360,8 +360,7 @@ export function ChatPanel({
     // Chief 窗口也要渲染：Chief 派下去的任务里的变更，卡片归属就是这条 Chief 会话，
     // 切回发起变更的会话时必须能看到那张卡，不能落在一个空窗口上。
     if (isSystem || isChief) {
-      for (const proposal of proposals) {
-        if (proposal.conversationId !== conversationId) continue
+      for (const proposal of proposalsForConversation(proposals, conversationId)) {
         const at = proposal.status === 'pending' ? proposal.createdAt : (proposal.resolvedAt ?? proposal.createdAt)
         raw.push({ key: `proposal:${proposal.id}`, at, kind: 'proposal', proposal })
       }

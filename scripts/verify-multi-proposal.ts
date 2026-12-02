@@ -3,7 +3,8 @@
  *
  * 产品语义（用户明确要求）：
  *   - 每条会话最多 1 张 pending 提案，不同会话可以同时各有一张；
- *   - 卡片渲染在它所属的会话窗口里，确认 / 取消只影响本卡；
+ *   - 卡片只渲染在它所属的会话窗口里，确认 / 取消只影响本卡；
+ *   - 侧栏没有任何审批入口 / 计数红点，也没有「去处理」跳转；
  *   - 同一会话再提案立即被拒，文案点名「本会话」与旧卡标题；
  *   - 委派任务里的提案仍归属用户来源会话（不回退到 c79f059 之前的行为）；
  *   - 重启后所有 pending 都还在、都还能确认，不静默丢弃。
@@ -30,6 +31,11 @@ import {
 } from '../src/shared/chat.ts'
 import { APP_DEV_CONVERSATION_ID } from '../src/shared/apps.ts'
 import type { ProposalView } from '../src/shared/organization.ts'
+import { proposalsForConversation } from '../src/renderer/src/lib/timeline-order.ts'
+import {
+  scanSidebarForApprovalEntries,
+  sidebarKeepsCardsInTheirConversation
+} from './lib/sidebar-approvals.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-multi-proposal')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
@@ -149,6 +155,33 @@ async function main(): Promise<void> {
           1,
       pendingAfterTwo.map((view) => `${view.conversationId}:${view.kind}`).join(', ')
     )
+    // 与渲染层同一条过滤：切到哪条会话，就只看到哪条会话的卡（侧栏不参与）。
+    const mainWindow = proposalsForConversation(pendingAfterTwo, MAIN_CONVERSATION_ID)
+    const appDevWindow = proposalsForConversation(pendingAfterTwo, APP_DEV_CONVERSATION_ID)
+    const chiefWindowBefore = proposalsForConversation(pendingAfterTwo, chiefConversationId(team.id))
+    record(
+      'switching-conversation-shows-only-its-own-card',
+      mainWindow.length === 1 &&
+        mainWindow[0].id === mainCard!.id &&
+        appDevWindow.length === 1 &&
+        appDevWindow[0].id === appDevCard!.id &&
+        chiefWindowBefore.length === 0,
+      `main=${mainWindow.length} appDev=${appDevWindow.length} chief=${chiefWindowBefore.length}`
+    )
+    const sidebarScan = await scanSidebarForApprovalEntries()
+    record(
+      'sidebar-has-no-approval-entry-and-no-count',
+      sidebarScan.ok,
+      sidebarScan.ok
+        ? `scanned=${sidebarScan.scanned.join(',')} 无待确认索引 / 去处理 / 计数红点`
+        : `found=${sidebarScan.found.join(',')}`
+    )
+    const cardsInConversation = await sidebarKeepsCardsInTheirConversation()
+    record(
+      'cards-are-visible-only-inside-their-conversation',
+      cardsInConversation.ok,
+      cardsInConversation.detail
+    )
 
     /* ---------------- 2. 同一会话再提案：立即被拒，点名本会话与旧卡标题 ---------------- */
     let sameConversationConflict: unknown = null
@@ -173,6 +206,8 @@ async function main(): Promise<void> {
         conflictMessage.includes(mainCard!.title) &&
         conflictMessage.includes('本会话已有待确认变更') &&
         /请先确认或取消它/.test(conflictMessage) &&
+        /回到发起这次变更的会话|回到与 .* 的对话|回到「应用开发」对话/.test(conflictMessage) &&
+        !/侧栏|去处理|确认面板/.test(conflictMessage) &&
         !/系统同一时间只保留一张|全局/.test(conflictMessage),
       `code=${conflict?.code ?? 'none'} message=${conflictMessage || '(none)'}`
     )
@@ -430,6 +465,17 @@ async function main(): Promise<void> {
       restoredMain?.conversationId === MAIN_CONVERSATION_ID &&
         restoredAppDev?.conversationId === APP_DEV_CONVERSATION_ID,
       `main=${restoredMain?.conversationId ?? 'none'} appDev=${restoredAppDev?.conversationId ?? 'none'}`
+    )
+    // 重启后卡片仍然只在各自窗口可见（侧栏依旧没有入口）。
+    const restoredMainWindow = proposalsForConversation(restored, MAIN_CONVERSATION_ID)
+    const restoredAppDevWindow = proposalsForConversation(restored, APP_DEV_CONVERSATION_ID)
+    record(
+      'restart-keeps-each-card-in-its-own-window',
+      restoredMainWindow.length === 1 &&
+        restoredAppDevWindow.length === 1 &&
+        restoredMainWindow[0].id === restartMainCard!.id &&
+        restoredAppDevWindow[0].id === restartAppDevCard!.id,
+      `mainWindow=${restoredMainWindow.length} appDevWindow=${restoredAppDevWindow.length}`
     )
     const restoredAppliedMain = restoredMain ? await proposals.confirm(restoredMain.id) : null
     const restoredAppliedAppDev = restoredAppDev ? await proposals.confirm(restoredAppDev.id) : null

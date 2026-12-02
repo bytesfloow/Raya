@@ -34,7 +34,13 @@ import {
   chiefConversationId,
   taskConversationId
 } from '../src/shared/chat.ts'
+import { APP_DEV_CONVERSATION_ID } from '../src/shared/apps.ts'
 import type { ProposalView } from '../src/shared/organization.ts'
+import { proposalsForConversation } from '../src/renderer/src/lib/timeline-order.ts'
+import {
+  scanSidebarForApprovalEntries,
+  sidebarKeepsCardsInTheirConversation
+} from './lib/sidebar-approvals.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-proposal-visibility')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
@@ -64,10 +70,24 @@ async function pendingView(proposals: ProposalService): Promise<ProposalView> {
   throw new Error('提案没有在预期时间内进入待确认状态。')
 }
 
+async function pendingIn(
+  proposals: ProposalService,
+  conversationId: string
+): Promise<ProposalView | null> {
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline) {
+    const view = proposals
+      .getPendingViews()
+      .find((item) => item.conversationId === conversationId)
+    if (view) return view
+    await sleep(10)
+  }
+  return null
+}
+
 function createService(repo: ReturnType<typeof createOrganizationRepository>): ProposalService {
   return new ProposalService(repo, () => undefined, () => undefined)
 }
-
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
@@ -296,7 +316,76 @@ async function main(): Promise<void> {
     await proposals.reject(renamePending.id)
     await renameCall
 
-    /* ------------------ 8. 退出路径的 abort 不丢 pending ------------------ */
+    /* ------------------ 8. 两条会话各一张卡：各自窗口可见，侧栏无入口 ------------------ */
+    const mainWindowCall = proposals.propose(
+      {
+        kind: 'create_bot',
+        input: { name: 'Main 窗口的卡', responsibilities: '验证会话内可见', organizationId: team.id }
+      },
+      undefined,
+      MAIN_CONVERSATION_ID
+    )
+    const mainWindowCard = await pendingIn(proposals, MAIN_CONVERSATION_ID)
+    const appWindowCall = proposals.propose(
+      {
+        kind: 'create_bot',
+        input: { name: '应用开发窗口的卡', responsibilities: '验证会话内可见', organizationId: team.id }
+      },
+      undefined,
+      APP_DEV_CONVERSATION_ID
+    )
+    const appWindowCard = await pendingIn(proposals, APP_DEV_CONVERSATION_ID)
+    const twoCards = proposals.getPendingViews()
+    // 与渲染层同一条过滤：窗口切到哪条会话，就只看到哪条会话的卡。
+    const mainWindow = proposalsForConversation(twoCards, MAIN_CONVERSATION_ID)
+    const appWindow = proposalsForConversation(twoCards, APP_DEV_CONVERSATION_ID)
+    const otherWindow = proposalsForConversation(twoCards, chiefConversationId(team.id))
+    record(
+      'two-conversations-hold-one-card-each',
+      mainWindowCard !== null && appWindowCard !== null && twoCards.length === 2,
+      `main=${mainWindowCard?.id ?? 'none'} appDev=${appWindowCard?.id ?? 'none'} pending=${twoCards.length}`
+    )
+    record(
+      'switching-conversation-shows-only-its-own-card',
+      mainWindow.length === 1 &&
+        mainWindow[0].conversationId === MAIN_CONVERSATION_ID &&
+        appWindow.length === 1 &&
+        appWindow[0].conversationId === APP_DEV_CONVERSATION_ID &&
+        otherWindow.length === 0,
+      `main=${mainWindow.length} appDev=${appWindow.length} chief=${otherWindow.length}`
+    )
+
+    const sidebarScan = await scanSidebarForApprovalEntries()
+    record(
+      'sidebar-has-no-approval-entry',
+      sidebarScan.ok,
+      sidebarScan.ok
+        ? `scanned=${sidebarScan.scanned.join(',')} 无待确认索引 / 去处理 / 计数红点`
+        : `found=${sidebarScan.found.join(',')}`
+    )
+    const cardsInConversation = await sidebarKeepsCardsInTheirConversation()
+    record(
+      'cards-are-visible-only-inside-their-conversation',
+      cardsInConversation.ok,
+      cardsInConversation.detail
+    )
+    await proposals.reject(mainWindowCard!.id)
+    await mainWindowCall
+    const appAfterMainRejected = proposals
+      .getPendingViews()
+      .find((view) => view.id === appWindowCard!.id)
+    record(
+      'confirming-or-cancelling-one-card-leaves-the-other-alone',
+      appAfterMainRejected?.status === 'pending' &&
+        proposalsForConversation(proposals.getPendingViews(), APP_DEV_CONVERSATION_ID).length === 1,
+      `appDev=${
+        appAfterMainRejected?.status ?? 'missing'
+      } pending=${proposals.getPendingViews().length}`
+    )
+    await proposals.reject(appWindowCard!.id)
+    await appWindowCall
+
+    /* ------------------ 9. 退出路径的 abort 不丢 pending ------------------ */
     const shutdownTask = repo.createTask({
       organizationId: SYSTEM_ORG_ID,
       parentTaskId: null,
@@ -330,7 +419,7 @@ async function main(): Promise<void> {
       `dbStatus=${persisted?.status ?? 'missing'} outcome=${shutdownOutcome.status}`
     )
 
-    /* ------------------ 9. 重启后卡片仍在、仍在 Main、仍可确认 ------------------ */
+    /* ------------------ 10. 重启后卡片仍在、仍在 Main、仍可确认 ------------------ */
     await repo.close()
     repo = createOrganizationRepository(DB_PATH)
     await repo.open()
