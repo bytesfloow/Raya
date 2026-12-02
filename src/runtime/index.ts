@@ -525,7 +525,7 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       try {
         if (!proposals) throw new Error('变更服务尚未初始化。')
         // 应答没送到主进程 = 界面上永远不会出现这张卡：先把这次界面提案收口，
-        // 否则它会一直占着全局唯一的待确认槽位，后续变更只能重启才能继续。
+        // 否则它会一直占着界面确认槽位，之后从界面发起的变更只能重启才能继续。
         const proposalId =
           message.proposalId ??
           (message.proposalRequestId ? uiProposalByRequest.get(message.proposalRequestId) : undefined)

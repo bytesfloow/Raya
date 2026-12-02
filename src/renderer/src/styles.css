@@ -180,7 +180,7 @@ input:focus-visible {
   flex: none;
 }
 
-/* 全局待确认入口：所有 pending 都在这里能看到并处理（NEW-A）。 */
+/* 跨会话待确认索引：列出所有会话的 pending，卡片本身仍渲染在各自会话里。 */
 .pending-panel {
   margin-top: 4px;
   border-radius: var(--r-sm);

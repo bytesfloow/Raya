@@ -1,16 +1,12 @@
 import { useState, type JSX } from 'react'
-import {
-  MAIN_CONVERSATION_ID,
-  isChiefConversationId,
-  isTaskConversationId
-} from '@shared/chat'
-import { APP_DEV_CONVERSATION_ID } from '@shared/apps'
 import type { ProposalView } from '@shared/organization'
 
 interface PendingProposalsPanelProps {
   proposals: ProposalView[]
   busy: Record<string, boolean>
   errors: Record<string, string>
+  /** 这条提案所属会话 / 团队的可读归属（由侧栏根据快照解析）。 */
+  locationOf: (proposal: ProposalView) => string
   /** 该提案的会话当前能否在界面上打开；打不开时仍可在本列表里直接确认 / 取消。 */
   canOpen: (proposal: ProposalView) => boolean
   onOpen: (proposal: ProposalView) => void
@@ -18,26 +14,18 @@ interface PendingProposalsPanelProps {
   onReject: (proposal: ProposalView) => void
 }
 
-function locationLabel(conversationId: string): string {
-  if (conversationId === MAIN_CONVERSATION_ID) return 'Main bot'
-  if (conversationId === APP_DEV_CONVERSATION_ID) return '应用开发'
-  if (isChiefConversationId(conversationId)) return '团队 Chief'
-  if (isTaskConversationId(conversationId)) return '成员会话'
-  return '确认面板'
-}
-
 /**
- * 全局待确认入口（NEW-A）。
+ * 跨会话的待确认索引。
  *
- * 确认卡片此前只渲染在「发起提案的那条会话」里：提案落在后台委派任务会话时，
- * 用户界面上没有任何卡片，也无法进入那条会话，于是所有变更被一张看不见的卡锁死。
- * 这里把所有 pending 无条件列出来，确认 / 取消直接走同一条 IPC；
- * 即使某条会话本身打不开，用户也能在这里把它处理掉。
+ * 卡片本身各自渲染在自己的会话窗口里（每条会话最多一张），这里只是索引：
+ * 列出所有会话的 pending、归属会话 / 团队，并给出跳转与就地处理的入口。
+ * 它不是唯一入口：在会话里同样可以直接确认 / 取消。
  */
 export function PendingProposalsPanel({
   proposals,
   busy,
   errors,
+  locationOf,
   canOpen,
   onOpen,
   onConfirm,
@@ -57,7 +45,7 @@ export function PendingProposalsPanel({
       >
         <span className="label">
           <span>待确认变更</span>
-          <span className="nav-sub">{expanded ? '点击收起' : '点击展开处理'}</span>
+          <span className="nav-sub">{expanded ? '跨会话索引 · 点击收起' : '跨会话索引 · 点击展开'}</span>
         </span>
         <span className="pending-count" aria-label={`${proposals.length} 项待确认`}>
           {proposals.length}
@@ -82,9 +70,7 @@ export function PendingProposalsPanel({
                   <span className="pending-panel-title" title={proposal.title}>
                     {proposal.title}
                   </span>
-                  <span className="pending-panel-where">
-                    {locationLabel(proposal.conversationId)}
-                  </span>
+                  <span className="pending-panel-where">{locationOf(proposal)}</span>
                 </div>
                 {error ? (
                   <div className="pending-panel-error" data-pending-error>

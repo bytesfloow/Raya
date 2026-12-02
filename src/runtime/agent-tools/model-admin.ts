@@ -136,7 +136,8 @@ export function createManageModelTool(options: ModelAdminToolOptions): unknown {
       'action=set_override 需要 bot，再加 provider 与 model 改这个 bot 的模型覆盖；provider 或 model 任一个留空表示清除覆盖、回到默认。' +
       'provider / model / bot 都可以给 id 或显示名。能选的模型限于本机已绑定供应商的预选模型（read_models 的 action=get 里的 candidates）。' +
       '写操作先出确认卡片：只有 status="applied" 才生效，status="rejected" 是用户拒绝，不是故障。' +
-      '同一时间全局只允许一张待确认卡片：已有待确认时本次调用立即失败并返回旧卡标题，不要声称可以并行出卡。' +
+      '每条会话最多一张待确认卡片：本会话已有待确认时本次调用立即失败并返回旧卡标题，' +
+      '不要声称同一条会话能出两张卡；不同会话的变更可以并行推进。' +
       '密钥不由本工具修改，绑定供应商、填写或清除密钥、移除供应商都需要在设置页面操作：这个工具没有任何参数能携带密钥。',
     annotations: { destructiveHint: true },
     parameters: {

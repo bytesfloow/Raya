@@ -212,8 +212,8 @@ function manageBotTool(
     label: '管理 bot',
     description:
       '创建、修改或删除单个 bot。写操作先出确认卡片，用户确认后才写入，返回 status。' +
-      '同一时间全局只允许一张待确认卡片：已有待确认时，本次调用会立即失败并返回那张卡片的标题，' +
-      '此时不要重复提交，也不要声称两条变更可以并行出卡。' +
+      '每条会话最多一张待确认卡片：本会话已有待确认时，本次调用会立即失败并返回那张卡片的标题，' +
+      '此时不要重复提交，也不要声称同一条会话能出两张卡；不同会话的变更可以并行推进。' +
       'action=create：必填 name、responsibilities；可选 title、team（团队 id 或名称，省略表示当前团队）、unassigned=true（创建未分配 bot）。' +
       'action=update：必填 bot；至少再给 name / title / responsibilities / team / unassigned 之一。团队字段只支持未分配 bot 加入团队，或把成员移出团队。' +
       'action=delete：必填 bot；可选 reason。删除团队成员时卡片标题是「删除成员」，与侧栏右键删除一致；' +
@@ -342,8 +342,8 @@ function manageTeamTool(
     label: '管理团队',
     description:
       '创建、修改、复制或删除团队。写操作先出确认卡片，用户确认后才写入，返回 status。' +
-      '同一时间全局只允许一张待确认卡片：已有待确认时，本次调用会立即失败并返回那张卡片的标题，' +
-      '不要重复提交，也不要声称可以并行出卡。' +
+      '每条会话最多一张待确认卡片：本会话已有待确认时，本次调用会立即失败并返回那张卡片的标题，' +
+      '不要重复提交，也不要声称同一条会话能出两张卡；不同会话的变更可以并行推进。' +
       'action=create：必填 name；必须且只能给 existingChief（已有未分配 bot 的 id 或名称）或 newChief（对象 {name, responsibilities, title?}）之一；' +
       '可选 description、newMembers（对象数组）、existingMembers（未分配 bot 的 id 或名称数组）。' +
       'action=update：必填 team；至少再给 name / description / chief（当前团队成员）/ addMembers / removeMembers（id 或名称数组）之一。' +
@@ -526,8 +526,8 @@ function manageMemberTool(
     description:
       '把普通成员移动或复制到别的团队，或删除普通成员。写操作先出确认卡片，用户确认后才写入，返回 status。' +
       '与侧栏右键删除一样，成员还有未归档任务时删除会被拒绝并返回可读原因。' +
-      '同一时间全局只允许一张待确认卡片：已有待确认时，本次调用会立即失败并返回那张卡片的标题，' +
-      '不要重复提交，也不要声称可以并行出卡。' +
+      '每条会话最多一张待确认卡片：本会话已有待确认时，本次调用会立即失败并返回那张卡片的标题，' +
+      '不要重复提交，也不要声称同一条会话能出两张卡；不同会话的变更可以并行推进。' +
       'action=move：必填 bot、to（目标团队 id 或名称），成员离开原团队；只适用于已经属于某个团队的普通成员，未分配的 bot 要进团队请用 manage_team 的 addMembers。' +
       'action=copy：必填 bot、to、name（新成员名称），原团队保留该成员。' +
       'action=delete：必填 bot；可选 reason。' +

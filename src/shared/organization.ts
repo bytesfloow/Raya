@@ -78,10 +78,10 @@ export interface ProposalChange {
 
 export interface ProposalView {
   id: string
-  /** 卡片所属会话，通常是 Main bot 的 main。 */
+  /** 卡片所属（展示）会话：卡片就渲染在这个会话窗口里。 */
   conversationId: string
   kind: ProposalKind
-  /** 确认面板标题，例如「创建 Bot：数据管家」。 */
+  /** 确认卡片标题，例如「创建 Bot：数据管家」。 */
   title: string
   /** 一句话说明会改什么。 */
   summary: string
@@ -114,7 +114,7 @@ export interface OrganizationSnapshot {
   /** 不属于任何团队的普通 bot（Main bot 除外）。 */
   unassignedBots: BotRecord[]
   currentOrganizationId: string | null
-  /** 当前等待用户确认的变更。 */
+  /** 当前等待用户确认的变更；每条会话最多一张，不同会话可并存。 */
   pendingProposals: ProposalView[]
   /** 最近已确认 / 拒绝 / 失败的变更，最新在前。 */
   recentProposals: ProposalView[]

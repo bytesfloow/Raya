@@ -7,7 +7,15 @@ import {
   type JSX,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react'
-import { isTaskConversationId, taskConversationId, taskIdFromConversation, type ChatEvent } from '@shared/chat'
+import {
+  MAIN_CONVERSATION_ID,
+  isChiefConversationId,
+  isTaskConversationId,
+  organizationIdFromConversation,
+  taskConversationId,
+  taskIdFromConversation,
+  type ChatEvent
+} from '@shared/chat'
 import { APP_DEV_BOT_INITIALS, APP_DEV_CONVERSATION_ID } from '@shared/apps'
 import type {
   BotRecord,
@@ -170,6 +178,24 @@ export function Sidebar({
   const appDevPendingCount = (snapshot?.pendingProposals ?? []).filter(
     (proposal) => proposal.conversationId === APP_DEV_CONVERSATION_ID
   ).length
+
+  /** 跨会话索引里的归属：点名的会话 / 团队，而不是笼统的「确认面板」。 */
+  const proposalLocation = (proposal: ProposalView): string => {
+    const conversationId = proposal.conversationId
+    if (conversationId === MAIN_CONVERSATION_ID) return 'Main bot'
+    if (conversationId === APP_DEV_CONVERSATION_ID) return '应用开发'
+    if (isChiefConversationId(conversationId)) {
+      const organizationId = organizationIdFromConversation(conversationId)
+      const organization = organizations.find((org) => org.id === organizationId)
+      return organization ? `${organization.name} · Chief` : '团队 Chief'
+    }
+    if (isTaskConversationId(conversationId)) {
+      const taskId = taskIdFromConversation(conversationId)
+      const task = snapshot?.tasks.find((item) => item.id === taskId)
+      return task ? task.title : '成员会话'
+    }
+    return '确认面板'
+  }
 
   /**
    * 会话预览：按会话 id 集合一次批量拉取（一个团队 = 1 次 IPC），
@@ -349,6 +375,7 @@ export function Sidebar({
           proposals={snapshot?.pendingProposals ?? []}
           busy={proposalBusy}
           errors={proposalErrors}
+          locationOf={proposalLocation}
           canOpen={canOpenProposal}
           onOpen={onOpenProposal}
           onConfirm={onConfirmProposal}
