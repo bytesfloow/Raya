@@ -26,11 +26,18 @@ export function startAcceptFixtures(service: ProposalService): void {
     try {
       const raw = await readFile(watchPath, 'utf8')
       await unlink(watchPath).catch(() => undefined)
-      const payload = JSON.parse(raw) as ProposalPayload
-      console.log(`[raya:runtime] accept fixture propose kind=${payload.kind}`)
-      void service.propose(payload).catch((error: unknown) => {
-        console.error('[raya:runtime] accept fixture propose failed', error)
-      })
+      // 夹具可带 conversationId（如 "app-dev" / "chief:<orgId>"），用来模拟别的会话里的提案；
+      // 省略时与产品默认一致，落在 Main。
+      const fixture = JSON.parse(raw) as ProposalPayload & { conversationId?: string }
+      const { conversationId, ...payload } = fixture
+      console.log(
+        `[raya:runtime] accept fixture propose kind=${payload.kind} conversation=${conversationId ?? 'main'}`
+      )
+      void service.propose(payload as ProposalPayload, undefined, conversationId).catch(
+        (error: unknown) => {
+          console.error('[raya:runtime] accept fixture propose failed', error)
+        }
+      )
     } catch (error: unknown) {
       const code = (error as NodeJS.ErrnoException).code
       if (code !== 'ENOENT') {
