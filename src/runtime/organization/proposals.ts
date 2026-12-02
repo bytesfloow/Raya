@@ -64,7 +64,8 @@ function proposalEntryHint(conversationId?: string): string {
 }
 
 /**
- * 全局只保留一张待确认卡片：已有 pending 时新的提案立即失败。
+ * 每条会话最多一张待确认卡片：本会话已有 pending 时，新提案立即失败；
+ * 别的会话各有一张，互不占用槽位。
  * code 是稳定错误码（会出现在工具结果的 details.error 里），文案给人看。
  */
 export class ProposalConflictError extends Error {
@@ -75,8 +76,8 @@ export class ProposalConflictError extends Error {
   ) {
     super(
       pending
-        ? `已有待确认的变更「${pending.title}」（${pending.id}），请先在确认面板确认或取消它，再发起新的变更。系统同一时间只保留一张确认卡片，不会并行出卡。${proposalEntryHint(pending.conversationId)}`
-        : `已有待确认的变更，请先在确认面板处理它，再发起新的变更。系统同一时间只保留一张确认卡片。${proposalEntryHint()}`
+        ? `本会话已有待确认变更「${pending.title}」（${pending.id}），请先确认或取消它，再发起新的变更。其他会话的变更不受影响，可以并行推进。${proposalEntryHint(pending.conversationId)}`
+        : `本会话已有待确认变更，请先确认或取消它，再发起新的变更。${proposalEntryHint()}`
     )
     this.name = 'ProposalConflictError'
   }
@@ -261,6 +262,7 @@ function pushChange(
 }
 
 export class ProposalService {
+  /** 每条展示会话最多一张待确认卡；不同会话可同时各有一张。 */
   private readonly pending = new Map<string, PendingProposal>()
   private readonly recent: ProposalView[] = []
   /**
@@ -428,23 +430,38 @@ export class ProposalService {
     if (applied) throw new ProposalAlreadyAppliedError(applied)
   }
 
+  /**
+   * 槽位按「展示会话」算：同一窗口里最多一张卡。
+   * 委派任务里的提案展示在派发者的用户会话里，因此与那条会话自己的卡片共用槽位，
+   * 不会出现同一个窗口叠两张卡；不同窗口互不影响。
+   */
+  private pendingInConversation(presentedConversationId: string): PendingProposal | null {
+    for (const entry of this.pending.values()) {
+      if (this.presentedConversationId(entry.view.conversationId) === presentedConversationId) {
+        return entry
+      }
+    }
+    return null
+  }
+
   private createPending(payload: ProposalPayload, conversationId: string): PendingProposal {
     this.assertTaskAttemptAllowed(conversationId, payload)
-    if (this.pending.size > 0) {
-      const existing = Array.from(this.pending.values())[0]
+    const slot = this.presentedConversationId(conversationId)
+    const existing = this.pendingInConversation(slot)
+    if (existing) {
       console.warn(
-        `[raya:org] propose rejected: pending exists id=${existing.view.id} title=${existing.view.title} incoming kind=${payload.kind}`
+        `[raya:org] propose rejected: conversation already pending conversation=${slot} id=${existing.view.id} title=${existing.view.title} incoming kind=${payload.kind}`
       )
       // 该任务被 pending 拦下：槽位释放后重新投递也不再自动出卡。
       this.rememberBlocked(conversationId, {
         id: existing.view.id,
         title: existing.view.title
       })
-      // 不排队、不延迟重试：立即以结构化错误返回当前 pending 的标题，调用方据此提示去处理。
+      // 不排队、不延迟重试：立即以结构化错误返回本会话 pending 的标题，调用方据此提示去处理。
       throw new ProposalConflictError({
         id: existing.view.id,
         title: existing.view.title,
-        conversationId: this.presentedConversationId(existing.view.conversationId)
+        conversationId: slot
       })
     }
 
@@ -563,8 +580,8 @@ export class ProposalService {
     const payload = this.retryable.get(proposalId)
     const view = this.recent.find((item) => item.id === proposalId)
     if (!payload || !view || view.status !== 'failed') return null
-    if (this.pending.size > 0) {
-      const existing = Array.from(this.pending.values())[0]
+    const existing = this.pendingInConversation(this.presentedConversationId(view.conversationId))
+    if (existing) {
       throw new ProposalConflictError({
         id: existing.view.id,
         title: existing.view.title,
@@ -633,7 +650,25 @@ export class ProposalService {
     return true
   }
 
-  /** 用户取消生成 / 关闭应用时，把所有待确认变更收口为已取消。 */
+  /**
+   * 用户取消生成 / 关闭应用时，只把这条会话的待确认变更收口为已取消。
+   * 每条会话各有一张卡，别的会话的卡不能被这次取消顺手清掉。
+   * 任务会话只清它自己发起的卡；用户会话（Main / 应用开发 / Chief）同时清展示在这里的委派卡——
+   * 那些卡的显示位置就是这里，界面上的「停止生成」应当把这张卡也一并释放。
+   */
+  cancelForConversation(conversationId: string, reason: string): void {
+    const byOrigin = isTaskConversationId(conversationId)
+    const entries = Array.from(this.pending.values()).filter(
+      (entry) =>
+        entry.view.conversationId === conversationId ||
+        (!byOrigin && this.presentedConversationId(entry.view.conversationId) === conversationId)
+    )
+    if (entries.length === 0) return
+    for (const entry of entries) this.cancelOne(entry, reason, false)
+    this.emitSnapshot()
+  }
+
+  /** 关闭应用等全局收口：把所有会话的待确认变更一并取消。 */
   cancelAll(reason: string): void {
     if (this.pending.size === 0) return
     const entries = Array.from(this.pending.values())

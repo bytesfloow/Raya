@@ -31,6 +31,7 @@ import {
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { TaskStoreService } from '../src/runtime/tasks/store.ts'
 import type { SessionBackend, SessionCreateOptions, AgentSessionHandle } from '../src/runtime/chat/backend.ts'
+import { MAIN_BOT_ID, ORG_ADMIN_BOT_ID, SYSTEM_ORG_ID } from '../src/persistence/db.ts'
 import { MAIN_CONVERSATION_ID, taskConversationId } from '../src/shared/chat.ts'
 import type { ProposalView } from '../src/shared/organization.ts'
 
@@ -157,8 +158,20 @@ async function main(): Promise<void> {
     record('old-card-holds-the-only-slot', old.status === 'pending', `id=${old.id} title=${old.title}`)
 
     /* ------------------ 2. 委派任务被 pending 拦截 ------------------ */
-    const taskId = 'task-ghost-verify'
-    const taskConversationIdValue = taskConversationId(taskId)
+    // 委派任务由 Main 派发：卡片展示在 Main，与本会话自己的卡片共用同一个槽位。
+    const ghostTask = repo.createTask({
+      organizationId: SYSTEM_ORG_ID,
+      parentTaskId: null,
+      dispatcherKind: 'bot',
+      dispatcherBotId: MAIN_BOT_ID,
+      dispatcherName: '系统管家',
+      executorBotId: ORG_ADMIN_BOT_ID,
+      executorName: '组织管理员',
+      title: '幽灵提案验收任务',
+      instructions: '直接提案',
+      conversationId: taskConversationId('task-ghost-verify')
+    })
+    const taskConversationIdValue = ghostTask.conversationId
     const ghostPayload = {
       kind: 'create_bot' as const,
       input: {
@@ -177,8 +190,11 @@ async function main(): Promise<void> {
     record(
       'task-proposal-is-blocked-immediately',
       errorCode(conflict) === 'proposal_pending_conflict' &&
-        (conflictError?.pending?.id ?? '') === old.id,
-      `code=${errorCode(conflict)} pending=${conflictError?.pending?.id ?? 'none'}`
+        (conflictError?.pending?.id ?? '') === old.id &&
+        (conflictError?.pending?.conversationId ?? '') === MAIN_CONVERSATION_ID,
+      `code=${errorCode(conflict)} pending=${conflictError?.pending?.id ?? 'none'} conversation=${
+        conflictError?.pending?.conversationId ?? 'none'
+      }`
     )
 
     /* ------------------ 3. 旧卡片处理，槽位释放 ------------------ */

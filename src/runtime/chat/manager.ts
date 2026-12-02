@@ -502,14 +502,15 @@ export class ConversationManager {
     await this.rebuildSession(conversationId, pending.service, pending.botId, pending.reason)
   }
 
-  /** 取消生成时释放该会话关联的待确认变更。 */
+  /** 取消生成时只释放这条会话的待确认变更，其他会话的卡片继续待确认。 */
   cancelPendingFor(conversationId: string): void {
-    if (conversationId === MAIN_CONVERSATION_ID) {
-      this.proposals.cancelAll('用户取消了 Main bot 的生成，变更未生效。')
-    }
-    if (conversationId === APP_DEV_CONVERSATION_ID) {
-      this.proposals.cancelAll('用户取消了「应用开发」bot 的生成，变更未生效。')
-    }
+    const reason =
+      conversationId === MAIN_CONVERSATION_ID
+        ? '用户取消了 Main bot 的生成，变更未生效。'
+        : conversationId === APP_DEV_CONVERSATION_ID
+          ? '用户取消了「应用开发」bot 的生成，变更未生效。'
+          : '用户取消了这次生成，变更未生效。'
+    this.proposals.cancelForConversation(conversationId, reason)
   }
 
   async closeAll(): Promise<void> {
