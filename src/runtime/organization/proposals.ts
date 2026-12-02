@@ -43,8 +43,9 @@ export type { ProposalPayload } from '../../shared/organization'
 export const UI_PROPOSAL_CONVERSATION_ID = '__ui_confirm__'
 
 /**
- * 冲突提示必须指向一个真的能点到的入口：确认卡片只出现在发起它的那条系统会话里，
- * 只说「请去确认面板」而界面上没有面板，用户就只能重启。
+ * 冲突提示必须指向用户真能操作的地方：确认卡片只出现在发起它的那条会话窗口里，
+ * 所以文案只点名那条会话（Main bot / 应用开发 / 团队 Chief / 发起变更的会话），
+ * 不再提「确认面板」或侧栏入口——界面上没有这样的全局入口。
  */
 function proposalEntryHint(conversationId?: string): string {
   if (
@@ -52,15 +53,15 @@ function proposalEntryHint(conversationId?: string): string {
     conversationId === MAIN_CONVERSATION_ID ||
     conversationId === UI_PROPOSAL_CONVERSATION_ID
   ) {
-    return '入口：侧栏「Main bot」这一项（有待确认时显示红点）里的确认卡片。'
+    return '入口：回到与 Main bot 的对话，在时间线末尾的确认卡片上确认或取消它。'
   }
   if (conversationId === APP_DEV_CONVERSATION_ID) {
-    return '入口：侧栏「应用开发」里的确认卡片。'
+    return '入口：回到「应用开发」对话，在时间线末尾的确认卡片上确认或取消它。'
   }
   if (conversationId.startsWith('chief:')) {
-    return '入口：对应团队的 Chief 对话里的确认卡片。'
+    return '入口：回到对应团队的 Chief 对话，在时间线末尾的确认卡片上确认或取消它。'
   }
-  return '入口：左侧对应的直达会话里的确认卡片。'
+  return '入口：回到发起这次变更的会话，在时间线末尾的确认卡片上确认或取消它。'
 }
 
 /**
@@ -128,7 +129,7 @@ export class ProposalAttemptBlockedError extends Error {
 
   constructor(readonly previous: { id: string; title: string }) {
     super(
-      `本次任务提交的变更此前已被待确认卡片「${previous.title}」（${previous.id}）拦下，不再自动出卡。请先在确认面板处理那张卡片；如需重做，请由用户重新发起任务。`
+      `本次任务提交的变更此前已被待确认卡片「${previous.title}」（${previous.id}）拦下，不再自动出卡。请先回到发起该变更的会话处理那张卡片；如需重做，请由用户重新发起任务。`
     )
     this.name = 'ProposalAttemptBlockedError'
   }
