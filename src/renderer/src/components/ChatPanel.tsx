@@ -135,10 +135,21 @@ function ThinkingBlock({ text, streaming }: { text: string; streaming: boolean }
       <summary
         aria-label={streaming ? '思考中，展开或收起思考过程' : '思考过程'}
         onClick={(event) => {
-          // 点击发生在浏览器翻转 open 之前，所以记录「接下来会变成什么」。
+          // 让浏览器先把默认的 open 翻转做完，再记下用户想要的状态。
+          // 若在这里先 setPinned，React 会先把 open 写成新值，随后浏览器的默认动作
+          // 再从那个值翻一次，用户看到的就是「点了等于没点」。
           const details = event.currentTarget.parentElement as HTMLDetailsElement | null
           if (!details) return
-          setPinned(!details.open)
+          setTimeout(() => setPinned(details.open), 0)
+        }}
+        onKeyDown={(event) => {
+          // summary 的原生触发键是 Space；Enter 在 Chromium 上不会翻转，这里补上。
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          const details = event.currentTarget.parentElement as HTMLDetailsElement | null
+          if (!details) return
+          details.open = !details.open
+          setPinned(details.open)
         }}
       >
         {streaming ? '思考中…' : '思考过程'}
