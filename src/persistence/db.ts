@@ -4,9 +4,6 @@ export const DRIVER = 'node:sqlite' as const
 
 export const DEFAULT_CURRENT_ORG_KEY = 'current_organization_id'
 
-export const DEFAULT_ORG_ID = 'org-minimal'
-export const DEFAULT_ORG_NAME = '最小团队'
-
 /** 系统管家的稳定 bot id；界面的主会话与模型覆盖按它索引。 */
 export const MAIN_BOT_ID = 'bot-main'
 

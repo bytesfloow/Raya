@@ -1,17 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
-import {
-  DEFAULT_CURRENT_ORG_KEY,
-  DEFAULT_ORG_ID,
-  DEFAULT_ORG_NAME,
-  MAIN_BOT_ID,
-  nowIso,
-  transaction
-} from './db'
+import { MAIN_BOT_ID, nowIso } from './db'
 
 export const SCHEMA_VERSION = 3
-
-/** 最小团队只种一次：删光团队后重启不再自动建回。 */
-const SEED_MINIMAL_TEAM_KEY = 'seed.minimal_team.v1'
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -245,23 +235,9 @@ function createSchema(db: DatabaseSync): void {
   }
 }
 
+/** 首次启动只种系统管家；业务团队一律由用户自己建，空库就是空团队。 */
 function seedIfNeeded(db: DatabaseSync): void {
   seedMainBot(db)
-  // 最小团队只在真正首次初始化时种一次：用户把业务团队删光后重启，不得又自动建回一个。
-  const seeded = db
-    .prepare('SELECT value FROM app_state WHERE key = ?')
-    .get(SEED_MINIMAL_TEAM_KEY) as { value: string } | undefined
-  if (seeded) return
-  const hadAnyOrganization = Boolean(
-    db.prepare('SELECT 1 AS found FROM organizations LIMIT 1').get() as
-      | { found: number }
-      | undefined
-  )
-  if (!hadAnyOrganization) seedMinimalTeam(db)
-  db.prepare(
-    `INSERT INTO app_state (key, value) VALUES (?, '1')
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-  ).run(SEED_MINIMAL_TEAM_KEY)
 }
 
 /** 系统管家：独立 bot，不属于任何团队；存在即保持。 */
@@ -282,87 +258,4 @@ function seedMainBot(db: DatabaseSync): void {
     now,
     now
   )
-}
-
-/** 最小团队：普通业务团队。 */
-function seedMinimalTeam(db: DatabaseSync): void {
-  transaction(db, () => {
-    const now = nowIso()
-    db.prepare(
-      `INSERT INTO organizations (id, name, description, is_default, is_system, created_at, updated_at)
-       VALUES (?, ?, ?, 1, 0, ?, ?)`
-    ).run(
-      DEFAULT_ORG_ID,
-      DEFAULT_ORG_NAME,
-      'Chief 统筹，专业角色各守一席。',
-      now,
-      now
-    )
-
-    const seededBots: Array<{
-      id: string
-      name: string
-      initials: string
-      title: string
-      responsibilities: string
-      isChief: boolean
-    }> = [
-      {
-        id: 'bot-minimal-chief',
-        name: 'Chief',
-        initials: 'CH',
-        title: '总指挥',
-        responsibilities: '拆解目标、派发任务、收口汇报',
-        isChief: true
-      },
-      {
-        id: 'bot-minimal-architect',
-        name: '架构师',
-        initials: 'AR',
-        title: '方案设计',
-        responsibilities: '系统设计、技术选型、风险预判',
-        isChief: false
-      },
-      {
-        id: 'bot-minimal-developer',
-        name: '开发',
-        initials: 'DV',
-        title: '工程实现',
-        responsibilities: '编码实现、构建验证、交付变更',
-        isChief: false
-      },
-      {
-        id: 'bot-minimal-reviewer',
-        name: '审查',
-        initials: 'RV',
-        title: '质量审查',
-        responsibilities: '代码审查、测试验证、问题回溯',
-        isChief: false
-      }
-    ]
-
-    for (const bot of seededBots) {
-      db.prepare(
-        `INSERT INTO bots
-          (id, name, initials, title, responsibilities, organization_id,
-           is_chief, is_main, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
-      ).run(
-        bot.id,
-        bot.name,
-        bot.initials,
-        bot.title,
-        bot.responsibilities,
-        DEFAULT_ORG_ID,
-        bot.isChief ? 1 : 0,
-        now,
-        now
-      )
-    }
-
-    db.prepare(
-      `INSERT INTO app_state (key, value) VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    ).run(DEFAULT_CURRENT_ORG_KEY, DEFAULT_ORG_ID)
-  })
 }

@@ -156,6 +156,11 @@ export function ManagementModals({
     request.kind === 'copy_member' || request.kind === 'copy_organization'
   const nameMissing = nameRequired && typedName.length === 0
 
+  // 移动 / 复制成员必须有一个目标团队：只剩一个团队时 candidates 为空，
+  // 此时 select 置灰、主按钮置灰，并明说「先建一个团队」，不再点了没反应。
+  const targetRequired = request.kind === 'move_member' || request.kind === 'copy_member'
+  const targetMissing = targetRequired && candidates.length === 0
+
   const blocked = request.kind === 'blocked'
   const danger =
     request.kind === 'delete_member' || request.kind === 'delete_organization'
@@ -193,15 +198,25 @@ export function ManagementModals({
               <select
                 data-mgmt-target
                 value={targetOrgId}
+                disabled={targetMissing}
                 onChange={(event) => setTargetOrgId(event.target.value)}
               >
-                {candidates.map((org) => (
-                  <option key={org.id} value={org.id}>
-                    {org.name}
-                  </option>
-                ))}
+                {candidates.length === 0 ? (
+                  <option value="">还没有其他团队</option>
+                ) : (
+                  candidates.map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.name}
+                    </option>
+                  ))
+                )}
               </select>
             </label>
+            {targetMissing ? (
+              <p className="mgmt-warning" data-mgmt-no-target>
+                还没有其他团队，先建一个团队再移动成员。
+              </p>
+            ) : null}
           </>
         ) : null}
 
@@ -214,15 +229,25 @@ export function ManagementModals({
               <select
                 data-mgmt-target
                 value={targetOrgId}
+                disabled={targetMissing}
                 onChange={(event) => setTargetOrgId(event.target.value)}
               >
-                {candidates.map((org) => (
-                  <option key={org.id} value={org.id}>
-                    {org.name}
-                  </option>
-                ))}
+                {candidates.length === 0 ? (
+                  <option value="">还没有其他团队</option>
+                ) : (
+                  candidates.map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.name}
+                    </option>
+                  ))
+                )}
               </select>
             </label>
+            {targetMissing ? (
+              <p className="mgmt-warning" data-mgmt-no-target>
+                还没有其他团队，先建一个团队再复制成员。
+              </p>
+            ) : null}
             {conflictingName ? (
               <p className="mgmt-warning" data-mgmt-duplicate>
                 「{targetOrg?.name}」里已有同名成员「{conflictingName}」，可以改名后再复制。
@@ -322,7 +347,7 @@ export function ManagementModals({
                 type="button"
                 data-mgmt-confirm
                 onClick={confirm}
-                disabled={busy || nameMissing}
+                disabled={busy || nameMissing || targetMissing}
               >
                 {busy ? '处理中…' : confirmLabel}
               </button>

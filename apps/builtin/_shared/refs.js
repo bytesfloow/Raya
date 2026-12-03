@@ -21,8 +21,13 @@ function resolveTeam(snapshot, ref) {
   const found = snapshot.organizations.find((organization) => matches(organization, ref))
   if (found) return found
   if (String(ref || '').trim().toLowerCase() === 'default') {
-    const fallback = snapshot.organizations.find((organization) => organization.isDefault)
+    // 「默认团队」（is_default）已不再种、也不会再被写 1：default 只表示当前团队。
+    // 回落顺序严格按 current → 第一个业务团队，绝不看历史 isDefault 标记。
+    const teams = snapshot.organizations.filter((organization) => !organization.isSystem)
+    const fallback =
+      teams.find((organization) => organization.id === snapshot.currentOrganizationId) || teams[0]
     if (fallback) return fallback
+    throw new Error('还没有任何团队，default 指向不到团队：请先建一个团队再引用 default。')
   }
   const names = snapshot.organizations.map((organization) => organization.name).join('、') || '（还没有团队）'
   throw new Error(`找不到团队「${ref}」。现有团队：${names}。`)

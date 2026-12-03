@@ -33,7 +33,7 @@ const HELP = `raya-org —— 团队与成员
 - 变更会生成确认卡片，用户确认后才生效；被拒绝时数据不变。
 - 系统管家不是团队成员，不能被移动、复制或删除。
 
-通用：所有 list / show 支持 --json 输出结构化结果；团队参数可用 id、名称或 default（默认团队）。
+通用：所有 list / show 支持 --json 输出结构化结果；团队参数可用 id、名称或 default（当前团队）。
 退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
 
 function main(argv) {
@@ -195,9 +195,9 @@ function listTeams(asJson) {
   for (const organization of snap.organizations) {
     const chief = organization.bots.find((bot) => bot.isChief)
     const members = organization.bots.filter((bot) => !bot.isChief)
-    const defaultMark = organization.isDefault ? ' [默认]' : ''
+    const currentMark = organization.id === snap.currentOrganizationId ? ' [当前]' : ''
     console.log(
-      `- ${organization.name}${defaultMark}：Chief ${chief ? chief.name : '（缺失）'}；成员 ${members
+      `- ${organization.name}${currentMark}：Chief ${chief ? chief.name : '（缺失）'}；成员 ${members
         .map((bot) => bot.name)
         .join('、') || '无'}`
     )
@@ -230,7 +230,7 @@ function showTeam(ref, asJson) {
     )
     return 0
   }
-  console.log(`团队：${organization.name}${organization.isDefault ? '（默认）' : ''}`)
+  console.log(`团队：${organization.name}${organization.id === snap.currentOrganizationId ? '（当前）' : ''}`)
   if (organization.description) console.log(`说明：${organization.description}`)
   for (const bot of organization.bots) {
     const role = bot.isChief ? 'Chief' : '成员'

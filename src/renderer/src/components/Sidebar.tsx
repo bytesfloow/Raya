@@ -311,7 +311,15 @@ export function Sidebar({
         </button>
       </div>
 
-      {snapshot && organizations.length === 0 ? null : (
+      {snapshot && organizations.length === 0 ? (
+        // 0 团队：不白屏，也不摆行动卡，只留一行轻量提示。
+        <div className="team-block">
+          <div className="nav-label">团队</div>
+          <div className="session-empty" data-team-empty>
+            还没有团队。和系统管家说一声，就能建一个。
+          </div>
+        </div>
+      ) : (
       <div className="team-block">
         <div className="nav-label">团队</div>
         <nav className="team-cards" aria-label="团队，点击卡片切换">

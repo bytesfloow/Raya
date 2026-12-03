@@ -1,7 +1,6 @@
 import { useCallback, type JSX } from 'react'
 import type { OrganizationView } from '@shared/organization'
 import {
-  NoTeamsPanel,
   SettingsKeyLeaveConfirm,
   SettingsShell,
   WorkspaceLoading
@@ -118,8 +117,6 @@ export default function App(): JSX.Element {
           onCancelKeyLeave={settings.cancelKeyLeave}
           onRequestClose={settings.closeSettings}
         />
-      ) : chat.showNoTeams ? (
-        <NoTeamsPanel onAskMain={chat.selectMainForNewTeam} />
       ) : archive.archiveDetail ? (
         <div className="main">
           <ArchiveReading

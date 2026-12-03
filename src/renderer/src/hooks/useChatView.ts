@@ -11,7 +11,6 @@ import type {
 import {
   activeOrganizationOf,
   activeTaskOf,
-  businessOrganizations,
   chatSubject,
   conversationMeta,
   fallbackView,
@@ -40,7 +39,6 @@ export interface ChatViewState {
   setActionError: (message: string | null) => void
   mainPrefill: string | null
   clearMainPrefill: () => void
-  mainFromEmpty: boolean
   activeTask: TaskView | null
   activeOrganization: OrganizationView | null
   activeChief: BotRecord | null
@@ -48,7 +46,6 @@ export interface ChatViewState {
   draftView: DraftDirectView | null
   conversationId: string | null
   chatKind: ChatKind
-  showNoTeams: boolean
   showWorkspace: boolean
   subject: ChatSubject | null
   visibleTasks: TaskView[]
@@ -56,7 +53,6 @@ export interface ChatViewState {
   taskEvents: TaskEventView[]
   selectMain: () => void
   selectOrganization: (organizationId: string) => Promise<void>
-  selectMainForNewTeam: () => void
 }
 
 /** 当前视图（系统管家 / Chief / 任务 / 草稿）与由它推导出的画面数据。 */
@@ -68,7 +64,6 @@ export function useChatView({
   const [activeView, setActiveView] = useState<ActiveView | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [mainPrefill, setMainPrefill] = useState<string | null>(null)
-  const [mainFromEmpty, setMainFromEmpty] = useState(false)
   const activeViewRef = useRef<ActiveView | null>(null)
 
   // 渲染期直接赋值：异步回调必须立刻读到最新视图，不能等 effect。
@@ -76,7 +71,6 @@ export function useChatView({
 
   useEffect(() => {
     if (!snapshot) return
-    if (businessOrganizations(snapshot).length > 0) setMainFromEmpty(false)
     const current = activeViewRef.current
     if (!current) {
       // 启动（或快照第一次到达）时回到上次的活动会话；不可访问则回落 Chief。
@@ -105,7 +99,6 @@ export function useChatView({
   const selectMain = useCallback((): void => {
     setActionError(null)
     closeArchive()
-    setMainFromEmpty(true)
     setActiveView({ kind: 'main' })
   }, [closeArchive])
 
@@ -123,11 +116,6 @@ export function useChatView({
     },
     [closeArchive, setSnapshot]
   )
-
-  const selectMainForNewTeam = useCallback((): void => {
-    setMainPrefill('帮我建一个团队')
-    selectMain()
-  }, [selectMain])
 
   const clearMainPrefill = useCallback((): void => setMainPrefill(null), [])
 
@@ -148,9 +136,6 @@ export function useChatView({
 
   const draftView = activeView?.kind === 'draft' ? activeView : null
   const { conversationId, kind: chatKind } = conversationMeta(activeView)
-
-  const noTeams = snapshot !== null && businessOrganizations(snapshot).length === 0
-  const showNoTeams = noTeams && !mainFromEmpty
 
   const showWorkspace =
     snapshot &&
@@ -181,7 +166,6 @@ export function useChatView({
     setActionError,
     mainPrefill,
     clearMainPrefill,
-    mainFromEmpty,
     activeTask,
     activeOrganization,
     activeChief,
@@ -189,14 +173,12 @@ export function useChatView({
     draftView,
     conversationId,
     chatKind,
-    showNoTeams,
     showWorkspace: Boolean(showWorkspace),
     subject,
     visibleTasks,
     visibleProposals,
     taskEvents: snapshot?.taskEvents ?? [],
     selectMain,
-    selectOrganization,
-    selectMainForNewTeam
+    selectOrganization
   }
 }
