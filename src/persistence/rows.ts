@@ -7,7 +7,6 @@ import type {
   ProposalChange,
   ProposalKind,
   ProposalStatus,
-  SystemRole,
   TaskEventKind,
   TaskEventView,
   TaskRecord,
@@ -23,7 +22,6 @@ export interface BotRow {
   organization_id: string | null
   is_chief: number
   is_main: number
-  system_role: SystemRole | null
   created_at: string
   updated_at: string
 }
@@ -173,7 +171,6 @@ export function rowToBot(row: BotRow): BotRecord {
     organizationId: row.organization_id,
     isChief: row.is_chief === 1,
     isMain: row.is_main === 1,
-    systemRole: row.system_role ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }

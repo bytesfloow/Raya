@@ -39,6 +39,8 @@ interface ChatPanelProps {
   onOpenTaskConversation: (taskId: string) => void
   /** 从空状态入口进入 Main bot 时预填的一句话。 */
   prefillDraft?: string | null
+  /** 预填只消费一次：写进输入框后立刻清掉，避免重挂载时把已删除的文字塞回来。 */
+  onPrefillConsumed?: () => void
   /**
    * 尚未正式创建的成员对话窗口。只保留界面草稿：
    * 不读取/写入会话状态、不订阅事件，第一条消息发出时才由外部回调创建正式会话。
@@ -58,7 +60,7 @@ const CHIEF_STARTERS = [
 
 const MAIN_STARTERS = ['列出当前团队和 bot', '创建一个新团队，并指定 Chief']
 const APP_DEV_STARTERS = [
-  '帮我把一个文档检索应用绑定到系统',
+  '帮我写一个 web_search 命令，接收一个查询参数',
   '现在系统里已经有哪些自定义应用？'
 ]
 
@@ -224,6 +226,7 @@ export function ChatPanel({
   archiveLoadingId,
   onOpenTaskConversation,
   prefillDraft = null,
+  onPrefillConsumed,
   uncreated = null
 }: ChatPanelProps): JSX.Element {
   const uncreatedActive = Boolean(uncreated)
@@ -385,8 +388,10 @@ export function ChatPanel({
   }, [draft])
 
   useEffect(() => {
-    if (prefillDraft) setDraft(prefillDraft)
-  }, [prefillDraft])
+    if (!prefillDraft) return
+    setDraft(prefillDraft)
+    onPrefillConsumed?.()
+  }, [prefillDraft, onPrefillConsumed])
 
   const sendMessage = useCallback(async (): Promise<void> => {
     const text = draft.trim()
@@ -618,7 +623,7 @@ export function ChatPanel({
   const headerSub = isMain
     ? '系统管理，用对话创建和调整团队与 bot'
     : isAppDev
-      ? '用对话开发自定义应用，并绑定到系统'
+      ? '用对话开发命令行应用，写完即可按命令名调用'
       : isTask
         ? '由你直接发起'
         : `${organizationName ?? '团队'}的对话入口`
@@ -649,7 +654,7 @@ export function ChatPanel({
   const emptyBody = isMain
     ? '用对话创建和调整团队或 bot。所有变更都会先出现确认卡片，你确认后才会生效。'
     : isAppDev
-      ? '在这里用对话开发应用，并把它们绑定到系统。绑定成功后，自定义应用会出现在设置的「应用」里。官方内置的 raya 始终可用，不能从设置里删除。'
+      ? '在这里用对话写命令行应用。应用目录里出现合法的 app.json 就会自动登记，之后所有 bot 都能在 shell 里按命令名调用；设置页的「应用」里也能看到它。raya-* 是系统命令保留名，不能占用，也不能删除内置应用。'
       : isTask
         ? '直接把要做的事写在下面。完成后只向你汇报，不会出现在和 Chief 的对话里。'
         : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'

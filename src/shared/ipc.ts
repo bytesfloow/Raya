@@ -160,9 +160,9 @@ export interface RayaApi {
     ) => Promise<ModelBlockInfo | null>
   }
   apps: {
-    /** 设置页预留：官方 raya + 已绑定自定义应用；本轮不做界面。 */
+    /** 设置页预留：内置应用 + 已绑定自定义应用；本轮不做界面。 */
     list: () => Promise<AppAdminView[]>
-    /** 删除自定义应用；官方 raya 在服务层拒绝。 */
+    /** 删除自定义应用；内置应用在服务层拒绝。 */
     delete: (appId: string) => Promise<AppAdminView[]>
   }
   app: {

@@ -25,6 +25,7 @@ import {
 } from './tool-summary'
 
 const TOOL_STATUS_TEXT: Record<string, string> = {
+  shell: '正在执行命令…',
   read_file: '正在读取文件…',
   write_file: '正在写入文件…',
   edit_file: '正在编辑文件…',
@@ -38,8 +39,6 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   read_task_workspace: '正在查看任务工作区…',
   read_apps: '正在读取应用清单…',
   manage_app_access: '正在提交应用开通变更…',
-  manage_app: '正在提交应用登记…',
-  test_app: '正在运行自定义应用…',
   read_models: '正在读取模型设置…',
   manage_model: '正在提交模型分配变更…'
 }

@@ -68,6 +68,10 @@ const databasePath = resolve(
   process.env.RAYA_DB_PATH ?? join(workspaceRoot, 'raya.db')
 )
 const appsRoot = resolve(process.env.RAYA_APPS_DIR ?? join(workspaceRoot, 'apps'))
+const builtinAppsRoot = resolve(
+  process.env.RAYA_BUILTIN_APPS_DIR ?? join(process.cwd(), 'apps')
+)
+const appBinDir = resolve(process.env.RAYA_APP_BIN_DIR ?? join(workspaceRoot, 'bin'))
 
 let repo: OrganizationRepository | null = null
 let proposals: ProposalService | null = null
@@ -324,18 +328,21 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
 
   // 界面纸面确认框的提案只在本次会话内有效；重启后不恢复幽灵弹窗。
   activeRepo.clearProposals(UI_PROPOSAL_CONVERSATION_ID)
-  customApps = new CustomAppService(appsRoot)
-  await customApps.ensureRoot().catch((error: unknown) => {
-    console.error(`[raya:runtime] 创建受控应用目录失败 path=${appsRoot}`, error)
+  customApps = new CustomAppService({ userRoot: appsRoot, builtinRoot: builtinAppsRoot, binRoot: appBinDir })
+  await customApps.ensureRoots().catch((error: unknown) => {
+    console.error(`[raya:runtime] 创建应用目录失败 path=${appsRoot}`, error)
   })
+  await customApps.sync(activeRepo).catch((error: unknown) => {
+    console.error('[raya:runtime] 扫描应用目录失败', error)
+  })
+  activeRepo.syncBuiltinAppGrants()
   modelSettings = await ModelSettingsService.create(activeRepo, databasePath)
   proposals = new ProposalService(
     activeRepo,
     () => emitSnapshot(),
     (payload: ProposalPayload, applied: AppliedProposal) =>
       manager?.handleProposalApplied(payload, applied),
-    modelSettings,
-    customApps
+    modelSettings
   )
   taskStore = createTaskStoreService({
     repo: activeRepo,
@@ -349,6 +356,7 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     backend: new SdkSessionBackend(),
     workspaceRoot,
     appsRoot,
+    appBinDir,
     emitChat: postChatEvent,
     modelSettings,
     customApps
@@ -718,6 +726,8 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'apps-list': {
       try {
         if (!repo) throw new Error('数据库尚未初始化。')
+        // 目录即事实：先扫描一次，新建 / 删除的应用立刻反映到设置页。
+        await customApps?.sync(repo)
         postAppsAck(message.requestId, true, { apps: listAppAdminViews(repo) })
       } catch (error) {
         console.error('[raya:apps] list apps failed', error)

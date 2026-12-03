@@ -103,6 +103,8 @@ export class RuntimeSupervisor {
     private readonly runtimeEntryPath: string,
     private readonly workspaceDir: string,
     private readonly appsDir: string,
+    private readonly builtinAppsDir: string,
+    private readonly appBinDir: string,
     private readonly databasePath: string
   ) {}
 
@@ -149,6 +151,8 @@ export class RuntimeSupervisor {
         RAYA_RUNTIME: '1',
         RAYA_WORKSPACE_DIR: this.workspaceDir,
         RAYA_APPS_DIR: this.appsDir,
+        RAYA_BUILTIN_APPS_DIR: this.builtinAppsDir,
+        RAYA_APP_BIN_DIR: this.appBinDir,
         RAYA_DB_PATH: this.databasePath
       }
     })

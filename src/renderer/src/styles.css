@@ -893,15 +893,22 @@ input:focus-visible {
   min-width: 0;
 }
 
-/* 对话内容列在对话窗口内水平居中：左右padding 取「至少 56px」与「扣掉 720px 列宽后的剩余一半」中较大者。
-   这样日期线、消息列和系统通知共用同一条 720px 列，气泡仍按人类/对方分左右。 */
+/* 对话内容列在对话窗口内水平居中：滚动容器用单列栅格把 720px 列居中，
+   左右只留固定边距。用百分比算边距会按父元素宽度取值，出现纵向滚动条时
+   右侧会多出一截，把消息区撑出横向滚动条。 */
 .messages {
   flex: 1;
   overflow: auto;
-  padding: 28px max(56px, calc((100% - 720px) / 2)) 12px;
-  display: flex;
-  flex-direction: column;
+  padding: 28px 56px 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 720px);
+  justify-content: center;
+  align-content: start;
   gap: 20px;
+}
+
+.messages > * {
+  min-width: 0;
 }
 
 .day-rule {
@@ -926,12 +933,12 @@ input:focus-visible {
   gap: 12px;
   align-items: flex-start;
   max-width: 720px;
-  align-self: flex-start;
+  justify-self: start;
 }
 
 /* 用户发出的消息靠右；对方（Chief / Main bot / 直达成员 / 执行者）靠左。 */
 .msg.you {
-  align-self: flex-end;
+  justify-self: end;
   flex-direction: row-reverse;
 }
 
@@ -2487,23 +2494,45 @@ button.system-task-line:hover {
   padding: 16px 10px;
   display: flex;
   flex-direction: column;
+  gap: 4px;
 }
 
 .settings-cat {
+  position: relative;
   width: 100%;
   text-align: left;
   padding: 8px 10px;
   border-radius: var(--r-sm);
   font-size: 13px;
+  color: var(--text-2);
+  transition: background 120ms ease;
 }
 
 .settings-cat:hover {
   background: var(--bg-hover);
+  color: var(--text);
 }
 
 .settings-cat.active {
-  background: var(--bg-active);
+  background: rgba(28, 27, 24, 0.11);
+  color: var(--text);
   font-weight: 500;
+}
+
+.settings-cat.active::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 18px;
+  border-radius: 1px;
+  background: var(--ink);
+}
+
+.settings-cat.active:hover {
+  background: rgba(28, 27, 24, 0.15);
 }
 
 .settings-nav-space {
@@ -2663,6 +2692,10 @@ button.system-task-line:hover {
   min-height: 32px;
 }
 
+.override-row + .override-row {
+  margin-top: 8px;
+}
+
 .override-who {
   display: flex;
   align-items: center;
@@ -2695,6 +2728,19 @@ button.system-task-line:hover {
   border-radius: var(--r-sm);
   background: var(--bg-elev);
   font-size: 13px;
+}
+
+.set-field select,
+.compose-field select,
+.override-row select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235f5c56' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 10px 6px;
+  cursor: pointer;
 }
 
 .settings-foot {

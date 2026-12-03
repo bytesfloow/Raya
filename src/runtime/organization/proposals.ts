@@ -29,13 +29,11 @@ import type { OrganizationRepository, ProposalRecord } from '../../persistence'
 import {
   APP_DEV_BOT_ID,
   APP_DEV_CONVERSATION_ID,
-  type AppBindingInput,
   type GrantAppInput,
   type RevokeAppInput
 } from '../../shared/apps'
 import type { ModelSettingsInput } from '../../shared/model-settings'
 import type { ModelSettingsService } from '../settings/model-settings'
-import { manifestHashOf, normalizeManifest, type CustomAppService } from '../apps/custom'
 
 export type { ProposalPayload } from '../../shared/organization'
 
@@ -158,9 +156,7 @@ const PROPOSAL_KINDS = new Set<ProposalPayload['kind']>([
   'delete_organization',
   'model_settings',
   'grant_app',
-  'revoke_app',
-  'create_app',
-  'update_app'
+  'revoke_app'
 ])
 
 interface Preview {
@@ -229,14 +225,11 @@ function requireText(value: string | undefined, label: string): string {
 }
 
 /**
- * 系统首席 / 系统管理员 / 「应用开发」都是内置角色：结构性变更一律拒绝。
+ * 系统管家 / 「应用开发」都是内置 bot：结构性变更一律拒绝。
  * 与仓库层保持同一套语义，确认卡片不会先被建出来再失败。
  */
 function assertNotSystemBuiltin(bot: BotRecord, action: string): void {
-  if (bot.isMain) throw new Error(`「${bot.name}」是系统团队的首席（系统首席），不能${action}。`)
-  if (bot.systemRole) {
-    throw new Error(`「${bot.name}」是系统管理员，随系统团队存在，不能${action}。`)
-  }
+  if (bot.isMain) throw new Error(`「${bot.name}」是系统管家，不属于任何团队，不能${action}。`)
   if (bot.id === APP_DEV_BOT_ID) throw new Error(`「应用开发」是系统内置 bot，不能${action}。`)
 }
 
@@ -291,8 +284,7 @@ export class ProposalService {
       payload: ProposalPayload,
       applied: AppliedProposal
     ) => void | Promise<void>,
-    private readonly modelSettings?: ModelSettingsService,
-    private readonly customApps?: CustomAppService
+    private readonly modelSettings?: ModelSettingsService
   ) {
     this.restoreFromStore()
   }
@@ -903,10 +895,6 @@ export class ProposalService {
         return this.previewGrantApp(payload.input)
       case 'revoke_app':
         return this.previewRevokeApp(payload.input)
-      case 'create_app':
-        return this.previewBindApp(payload.input, 'create_app')
-      case 'update_app':
-        return this.previewBindApp(payload.input, 'update_app')
     }
   }
 
@@ -955,7 +943,7 @@ export class ProposalService {
       ],
       warnings: [
         '确认后才会写入本地 SQLite；拒绝不会修改任何数据。',
-        '开通关系只作用于这个 bot，不会自动共享给同角色或其他 bot。'
+        '开通只影响这个 bot 在系统提示词里能看到的应用与用法，不改变命令本身的可用性。'
       ]
     }
   }
@@ -969,9 +957,6 @@ export class ProposalService {
     if (!registration || registration.status !== 'active') {
       throw new Error(`「${bot.name}」当前没有开通应用「${app.name}」。`)
     }
-    if (app.kind === 'official' && bot.isMain) {
-      throw new Error('Main bot 必须保留官方 raya 应用，不能移除。')
-    }
     return {
       title: `移除应用：${app.name} ← ${bot.name}`,
       summary: `取消「${bot.name}」对应用「${app.name}」（命令 ${app.command}）的注册。`,
@@ -982,58 +967,7 @@ export class ProposalService {
       ],
       warnings: [
         '确认后才会写入本地 SQLite；拒绝不会修改任何数据。',
-        '取消注册后，该 bot 的执行器会立即拒绝调用这个应用。'
-      ]
-    }
-  }
-
-  private requireCustomApps(): CustomAppService {
-    if (!this.customApps) throw new Error('受控应用服务尚未初始化，不能登记自定义应用。')
-    return this.customApps
-  }
-
-  private previewBindApp(input: AppBindingInput, mode: 'create_app' | 'update_app'): Preview {
-    this.requireCustomApps()
-    const appId = (input.appId ?? '').trim()
-    if (!appId) throw new Error('应用 id 不能为空。')
-    const existing = this.repo.getApp(appId)
-    if (mode === 'create_app' && existing) {
-      throw new Error(`应用「${appId}」已经登记；更新实现请使用 update_app。`)
-    }
-    if (mode === 'update_app') {
-      if (!existing) throw new Error(`要更新的应用「${appId}」尚未登记。`)
-      if (existing.kind !== 'custom') throw new Error('官方 raya 应用不能通过自定义应用入口更新。')
-    }
-    const manifest = normalizeManifest(appId, input.manifest)
-    if (manifestHashOf(manifest) !== input.manifestHash) {
-      throw new Error('应用清单快照与哈希不一致，请重新读取清单后再发起。')
-    }
-    const owner = this.repo.getAppByCommand(manifest.command)
-    if (owner && owner.id !== appId) {
-      throw new Error(`命令名「${manifest.command}」已被应用「${owner.name}」占用。`)
-    }
-    const action = mode === 'create_app' ? '新建应用' : '更新应用'
-    return {
-      title: `${action}：${manifest.name}`,
-      summary:
-        mode === 'create_app'
-          ? `在受控目录 ${appId} 中登记应用「${manifest.name}」（命令 ${manifest.command}）。`
-          : `用受控目录 ${appId} 中的最新清单更新应用「${manifest.name}」的登记。`,
-      changes: [
-        { label: '操作', before: null, after: action },
-        { label: '应用 id', before: null, after: appId },
-        { label: '名称', before: existing?.name ?? null, after: manifest.name },
-        { label: '命令', before: existing?.command ?? null, after: manifest.command },
-        { label: '一句话用途', before: existing?.description ?? null, after: manifest.description },
-        { label: '入口', before: existing?.entry ?? null, after: `custom:${appId} / ${manifest.entry}` },
-        { label: '版本', before: existing?.version ?? null, after: manifest.version }
-      ],
-      warnings: [
-        '确认后才写入应用登记；拒绝不会修改任何数据。',
-        '不会自动给任何 bot 开通这个应用；需要由 Main bot 另行发起开通确认。',
-        mode === 'update_app'
-          ? '更新登记不会改变已有的开通关系，除非之后删除该应用。'
-          : '应用目录中的文件已经由「应用开发」bot 写好，确认只登记入口。'
+        '取消后这个 bot 不再在系统提示词里看到该应用，但命令本身仍在 shell 里可用。'
       ]
     }
   }
@@ -1276,7 +1210,7 @@ export class ProposalService {
     let nextChief = currentChief
     if (input.chiefBotId !== undefined && input.chiefBotId !== currentChief.id) {
       if (organization.isSystem) {
-        throw new Error(`「${organization.name}」的 Chief 是系统首席，不能更换。`)
+        throw new Error(`「${organization.name}」的内置 Chief 不能更换。`)
       }
       const candidate = organization.bots.find((bot) => bot.id === input.chiefBotId)
       if (!candidate) {
@@ -1714,40 +1648,6 @@ export class ProposalService {
         this.repo.revokeApp(app.id, bot.id, 'proposal')
         return {
           text: `已取消「${bot.name}」对应用「${app.name}」（${app.command}）的注册。`,
-          affectedOrganizationIds: [],
-          notices: []
-        }
-      }
-      case 'create_app':
-      case 'update_app': {
-        const customApps = this.requireCustomApps()
-        const validated = await customApps.assertUnchanged(payload.input)
-        const existing = this.repo.getApp(validated.appId)
-        if (payload.kind === 'create_app' && existing) {
-          throw new Error(`应用「${validated.appId}」已经登记，请改用更新。`)
-        }
-        if (payload.kind === 'update_app') {
-          if (!existing) throw new Error(`要更新的应用「${validated.appId}」尚未登记。`)
-          if (existing.kind !== 'custom') throw new Error('官方 raya 应用不能更新。')
-        }
-        const owner = this.repo.getAppByCommand(validated.manifest.command)
-        if (owner && owner.id !== validated.appId) {
-          throw new Error(`命令名「${validated.manifest.command}」已被应用「${owner.name}」占用。`)
-        }
-        const app = this.repo.upsertApp({
-          id: validated.appId,
-          command: validated.manifest.command,
-          name: validated.manifest.name,
-          description: validated.manifest.description,
-          kind: 'custom',
-          entry: `custom:${validated.appId}`,
-          version: validated.manifest.version
-        })
-        return {
-          text:
-            payload.kind === 'create_app'
-              ? `已登记自定义应用「${app.name}」（${app.command}）。没有自动给任何 bot 开通。`
-              : `已更新自定义应用「${app.name}」（${app.command}）的登记；已有开通关系保持不变。`,
           affectedOrganizationIds: [],
           notices: []
         }

@@ -153,6 +153,7 @@ export default function App(): JSX.Element {
           archiveLoadingId={archive.archiveLoading}
           onOpenTaskConversation={(taskId) => void tasks.openTaskConversation(taskId)}
           prefillDraft={draftView ? null : chat.mainPrefill}
+          onPrefillConsumed={chat.clearMainPrefill}
           uncreated={
             draftView ? { onFirstSend: (text) => void tasks.sendDraft(draftView, text) } : null
           }

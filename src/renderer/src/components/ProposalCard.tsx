@@ -23,9 +23,7 @@ const KIND_TITLE: Record<ProposalKind, string> = {
   delete_organization: '删除团队',
   model_settings: '模型设置',
   grant_app: '开通应用',
-  revoke_app: '移除应用',
-  create_app: '新建应用',
-  update_app: '更新应用'
+  revoke_app: '移除应用'
 }
 
 const CONFIRM_LABEL: Record<ProposalKind, string> = {
@@ -41,9 +39,7 @@ const CONFIRM_LABEL: Record<ProposalKind, string> = {
   delete_organization: '确认删除',
   model_settings: '确认保存',
   grant_app: '确认开通',
-  revoke_app: '确认移除',
-  create_app: '确认新建',
-  update_app: '确认更新'
+  revoke_app: '确认移除'
 }
 
 const DISPLAY_LABEL: Record<string, string> = {

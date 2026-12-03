@@ -39,6 +39,7 @@ export interface ChatViewState {
   actionError: string | null
   setActionError: (message: string | null) => void
   mainPrefill: string | null
+  clearMainPrefill: () => void
   mainFromEmpty: boolean
   activeTask: TaskView | null
   activeOrganization: OrganizationView | null
@@ -136,6 +137,8 @@ export function useChatView({
     selectMain()
   }, [selectMain])
 
+  const clearMainPrefill = useCallback((): void => setMainPrefill(null), [])
+
   const activeTask = useMemo(
     (): TaskView | null => activeTaskOf(snapshot, activeView),
     [snapshot, activeView]
@@ -186,6 +189,7 @@ export function useChatView({
     actionError,
     setActionError,
     mainPrefill,
+    clearMainPrefill,
     mainFromEmpty,
     activeTask,
     activeOrganization,

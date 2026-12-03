@@ -39,6 +39,7 @@ const ARG_WHITELIST = [
 ]
 
 const TOOL_LABEL: Record<string, string> = {
+  shell: '执行命令',
   read_file: '读取文件',
   write_file: '写入文件',
   edit_file: '编辑文件',
@@ -52,8 +53,6 @@ const TOOL_LABEL: Record<string, string> = {
   read_task_workspace: '查看任务工作区',
   read_apps: '读取应用清单',
   manage_app_access: '提交应用开通变更',
-  manage_app: '提交应用登记',
-  test_app: '运行自定义应用',
   read_models: '读取模型设置',
   manage_model: '提交模型分配变更',
   read_organization: '读取团队结构',

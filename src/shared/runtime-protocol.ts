@@ -223,13 +223,13 @@ export interface SettingsCheckBlockRequest {
   modelId?: string
 }
 
-/** 设置页应用列表：官方 raya + 已绑定自定义应用。 */
+/** 设置页应用列表：内置应用 + 已绑定自定义应用。 */
 export interface AppsListRequest {
   type: 'apps-list'
   requestId: string
 }
 
-/** 设置页删除自定义应用；官方 raya 在服务层拒绝。 */
+/** 设置页删除自定义应用；内置应用在服务层拒绝。 */
 export interface AppsDeleteRequest {
   type: 'apps-delete'
   requestId: string

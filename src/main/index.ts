@@ -10,17 +10,38 @@ import { RuntimeSupervisor } from './runtime-supervisor'
 app.setName('Raya')
 app.setAppUserModelId('com.raya.desktop')
 
-const userDataDir = app.getPath('userData')
-const workspaceDir = resolve(process.env.RAYA_WORKSPACE_DIR ?? join(userDataDir, 'workspaces'))
-const appsDir = resolve(process.env.RAYA_APPS_DIR ?? join(userDataDir, 'apps'))
-const databasePath = resolve(process.env.RAYA_DB_PATH ?? join(userDataDir, 'raya.db'))
+interface AppPaths {
+  workspaceDir: string
+  appsDir: string
+  builtinAppsDir: string
+  appBinDir: string
+  databasePath: string
+}
 
-const runtimeSupervisor = new RuntimeSupervisor(
-  join(__dirname, 'runtime.js'),
-  workspaceDir,
-  appsDir,
-  databasePath
-)
+let runtimeSupervisor: RuntimeSupervisor | null = null
+
+/**
+ * 路径必须在 app ready 之后再解析：早于 ready 时 `--user-data-dir` 还没生效，
+ * 多开测试台会共用默认的 userData 目录（应用命令入口会互相覆盖）。
+ */
+function resolveAppPaths(): AppPaths {
+  const userDataDir = app.getPath('userData')
+  return {
+    workspaceDir: resolve(process.env.RAYA_WORKSPACE_DIR ?? join(userDataDir, 'workspaces')),
+    appsDir: resolve(process.env.RAYA_APPS_DIR ?? join(userDataDir, 'apps')),
+    builtinAppsDir: resolve(
+      process.env.RAYA_BUILTIN_APPS_DIR ??
+        join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'apps')
+    ),
+    appBinDir: resolve(process.env.RAYA_APP_BIN_DIR ?? join(userDataDir, 'bin')),
+    databasePath: resolve(process.env.RAYA_DB_PATH ?? join(userDataDir, 'raya.db'))
+  }
+}
+
+function requireSupervisor(): RuntimeSupervisor {
+  if (!runtimeSupervisor) throw new Error('运行时监督器尚未启动。')
+  return runtimeSupervisor
+}
 
 /**
  * 同一 user-data-dir 只允许一个实例：两个写者各自缓存会话状态，会把同一轮对话的
@@ -204,26 +225,26 @@ function requireProposalPayload(value: unknown): ProposalPayload {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.runtimeGetHealth, () => runtimeSupervisor.getHealth())
-  ipcMain.handle(IPC_CHANNELS.runtimeCheckHealth, () => runtimeSupervisor.checkHealth())
-  ipcMain.handle(IPC_CHANNELS.settingsGetCatalog, () => runtimeSupervisor.getModelCatalog())
-  ipcMain.handle(IPC_CHANNELS.settingsGetModel, () => runtimeSupervisor.getModelSettings())
+  ipcMain.handle(IPC_CHANNELS.runtimeGetHealth, () => requireSupervisor().getHealth())
+  ipcMain.handle(IPC_CHANNELS.runtimeCheckHealth, () => requireSupervisor().checkHealth())
+  ipcMain.handle(IPC_CHANNELS.settingsGetCatalog, () => requireSupervisor().getModelCatalog())
+  ipcMain.handle(IPC_CHANNELS.settingsGetModel, () => requireSupervisor().getModelSettings())
   ipcMain.handle(IPC_CHANNELS.settingsApplyOperation, (_event, operation: unknown) =>
-    runtimeSupervisor.applyModelOperation(requireModelOperation(operation))
+    requireSupervisor().applyModelOperation(requireModelOperation(operation))
   )
   ipcMain.handle(IPC_CHANNELS.settingsCheckBlock,
     (_event, kind: unknown, providerId: unknown, modelId: unknown) => {
       if (kind !== 'uncheck' && kind !== 'remove') throw new Error('检查类型无效。')
-      return runtimeSupervisor.checkModelBlock(
+      return requireSupervisor().checkModelBlock(
         kind,
         requireString(providerId, '供应商标识'),
         typeof modelId === 'string' && modelId ? modelId : undefined
       )
     }
   )
-  ipcMain.handle(IPC_CHANNELS.appsList, () => runtimeSupervisor.listApps())
+  ipcMain.handle(IPC_CHANNELS.appsList, () => requireSupervisor().listApps())
   ipcMain.handle(IPC_CHANNELS.appsDelete, (_event, appId: unknown) =>
-    runtimeSupervisor.deleteApp(requireString(appId, '应用标识'))
+    requireSupervisor().deleteApp(requireString(appId, '应用标识'))
   )
   ipcMain.handle(IPC_CHANNELS.appGetInfo, (): AppInfo => {
     return {
@@ -238,70 +259,70 @@ function registerIpcHandlers(): void {
   )
 
   ipcMain.handle(IPC_CHANNELS.chatGetState, (_event, conversationId: unknown) =>
-    runtimeSupervisor.getChatState(requireString(conversationId, '会话标识'))
+    requireSupervisor().getChatState(requireString(conversationId, '会话标识'))
   )
   ipcMain.handle(IPC_CHANNELS.chatGetPreviews, (_event, conversationIds: unknown) => {
     if (!Array.isArray(conversationIds)) return []
-    return runtimeSupervisor.getChatPreviews(
+    return requireSupervisor().getChatPreviews(
       conversationIds
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
         .slice(0, 200)
     )
   })
   ipcMain.handle(IPC_CHANNELS.chatSetActive, (_event, conversationId: unknown) => {
-    runtimeSupervisor.markActiveConversation(requireString(conversationId, '会话标识'))
+    requireSupervisor().markActiveConversation(requireString(conversationId, '会话标识'))
   })
   ipcMain.handle(
     IPC_CHANNELS.chatSend,
     (_event, conversationId: unknown, text: unknown) =>
-      runtimeSupervisor.sendChatMessage(
+      requireSupervisor().sendChatMessage(
         requireString(conversationId, '会话标识'),
         requireString(text, '消息内容')
       )
   )
   ipcMain.handle(IPC_CHANNELS.chatCancel, (_event, conversationId: unknown) =>
-    runtimeSupervisor.cancelChat(requireString(conversationId, '会话标识'))
+    requireSupervisor().cancelChat(requireString(conversationId, '会话标识'))
   )
   ipcMain.handle(IPC_CHANNELS.chatNew, (_event, conversationId: unknown) =>
-    runtimeSupervisor.newChatConversation(requireString(conversationId, '会话标识'))
+    requireSupervisor().newChatConversation(requireString(conversationId, '会话标识'))
   )
 
-  ipcMain.handle(IPC_CHANNELS.orgGetSnapshot, () => runtimeSupervisor.getOrganizationSnapshot())
+  ipcMain.handle(IPC_CHANNELS.orgGetSnapshot, () => requireSupervisor().getOrganizationSnapshot())
   ipcMain.handle(IPC_CHANNELS.orgSetCurrent, (_event, organizationId: unknown) =>
-    runtimeSupervisor.setCurrentOrganization(requireString(organizationId, '团队标识'))
+    requireSupervisor().setCurrentOrganization(requireString(organizationId, '团队标识'))
   )
   ipcMain.handle(IPC_CHANNELS.orgConfirmProposal, (_event, proposalId: unknown) =>
-    runtimeSupervisor.confirmProposal(requireString(proposalId, '变更标识'))
+    requireSupervisor().confirmProposal(requireString(proposalId, '变更标识'))
   )
   ipcMain.handle(IPC_CHANNELS.orgRejectProposal, (_event, proposalId: unknown) =>
-    runtimeSupervisor.rejectProposal(requireString(proposalId, '变更标识'))
+    requireSupervisor().rejectProposal(requireString(proposalId, '变更标识'))
   )
   ipcMain.handle(IPC_CHANNELS.orgProposeUi, (_event, payload: unknown) =>
-    runtimeSupervisor.proposeUi(requireProposalPayload(payload))
+    requireSupervisor().proposeUi(requireProposalPayload(payload))
   )
 
   ipcMain.handle(IPC_CHANNELS.taskStart, (_event, input: unknown) =>
-    runtimeSupervisor.startUserTask(requireTaskInput(input))
+    requireSupervisor().startUserTask(requireTaskInput(input))
   )
   ipcMain.handle(IPC_CHANNELS.taskArchive, (_event, taskId: unknown) =>
-    runtimeSupervisor.archiveTask(requireString(taskId, '任务标识'))
+    requireSupervisor().archiveTask(requireString(taskId, '任务标识'))
   )
   ipcMain.handle(IPC_CHANNELS.taskDelete, (_event, taskId: unknown) =>
-    runtimeSupervisor.deleteTask(requireString(taskId, '任务标识'))
+    requireSupervisor().deleteTask(requireString(taskId, '任务标识'))
   )
   ipcMain.handle(IPC_CHANNELS.taskGetArchive, (_event, archiveId: unknown) =>
-    runtimeSupervisor.getArchive(requireString(archiveId, '归档标识'))
+    requireSupervisor().getArchive(requireString(archiveId, '归档标识'))
   )
   ipcMain.handle(IPC_CHANNELS.taskListWorkspace, (_event, input: unknown) =>
-    runtimeSupervisor.listWorkspace(requireListWorkspaceInput(input))
+    requireSupervisor().listWorkspace(requireListWorkspaceInput(input))
   )
   ipcMain.handle(IPC_CHANNELS.taskReadWorkspaceFile, (_event, input: unknown) =>
-    runtimeSupervisor.readWorkspaceFile(requireReadWorkspaceInput(input))
+    requireSupervisor().readWorkspaceFile(requireReadWorkspaceInput(input))
   )
   ipcMain.handle(
     IPC_CHANNELS.taskGetConversation,
     (_event, organizationId: unknown, taskId: unknown) =>
-      runtimeSupervisor.getTaskConversation(
+      requireSupervisor().getTaskConversation(
         requireString(organizationId, '团队标识'),
         requireString(taskId, '任务标识')
       )
@@ -309,7 +330,7 @@ function registerIpcHandlers(): void {
 }
 
 function broadcastHealth(): void {
-  runtimeSupervisor.onHealthChanged((health) => {
+  requireSupervisor().onHealthChanged((health) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) {
         window.webContents.send(IPC_CHANNELS.runtimeHealthChanged, health)
@@ -319,7 +340,7 @@ function broadcastHealth(): void {
 }
 
 function broadcastChat(): void {
-  runtimeSupervisor.onChatEvent((event) => {
+  requireSupervisor().onChatEvent((event) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) {
         window.webContents.send(IPC_CHANNELS.chatEvent, event)
@@ -329,7 +350,7 @@ function broadcastChat(): void {
 }
 
 function broadcastOrganization(): void {
-  runtimeSupervisor.onOrgSnapshot((snapshot) => {
+  requireSupervisor().onOrgSnapshot((snapshot) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) {
         window.webContents.send(IPC_CHANNELS.orgSnapshot, snapshot)
@@ -345,8 +366,17 @@ void app.whenReady().then(() => {
     app.quit()
     return
   }
+  const paths = resolveAppPaths()
+  runtimeSupervisor = new RuntimeSupervisor(
+    join(__dirname, 'runtime.js'),
+    paths.workspaceDir,
+    paths.appsDir,
+    paths.builtinAppsDir,
+    paths.appBinDir,
+    paths.databasePath
+  )
   console.log(
-    `[raya:main] app ready name=${app.getName()} version=${app.getVersion()} db=${databasePath} workspaces=${workspaceDir}`
+    `[raya:main] app ready name=${app.getName()} version=${app.getVersion()} db=${paths.databasePath} workspaces=${paths.workspaceDir}`
   )
   Menu.setApplicationMenu(null)
 
@@ -354,7 +384,7 @@ void app.whenReady().then(() => {
   broadcastHealth()
   broadcastChat()
   broadcastOrganization()
-  runtimeSupervisor.start()
+  requireSupervisor().start()
   createWindow()
 
   app.on('activate', () => {
@@ -375,7 +405,7 @@ app.on('before-quit', (event) => {
   // 先让 runtime 释放会话和 SQLite，再终止 utilityProcess。
   event.preventDefault()
   quitting = true
-  void runtimeSupervisor.shutdown().finally(() => {
+  void requireSupervisor().shutdown().finally(() => {
     app.quit()
   })
 })

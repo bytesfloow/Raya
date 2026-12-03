@@ -159,7 +159,7 @@ export interface OrganizationRepository {
   listApps(): AppRecord[]
   getApp(appId: string): AppRecord | null
   getAppByCommand(command: string): AppRecord | null
-  /** 官方应用不可删除；自定义应用可下线。 */
+  /** 内置应用不可删除；自定义应用可下线。 */
   upsertApp(input: CreateAppInput): AppRecord
   deleteApp(appId: string): void
   listAppRegistrations(appId?: string): AppRegistrationRecord[]
@@ -168,4 +168,6 @@ export interface OrganizationRepository {
   grantApp(appId: string, botId: string, grantedBy?: string): AppRegistrationRecord
   /** 取消注册；该 bot 的执行器随即不能再调用。 */
   revokeApp(appId: string, botId: string, revokedBy?: string): AppRegistrationRecord
+  /** 内置应用登记之后调用：保证系统管家始终开通它们。 */
+  syncBuiltinAppGrants(): void
 }

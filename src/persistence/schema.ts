@@ -4,33 +4,21 @@ import {
   APP_DEV_BOT_INITIALS,
   APP_DEV_BOT_NAME,
   APP_DEV_BOT_RESPONSIBILITIES,
-  APP_DEV_BOT_TITLE,
-  OFFICIAL_RAYA_APP_ID,
-  OFFICIAL_RAYA_COMMAND,
-  OFFICIAL_RAYA_DESCRIPTION,
-  OFFICIAL_RAYA_ENTRY,
-  OFFICIAL_RAYA_NAME
+  APP_DEV_BOT_TITLE
 } from '../shared/apps'
 import {
   DEFAULT_CURRENT_ORG_KEY,
   DEFAULT_ORG_ID,
   DEFAULT_ORG_NAME,
   MAIN_BOT_ID,
-  ORG_ADMIN_BOT_ID,
-  PROVIDER_ADMIN_BOT_ID,
-  SYSTEM_ORG_ID,
-  SYSTEM_ORG_NAME,
-  TOOL_ADMIN_BOT_ID,
   nowIso,
   transaction
 } from './db'
-import type { SystemRole } from '../shared/organization'
 
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
-  seedOfficialApp(db)
   seedIfNeeded(db)
 }
 
@@ -89,15 +77,12 @@ function createSchema(db: DatabaseSync): void {
         organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
         is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
         is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),
-        system_role TEXT CHECK (
-          system_role IS NULL OR system_role IN ('provider_admin', 'tool_admin', 'org_admin')
-        ),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        -- 系统首席一定是某个团队（系统团队）的 Chief。
-        CHECK (is_main = 0 OR is_chief = 1),
-        -- 系统管理员必须属于某个团队（系统团队）。
-        CHECK (system_role IS NULL OR organization_id IS NOT NULL)
+        -- 系统管家是独立 bot：不属于任何团队。
+        CHECK (is_main = 0 OR organization_id IS NULL),
+        -- 团队 Chief 必须在某个团队里。
+        CHECK (is_chief = 0 OR organization_id IS NOT NULL)
       );
 
       CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_single_main ON bots(is_main) WHERE is_main = 1;
@@ -230,7 +215,7 @@ function createSchema(db: DatabaseSync): void {
         command TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
-        kind TEXT NOT NULL CHECK (kind IN ('official', 'custom')),
+        kind TEXT NOT NULL CHECK (kind IN ('builtin', 'custom')),
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
         entry TEXT NOT NULL,
         version TEXT NOT NULL DEFAULT '1',
@@ -264,30 +249,6 @@ function createSchema(db: DatabaseSync): void {
   }
 }
 
-/** 官方 raya 是内置系统应用：存在即更新元数据，不允许删除。 */
-function seedOfficialApp(db: DatabaseSync): void {
-  const now = nowIso()
-  db.prepare(
-    `INSERT INTO apps
-       (id, command, name, description, kind, status, entry, version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'official', 'active', ?, '1', ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       command = excluded.command,
-       name = excluded.name,
-       description = excluded.description,
-       entry = excluded.entry,
-       updated_at = excluded.updated_at`
-  ).run(
-    OFFICIAL_RAYA_APP_ID,
-    OFFICIAL_RAYA_COMMAND,
-    OFFICIAL_RAYA_NAME,
-    OFFICIAL_RAYA_DESCRIPTION,
-    OFFICIAL_RAYA_ENTRY,
-    now,
-    now
-  )
-}
-
 function seedIfNeeded(db: DatabaseSync): void {
   // 只在真正首次初始化（库里还没有任何团队）时种最小团队。
   // 用户把业务团队删光后重启，不得又自动建回一个。
@@ -296,104 +257,31 @@ function seedIfNeeded(db: DatabaseSync): void {
       | { found: number }
       | undefined
   )
-  seedSystemTeam(db)
+  seedMainBot(db)
   seedAppDevBot(db)
 
   if (hadAnyOrganization) return
   seedMinimalTeam(db)
 }
 
-interface SystemTeamMemberSeed {
-  id: string
-  name: string
-  initials: string
-  title: string
-  responsibilities: string
-  isMain: boolean
-  systemRole: SystemRole | null
-}
-
-/** 系统团队的固定编制：首席 + 三位管理员。 */
-const SYSTEM_TEAM_MEMBERS: SystemTeamMemberSeed[] = [
-  {
-    id: MAIN_BOT_ID,
-    name: '系统管家',
-    initials: 'SM',
-    title: '系统首席',
-    responsibilities: '协调系统事务，向管理员派发任务',
-    isMain: true,
-    systemRole: null
-  },
-  {
-    id: PROVIDER_ADMIN_BOT_ID,
-    name: '供应商管理员',
-    initials: 'PA',
-    title: '模型供应商',
-    responsibilities: '管理模型供应商与模型分配',
-    isMain: false,
-    systemRole: 'provider_admin'
-  },
-  {
-    id: TOOL_ADMIN_BOT_ID,
-    name: '工具管理员',
-    initials: 'TA',
-    title: '应用与工具',
-    responsibilities: '管理应用的创建、配置与开通',
-    isMain: false,
-    systemRole: 'tool_admin'
-  },
-  {
-    id: ORG_ADMIN_BOT_ID,
-    name: '组织管理员',
-    initials: 'OA',
-    title: '团队与成员',
-    responsibilities: '管理团队与成员结构',
-    isMain: false,
-    systemRole: 'org_admin'
-  }
-]
-
-/** 系统团队是内置团队：全库唯一，成员固定，删不掉。 */
-function seedSystemTeam(db: DatabaseSync): void {
-  const existing = db.prepare('SELECT id FROM organizations WHERE is_system = 1 LIMIT 1').get() as
-    | { id: string }
-    | undefined
-  if (existing) return
-
-  transaction(db, () => {
-    const now = nowIso()
-    db.prepare(
-      `INSERT INTO organizations (id, name, description, is_default, is_system, created_at, updated_at)
-       VALUES (?, ?, ?, 0, 1, ?, ?)`
-    ).run(
-      SYSTEM_ORG_ID,
-      SYSTEM_ORG_NAME,
-      '系统首席协调，供应商、工具、组织三位管理员各管一域。',
-      now,
-      now
-    )
-
-    for (const member of SYSTEM_TEAM_MEMBERS) {
-      db.prepare(
-        `INSERT INTO bots
-          (id, name, initials, title, responsibilities, organization_id,
-           is_chief, is_main, system_role, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        member.id,
-        member.name,
-        member.initials,
-        member.title,
-        member.responsibilities,
-        SYSTEM_ORG_ID,
-        member.isMain ? 1 : 0,
-        member.isMain ? 1 : 0,
-        member.systemRole,
-        now,
-        now
-      )
-    }
-  })
+/** 系统管家：独立 bot，不属于任何团队；存在即保持。 */
+function seedMainBot(db: DatabaseSync): void {
+  const now = nowIso()
+  db.prepare(
+    `INSERT INTO bots
+      (id, name, initials, title, responsibilities, organization_id,
+       is_chief, is_main, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, NULL, 0, 1, ?, ?)
+     ON CONFLICT(id) DO NOTHING`
+  ).run(
+    MAIN_BOT_ID,
+    '系统管家',
+    'SM',
+    '系统管理',
+    '用系统命令管理供应商、模型、应用与团队，并直接执行系统操作',
+    now,
+    now
+  )
 }
 
 /** 「应用开发」是稳定系统 bot，不属于任何团队；存在即保持，不复制团队时也不复制它。 */
@@ -402,8 +290,8 @@ function seedAppDevBot(db: DatabaseSync): void {
   db.prepare(
     `INSERT INTO bots
       (id, name, initials, title, responsibilities, organization_id,
-       is_chief, is_main, system_role, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, NULL, 0, 0, NULL, ?, ?)
+       is_chief, is_main, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, NULL, 0, 0, ?, ?)
      ON CONFLICT(id) DO NOTHING`
   ).run(
     APP_DEV_BOT_ID,
@@ -416,7 +304,7 @@ function seedAppDevBot(db: DatabaseSync): void {
   )
 }
 
-/** 最小团队：普通业务团队，不再是系统首席的归属。 */
+/** 最小团队：普通业务团队。 */
 function seedMinimalTeam(db: DatabaseSync): void {
   transaction(db, () => {
     const now = nowIso()
@@ -477,8 +365,8 @@ function seedMinimalTeam(db: DatabaseSync): void {
       db.prepare(
         `INSERT INTO bots
           (id, name, initials, title, responsibilities, organization_id,
-           is_chief, is_main, system_role, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`
+           is_chief, is_main, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
       ).run(
         bot.id,
         bot.name,

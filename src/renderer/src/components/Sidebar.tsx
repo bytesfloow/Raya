@@ -310,7 +310,7 @@ export function Sidebar({
           <span className="avatar">{snapshot?.mainBot.initials ?? 'MB'}</span>
           <span className="label">
             <span>{snapshot?.mainBot.name ?? 'Main bot'}</span>
-            <span className="nav-sub">{snapshot?.mainBot.title ?? '系统首席'}</span>
+            <span className="nav-sub">{snapshot?.mainBot.title ?? '系统管理'}</span>
           </span>
         </button>
         <button

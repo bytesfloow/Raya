@@ -2,7 +2,7 @@
  * 常驻电脑操作工具。
  *
  * 只保留：读文件、写文件、编辑文件、文件搜索、读图片。
- * 不提供开放 shell；应用与模型能力由各自的常驻工具承担。
+ * 执行命令与应用调用由 shell 工具承担。
  * 所有路径都限制在当前会话工作区内，越权直接拒绝且不写盘。
  */
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'

@@ -23,44 +23,21 @@ import type { TaskToolContext } from '../tasks/context'
 import type { CustomAppService } from '../apps/custom'
 import { ToolArgumentError } from './result'
 
-export type AgentRole =
-  | 'chief'
-  | 'worker'
-  | 'app_dev'
-  | 'provider_admin'
-  | 'tool_admin'
-  | 'org_admin'
+export type AgentRole = 'system' | 'chief' | 'worker' | 'app_dev'
 
 /**
  * 工具装配层唯一的角色推导实现：输入是 bot 记录，输出是 AgentRole。
- * 「应用开发」先特判（它不属于任何团队）；系统管理员按 system_role；其余按是否 Chief 区分。
+ * 系统管家（is_main）与「应用开发」是独立 bot，先特判；其余按是否 Chief 区分。
  */
 export function agentRoleForBot(bot: BotRecord): AgentRole {
+  if (bot.isMain) return 'system'
   if (bot.id === APP_DEV_BOT_ID) return 'app_dev'
-  switch (bot.systemRole) {
-    case 'provider_admin':
-      return 'provider_admin'
-    case 'tool_admin':
-      return 'tool_admin'
-    case 'org_admin':
-      return 'org_admin'
-    default:
-      break
-  }
   return bot.isChief ? 'chief' : 'worker'
 }
 
-/**
- * 团队内除 Chief 以外的成员：普通 worker 与三位系统管理员。
- * 决定「谁能汇报、谁拿 report_task / read_tasks」时只看这一处。
- */
+/** 团队内除 Chief 以外的成员：只有他们向上汇报。 */
 export function isTeamMemberRole(role: AgentRole): boolean {
-  return (
-    role === 'worker' ||
-    role === 'provider_admin' ||
-    role === 'tool_admin' ||
-    role === 'org_admin'
-  )
+  return role === 'worker'
 }
 
 export interface AgentIdentity {
@@ -118,8 +95,12 @@ export interface AgentServices {
   proposals: ProposalService
   modelSettings?: ModelSettingsService
   tasks?: TaskGateway
-  /** 受控应用目录与子进程运行器；自定义应用只能通过它执行。 */
+  /** 受控应用目录服务：扫描目录、登记应用、生成命令入口。 */
   customApps?: CustomAppService
+  /** 应用命令入口目录；shell 工具把它拼在 PATH 最前面。 */
+  appBinDir?: string
+  /** 执行命令前把新建 / 删除的应用同步成命令入口。 */
+  syncApps?: () => Promise<void>
 }
 
 /** 目标不存在或不允许操作；code 会出现在工具结果的 details.error 里。 */
@@ -151,17 +132,11 @@ export function resolveBot(repo: OrganizationRepository, ref: string): BotRecord
   return bot
 }
 
-/** 系统内置 bot（系统首席 / 系统管理员 / 应用开发）不能单独移动、复制或删除。 */
+/** 系统内置 bot（系统管家 / 应用开发）不能移动、复制或删除。 */
 export function resolveManageableMember(repo: OrganizationRepository, ref: string): BotRecord {
   const bot = resolveBot(repo, ref)
   if (bot.isMain) {
-    throw new LookupError('forbidden', `「${bot.name}」是系统首席，不能移动、复制或删除。`)
-  }
-  if (bot.systemRole) {
-    throw new LookupError(
-      'forbidden',
-      `「${bot.name}」是系统管理员，随系统团队存在，不能移动、复制或删除。`
-    )
+    throw new LookupError('forbidden', `「${bot.name}」是系统管家，不属于任何团队，不能移动、复制或删除。`)
   }
   if (bot.id === APP_DEV_BOT_ID) {
     throw new LookupError('forbidden', '「应用开发」是系统内置 bot，不能移动、复制或删除。')

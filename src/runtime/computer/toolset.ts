@@ -1,26 +1,16 @@
 /**
- * 按角色装配常驻工具：电脑工具 + 角色专属工具 + 当前 bot 已开通的每个自定义应用生成的直连工具。
+ * 按角色装配常驻工具：电脑工具 + shell + 角色专属工具。
  *
- * 职责边界（本批已拆干净）：
- * - 系统首席只协调与派发，不再挂应用 / 模型 / 组织工具；
- * - 供应商管理员持有 read_models + manage_model，仍拿不到任何写密钥的入口；
- * - 工具管理员持有 read_apps / manage_app / manage_app_access / test_app；
- * - 组织管理员持有组织工具；
- * - 三位管理员都是系统团队成员，因此都带 report_task / read_tasks（由 createTaskTools 供给）。
+ * 职责边界：
+ * - 所有角色都能用 shell：应用就是普通 CLI 程序，按命令名直接调用；
+ * - 系统管家是单体：只管文件与命令，系统级变更走系统 CLI（raya-*），不派发任务；
+ * - 团队 Chief 派发任务、收口汇报；worker 汇报与查看自己的任务；
+ * - 「应用开发」只写应用，并带 read_apps 自查登记问题。
  */
 import { createComputerTools } from './tools'
-import { createOrganizationTools } from '../agent-tools/organization'
-import {
-  createAppDevAppTools,
-  createManageAppAccessTool,
-  createManageAppTool,
-  createReadAppsTool,
-  createTestAppTool
-} from '../agent-tools/apps'
-import { createManageModelTool } from '../agent-tools/model-admin'
-import { createReadModelsTool } from '../agent-tools/models'
+import { createShellTool } from './shell'
+import { createReadAppsTool } from '../agent-tools/apps'
 import { createTaskTools } from '../agent-tools/tasks'
-import { createCustomAppTools } from '../agent-tools/custom-apps'
 import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
 
 export interface RayaToolsetOptions {
@@ -38,75 +28,46 @@ function requireTaskGateway(services: AgentServices): TaskGateway {
   return services.tasks
 }
 
+function createShell(services: AgentServices, workspaceDir: string): unknown {
+  if (!services.appBinDir) {
+    throw new Error('装配 shell 工具需要应用命令目录；当前运行时没有注入。')
+  }
+  return createShellTool({
+    workspaceDir,
+    binDir: services.appBinDir,
+    beforeRun: services.syncApps
+  })
+}
+
 export async function createToolsForRole(options: RayaToolsetOptions): Promise<unknown[]> {
   const { role, workspaceDir, access, services, identity } = options
-  const appOptions = {
-    repo: services.repo,
-    proposals: services.proposals,
-    conversationId: identity.conversationId,
-    customApps: services.customApps
-  }
-  const modelOptions = {
-    repo: services.repo,
-    proposals: services.proposals,
-    conversationId: identity.conversationId,
-    modelSettings: services.modelSettings
-  }
   const computerTools = createComputerTools({ workspaceDir, access })
-  // 工具列表是会话创建时的一次性快照：开通关系变化后由会话重建拿到新列表。
-  const customAppTools = await createCustomAppTools({
-    botId: identity.botId,
-    repo: services.repo,
-    customApps: services.customApps
-  })
+  const shell = createShell(services, workspaceDir)
   switch (role) {
+    case 'system':
+      return [...computerTools, shell]
     case 'chief':
       return [
         ...computerTools,
-        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
-        ...customAppTools
-      ]
-    case 'provider_admin':
-      return [
-        ...computerTools,
-        createReadModelsTool(modelOptions),
-        createManageModelTool(modelOptions),
-        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
-        ...customAppTools
-      ]
-    case 'tool_admin':
-      return [
-        ...computerTools,
-        createReadAppsTool(appOptions),
-        createManageAppTool(appOptions),
-        createManageAppAccessTool(appOptions),
-        createTestAppTool(appOptions),
-        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
-        ...customAppTools
-      ]
-    case 'org_admin':
-      return [
-        ...computerTools,
-        ...createOrganizationTools({
-          repo: services.repo,
-          proposals: services.proposals,
-          conversationId: identity.conversationId
-        }),
-        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
-        ...customAppTools
+        shell,
+        ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
     case 'worker':
       return [
         ...computerTools,
-        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
-        ...customAppTools
+        shell,
+        ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
     case 'app_dev':
       return [
         ...computerTools,
-        createReadAppsTool(appOptions),
-        ...createAppDevAppTools(appOptions),
-        ...customAppTools
+        shell,
+        createReadAppsTool({
+          repo: services.repo,
+          proposals: services.proposals,
+          conversationId: identity.conversationId,
+          customApps: services.customApps
+        })
       ]
   }
 }

@@ -165,14 +165,9 @@ export function SettingsPage({
   const groups = useMemo(() => {
     const list: Array<{ label: string; bots: Array<{ id: string; name: string; initials: string }> }> = []
     if (snapshot?.mainBot) {
-      // 系统团队只出现一次：「系统」分组同时容纳系统首席、三位系统管理员与「应用开发」。
-      const systemOrg = snapshot.organizations.find((org) => org.isSystem) ?? null
-      const systemAdmins = (systemOrg?.bots ?? [])
-        .filter((bot) => !bot.isMain)
-        .map((bot) => ({ id: bot.id, name: bot.name, initials: bot.initials }))
+      // 系统管家是独立 bot：和「应用开发」一起放在「系统」分组里。
       const systemBots = [
         { id: snapshot.mainBot.id, name: snapshot.mainBot.name, initials: snapshot.mainBot.initials },
-        ...systemAdmins,
         ...(snapshot.appDevBot
           ? [
               {
@@ -455,8 +450,8 @@ export function SettingsPage({
           : 'models-empty'
         : `providers-${providerView}`
 
-  const officialApp = apps?.find((app) => app.kind === 'official') ?? null
-  const customApps = apps?.filter((app) => app.kind !== 'official') ?? []
+  const builtinApps = apps?.filter((app) => app.kind === 'builtin') ?? []
+  const customApps = apps?.filter((app) => app.kind !== 'builtin') ?? []
 
   return (
     <div className="settings-page" data-settings-page>
@@ -774,7 +769,7 @@ export function SettingsPage({
               <div className="settings-inner">
                 <h2>应用</h2>
                 <p className="settings-lead">
-                  这里列出已经装到系统里的应用。官方内置的 raya 不能删除。要绑定新的自定义应用，请和侧栏里的「应用开发」对话。设置里不提供创建入口。
+                  这里列出已经装到系统里的应用。系统内置的 raya 命令不能删除。要新增应用，请和侧栏里的「应用开发」对话写下命令程序，应用目录出现合法 app.json 后会自动出现在这里。设置里不提供创建入口。
                 </p>
                 {appsError ? (
                   <p className="settings-error" role="status" data-apps-error>
@@ -787,36 +782,37 @@ export function SettingsPage({
                   </p>
                 ) : null}
                 <div className="app-list" data-apps-list>
-                  {officialApp ? (
+                  {builtinApps.map((app) => (
                     <div
                       className="app-row"
-                      data-app-row={officialApp.id}
-                      data-app-kind="official"
-                      data-app-name="raya"
+                      key={app.id}
+                      data-app-row={app.id}
+                      data-app-kind="builtin"
+                      data-app-name={app.command}
                     >
                       <span className="avatar" aria-hidden="true">
-                        RY
+                        {appInitials(app.command)}
                       </span>
                       <span className="ainfo">
                         <span className="aname">
-                          <span className="name">raya</span>
+                          <span className="name">{app.command}</span>
                           <span className="app-badge" data-app-badge>
-                            官方内置
+                            系统内置
                           </span>
                         </span>
-                        {officialApp.description?.trim() ? (
+                        {app.description?.trim() ? (
                           <span
                             className="adesc"
                             data-app-description
-                            title={officialApp.description.trim()}
+                            title={app.description.trim()}
                           >
-                            {officialApp.description.trim()}
+                            {app.description.trim()}
                           </span>
                         ) : null}
-                        <span className="ameta">始终可用，无法删除</span>
+                        <span className="ameta">{app.name} · 始终可用，无法删除</span>
                       </span>
                     </div>
-                  ) : null}
+                  ))}
                   {customApps.map((app) => (
                     <div
                       className="app-row"

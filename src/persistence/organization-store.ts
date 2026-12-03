@@ -131,12 +131,12 @@ function insertBot(
     now: string
   }
 ): void {
-  // 新插入的 bot 都不是系统管理员：system_role 只由种子写入，移动 / 复制不带过去。
+  // 新插入的 bot 都是普通成员：不属于系统管家，也不带任何内置身份。
   db.prepare(
     `INSERT INTO bots
       (id, name, initials, title, responsibilities, organization_id,
-       is_chief, is_main, system_role, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`
+       is_chief, is_main, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
   ).run(
     input.id,
     input.name,
@@ -151,15 +151,12 @@ function insertBot(
 }
 
 /**
- * 系统首席与系统管理员随系统团队存在：不可删、不可移、不可换。
- * appDev 仍然算系统内置 bot，但它不属于系统团队。
+ * 系统管家与「应用开发」是内置 bot：不可删、不可移、不可复制。
+ * 系统管家本身就是独立 bot，没有团队可以脱离。
  */
 function ensureNotSystemBuiltin(bot: BotRecord, action: string): void {
   if (bot.isMain) {
-    throw new Error(`「${bot.name}」是系统团队的首席（系统首席），不能${action}。`)
-  }
-  if (bot.systemRole) {
-    throw new Error(`「${bot.name}」是系统管理员，随系统团队存在，不能${action}。`)
+    throw new Error(`「${bot.name}」是系统管家，不属于任何团队，不能${action}。`)
   }
   if (bot.id === APP_DEV_BOT_ID) {
     throw new Error(`「应用开发」是系统内置 bot，不能${action}。`)
@@ -451,7 +448,7 @@ export function updateOrganizationRecord(
   let nextChief = currentChief
   if (input.chiefBotId !== undefined && input.chiefBotId !== currentChief.id) {
     if (organization.isSystem) {
-      throw new Error(`「${organization.name}」的 Chief 是系统首席，不能更换。`)
+      throw new Error(`「${organization.name}」的内置 Chief 不能更换。`)
     }
     const candidate = byId.get(input.chiefBotId)
     if (!candidate) {

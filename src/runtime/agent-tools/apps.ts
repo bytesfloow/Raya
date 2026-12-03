@@ -1,65 +1,36 @@
 /**
- * 应用域工具：读应用清单、开通 / 取消应用、提交绑定与自测。
+ * 应用域工具：读应用清单、开通 / 取消应用。
  *
- * 三条边界必须一直分开：
- * - 读：read_apps 只看清单与受控目录清单，不改任何数据；
- * - 写：manage_app_access / manage_app 只整理参数并提交 ProposalService，
- *   确认卡片与真正写入仍是同一条提案路径；
- * - 跑：test_app 是唯一会把用户代码交给子进程的工具，只在受控目录里执行。
+ * 两条边界必须一直分开：
+ * - 读：read_apps 只看清单与目录扫描结果，不改任何数据；
+ * - 写：manage_app_access 只整理参数并提交 ProposalService，确认卡片与真正写入
+ *   仍是同一条提案路径。
+ *
+ * 应用本身是普通 CLI 程序：登记由目录扫描自动完成，运行直接在 shell 里按命令名调用，
+ * 所以这里既没有登记工具，也没有自测运行器。
  */
 import type { OrganizationRepository } from '../../persistence'
-import {
-  CUSTOM_APP_ENTRY_PREFIX,
-  OFFICIAL_RAYA_APP_ID,
-  canDeleteApp,
-  isSystemApp,
-  type AppRecord
-} from '../../shared/apps'
+import { canDeleteApp, isSystemApp, type AppRecord } from '../../shared/apps'
 import type { ProposalService } from '../organization/proposals'
-import { CustomAppError, MAX_ARGV_ITEMS, type CustomAppService } from '../apps/custom'
+import type { CustomAppService, ScannedApp } from '../apps/custom'
 import { LookupError, resolveAppRef, resolveBot } from './support'
-import {
-  ToolArgumentError,
-  proposalOutcomeResult,
-  textResult,
-  toolFailure,
-  type ProposalOutcome,
-  type ToolResult
-} from './result'
-import {
-  actionParam,
-  requiredText,
-  stringArrayParam,
-  textParam
-} from './params'
+import { proposalOutcomeResult, textResult, toolFailure, type ToolResult } from './result'
+import { actionParam, requiredText, textParam } from './params'
 
 export interface AppToolOptions {
   repo: OrganizationRepository
   proposals: ProposalService
   /** 当前会话 id：确认卡片会落在发起的那个会话里。 */
   conversationId: string
-  /** 受控应用目录服务；缺失时 show / manage_app / test_app 会返回可读错误。 */
+  /** 应用目录服务；缺失时只能给出登记表里的信息。 */
   customApps?: CustomAppService
 }
 
 export const READ_APPS_TOOL_NAME = 'read_apps'
 export const MANAGE_APP_ACCESS_TOOL_NAME = 'manage_app_access'
-export const MANAGE_APP_TOOL_NAME = 'manage_app'
-export const TEST_APP_TOOL_NAME = 'test_app'
 
 const READ_ACTIONS = ['list', 'show'] as const
 const ACCESS_ACTIONS = ['grant', 'revoke'] as const
-const BIND_ACTIONS = ['create', 'update'] as const
-const APP_ARGS = { max: MAX_ARGV_ITEMS, example: '["--city","上海"]' }
-
-/* --------------------------------- 参数读取 --------------------------------- */
-
-function requireCustomApps(options: AppToolOptions): CustomAppService {
-  if (!options.customApps) {
-    throw new ToolArgumentError('当前运行时没有注入受控应用目录服务，无法读写应用目录。')
-  }
-  return options.customApps
-}
 
 /* -------------------------------- 应用清单读取 -------------------------------- */
 
@@ -69,183 +40,82 @@ interface AppListEntry {
   name: string
   description: string
   kind: AppRecord['kind']
-  status: AppRecord['status']
-  entry: string
   version: string
   isSystem: boolean
   canDelete: boolean
   activeGrantCount: number
+  usage?: string
 }
 
-function listAppEntries(repo: OrganizationRepository): AppListEntry[] {
+function listAppEntries(repo: OrganizationRepository, customApps?: CustomAppService): AppListEntry[] {
   const registrations = repo.listAppRegistrations()
-  return repo.listApps().map((app) => ({
-    id: app.id,
-    command: app.command,
-    name: app.name,
-    description: app.description,
-    kind: app.kind,
-    status: app.status,
-    entry: app.entry,
-    version: app.version,
-    isSystem: isSystemApp(app.kind),
-    canDelete: canDeleteApp(app.kind),
-    activeGrantCount: registrations.filter(
-      (item) => item.appId === app.id && item.status === 'active'
-    ).length
-  }))
+  return repo.listApps().map((app) => {
+    const entry: AppListEntry = {
+      id: app.id,
+      command: app.command,
+      name: app.name,
+      description: app.description,
+      kind: app.kind,
+      version: app.version,
+      isSystem: isSystemApp(app.kind),
+      canDelete: canDeleteApp(app.kind),
+      activeGrantCount: registrations.filter(
+        (item) => item.appId === app.id && item.status === 'active'
+      ).length
+    }
+    const usage = customApps?.lookup(app.id)?.manifest.usage
+    if (usage) entry.usage = usage
+    return entry
+  })
 }
 
-function resolveAppRefLoose(repo: OrganizationRepository, ref: string): AppRecord | null {
-  try {
-    return resolveAppRef(repo, ref)
-  } catch {
-    return null
+function describeScanned(app: ScannedApp): Record<string, unknown> {
+  return {
+    appId: app.appId,
+    source: app.source,
+    directory: app.appDir,
+    command: app.manifest.command,
+    entry: app.manifest.entry,
+    runtime: app.manifest.runtime,
+    usage: app.manifest.usage ?? null
   }
 }
 
 async function describeAppDetail(
-  repo: OrganizationRepository,
-  customApps: CustomAppService,
+  options: AppToolOptions,
   ref: string
 ): Promise<Record<string, unknown>> {
-  const registered = resolveAppRefLoose(repo, ref)
+  let registered: AppRecord | null = null
+  try {
+    registered = resolveAppRef(options.repo, ref)
+  } catch {
+    registered = null
+  }
   if (registered) {
-    let manifest: unknown = null
-    let controlled = false
-    if (registered.kind === 'custom') {
-      try {
-        const validated = await customApps.validate(registered.id)
-        manifest = validated.manifest
-        controlled = true
-      } catch {
-        controlled = false
-      }
-    }
+    const scanned = options.customApps?.lookup(registered.id) ?? null
     return {
       app: registered,
       isSystem: isSystemApp(registered.kind),
       canDelete: canDeleteApp(registered.kind),
-      registrationCount: repo.listAppRegistrations(registered.id).length,
-      controlled,
-      manifest
+      registrationCount: options.repo.listAppRegistrations(registered.id).length,
+      scanned: scanned ? describeScanned(scanned) : null
     }
   }
-
-  // 应用开发 bot 可能还在开发尚未登记的应用；允许按 id 或 command 查看受控目录清单。
-  try {
-    const validated = await customApps.validate(ref)
+  const scanned = options.customApps?.lookup(ref)
+  if (scanned) {
     return {
       app: null,
       isSystem: false,
-      canDelete: false,
+      canDelete: true,
       registrationCount: 0,
-      controlled: true,
-      manifest: validated.manifest
+      scanned: describeScanned(scanned)
     }
-  } catch {
-    try {
-      const byCommand = await customApps.findByCommand(ref)
-      if (byCommand) {
-        return {
-          app: null,
-          isSystem: false,
-          canDelete: false,
-          registrationCount: 0,
-          controlled: true,
-          manifest: byCommand.manifest
-        }
-      }
-    } catch {
-      // 继续按 not_found 处理。
-    }
-    throw new LookupError('not_found', `找不到应用「${ref}」。`)
   }
-}
-
-/* ------------------------------ 绑定提案与自测 ------------------------------ */
-
-async function readBindingInput(customApps: CustomAppService, appId: string) {
-  try {
-    return await customApps.buildBindingInput(appId)
-  } catch (error) {
-    if (error instanceof CustomAppError) {
-      if (error.code === 'command_conflict') throw new ToolArgumentError(error.message)
-      throw new LookupError('not_found', error.message)
-    }
-    throw error
+  const problem = options.customApps?.getProblems().find((item) => item.appId === ref)
+  if (problem) {
+    throw new LookupError('not_found', `应用「${ref}」没有登记：${problem.message}`)
   }
-}
-
-/** 提交绑定提案；拒绝 / 取消 / 失败都不抛错，由结果层表达为用户决策。 */
-async function proposeAppBinding(
-  customApps: CustomAppService,
-  proposals: ProposalService,
-  kind: 'create_app' | 'update_app',
-  appId: string,
-  signal?: AbortSignal,
-  conversationId?: string
-): Promise<ProposalOutcome> {
-  const input = await readBindingInput(customApps, appId)
-  const outcome = await proposals.propose({ kind, input }, signal, conversationId)
-  return {
-    status: outcome.status,
-    proposalId: outcome.proposal.id,
-    message: outcome.message,
-    changesApplied: outcome.status === 'applied'
-  }
-}
-
-/**
- * 自测：只读受控目录、只通过受控运行器执行；不写任何注册关系。
- * 未登记的应用也可以按 app id 或 command 自测。
- */
-async function runAppSelfTest(
-  repo: OrganizationRepository,
-  customApps: CustomAppService,
-  ref: string,
-  args: string[],
-  signal?: AbortSignal
-): Promise<Record<string, unknown>> {
-  let validated
-  try {
-    const registered = resolveAppRefLoose(repo, ref)
-    if (registered?.kind === 'custom') {
-      if (registered.entry !== `${CUSTOM_APP_ENTRY_PREFIX}${registered.id}`) {
-        throw new LookupError('not_found', '该自定义应用入口未指向受控目录，不能自测。')
-      }
-      validated = await customApps.validate(registered.id)
-    } else if (registered?.kind === 'official') {
-      throw new LookupError('forbidden', '官方 raya 不能通过自定义应用自测运行器执行。')
-    } else {
-      try {
-        validated = await customApps.validate(ref)
-      } catch (error) {
-        const byCommand = await customApps.findByCommand(ref)
-        if (!byCommand) throw error
-        validated = byCommand
-      }
-    }
-  } catch (error) {
-    if (error instanceof LookupError) throw error
-    if (error instanceof CustomAppError) {
-      throw new LookupError('not_found', error.message)
-    }
-    throw error
-  }
-  if (validated.appId === OFFICIAL_RAYA_APP_ID) {
-    throw new LookupError('forbidden', '不能把官方应用当作自定义应用自测。')
-  }
-  const result = await customApps.run(validated, args, { signal })
-  return {
-    appId: validated.appId,
-    command: validated.manifest.command,
-    exitCode: result.exitCode,
-    timedOut: result.timedOut,
-    truncated: result.truncated,
-    stdout: result.stdout,
-    stderr: result.stderr
-  }
+  throw new LookupError('not_found', `找不到应用「${ref}」。`)
 }
 
 /* ---------------------------------- 工具实现 ---------------------------------- */
@@ -255,11 +125,10 @@ export function createReadAppsTool(options: AppToolOptions): unknown {
     name: READ_APPS_TOOL_NAME,
     label: '读取应用清单',
     description:
-      '只读。action=list 返回全部应用的 id、command、名称、一句话用途、是否系统内置、能否删除与当前开通数；' +
-      'action=show 需要 app（应用 id、command 或名称），返回该应用自身的登记信息，' +
-      '自定义应用还会给出受控目录是否完整（controlled）与解析后的 app.json 清单（manifest）。' +
-      '它不会创建、修改、开通或运行任何应用：改登记关系用 manage_app_access，' +
-      '提交自定义应用绑定用 manage_app（仅应用开发 bot），自测自定义应用用 test_app（仅应用开发 bot）。',
+      '只读。action=list 返回全部应用的 id、command、名称、一句话用途、用法、是否内置、能否删除与通知数；' +
+      'action=show 需要 app（应用 id、command 或名称），返回登记信息与目录扫描结果（目录、入口、runtime）。' +
+      '应用是普通 CLI 程序，直接用命令名在 shell 里调用；它不会创建、修改、开通或运行任何应用，' +
+      '开通关系用 manage_app_access，删除在设置页完成。',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -286,13 +155,15 @@ export function createReadAppsTool(options: AppToolOptions): unknown {
         const action = actionParam(params, READ_ACTIONS)
         app = textParam(params, 'app')
         if (action === 'list') {
-          return textResult(JSON.stringify({ apps: listAppEntries(options.repo) }, null, 2), {
+          const apps = listAppEntries(options.repo, options.customApps)
+          const problems = options.customApps?.getProblems() ?? []
+          return textResult(JSON.stringify({ apps, problems }, null, 2), {
             action,
-            count: options.repo.listApps().length
+            count: apps.length
           })
         }
         const ref = requiredText(params, 'app', '应用 id、command 或名称')
-        const detail = await describeAppDetail(options.repo, requireCustomApps(options), ref)
+        const detail = await describeAppDetail(options, ref)
         return textResult(JSON.stringify(detail, null, 2), { action, app: ref })
       } catch (error) {
         return toolFailure('读取应用', app ?? null, error)
@@ -307,11 +178,10 @@ export function createManageAppAccessTool(options: AppToolOptions): unknown {
     label: '开通或取消应用',
     description:
       '按 bot 开通（action=grant）或取消（action=revoke）一个应用，必填 app 与 bot。' +
-      '注册关系逐个 bot 授予，不按角色自动共享。写操作先出确认卡片，用户确认后才写入，返回 status；' +
+      '开通只决定这个 bot 的系统提示词里能否看到该应用与用法；应用命令在 shell 里对所有 bot 可用，' +
+      '所以取消开通不等于禁止执行。写操作先出确认卡片，用户确认后才写入，返回 status；' +
       'status="applied" 之前没有生效，status="rejected" 是用户拒绝而不是故障。' +
-      '每条会话最多一张待确认卡片：本会话已有待确认时本次调用立即失败并返回旧卡标题，' +
-      '不要声称同一条会话能出两张卡；不同会话的变更可以并行推进。' +
-      '它只改开通关系，不新建应用、不改应用清单；提交自定义应用绑定用 manage_app（仅应用开发 bot）。',
+      '每条会话最多一张待确认卡片：本会话已有待确认时本次调用立即失败并返回旧卡标题。',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -367,118 +237,4 @@ export function createManageAppAccessTool(options: AppToolOptions): unknown {
       }
     }
   }
-}
-
-export function createManageAppTool(options: AppToolOptions): unknown {
-  return {
-    name: MANAGE_APP_TOOL_NAME,
-    label: '提交应用绑定',
-    description:
-      '把受控目录里的自定义应用登记进 Raya。action=create 首次登记，action=update 按目录里当前的 app.json 更新登记信息；' +
-      'app 是受控目录下的 appId（小写字母、数字、短横线）。' +
-      '工具会读取 {受控目录}/{appId}/app.json，并把 id、command、名称、一句话用途、入口与新建 / 更新一起放进确认卡片；' +
-      '只有 status="applied" 才是登记成功，目录在确认前变化会让本次提交安全失败。' +
-      '它不写应用文件，也不会给任何 bot 开通应用：开通关系用 manage_app_access，自测用 test_app。',
-    annotations: { destructiveHint: true },
-    parameters: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: [...BIND_ACTIONS],
-          description: 'create 首次登记、update 更新已登记应用。'
-        },
-        app: {
-          type: 'string',
-          description: '必填：受控目录下的 appId，例如 weather-cli。'
-        }
-      },
-      required: ['action', 'app'],
-      additionalProperties: false
-    },
-    async execute(
-      _toolCallId: string,
-      params: Record<string, unknown>,
-      signal?: AbortSignal
-    ): Promise<ToolResult> {
-      let app: string | undefined
-      try {
-        const action = actionParam(params, BIND_ACTIONS)
-        app = textParam(params, 'app')
-        const appId = requiredText(params, 'app', '受控目录下的 appId')
-        const outcome = await proposeAppBinding(
-          requireCustomApps(options),
-          options.proposals,
-          action === 'create' ? 'create_app' : 'update_app',
-          appId,
-          signal,
-          options.conversationId
-        )
-        return proposalOutcomeResult(outcome)
-      } catch (error) {
-        return toolFailure('提交应用绑定', app ?? null, error)
-      }
-    }
-  }
-}
-
-export function createTestAppTool(options: AppToolOptions): unknown {
-  return {
-    name: TEST_APP_TOOL_NAME,
-    label: '自测自定义应用',
-    description:
-      '在受控目录里用 Node 子进程运行自定义应用的入口脚本，返回 exitCode、timedOut、truncated、stdout 与 stderr。' +
-      'app 是应用 id 或 command，未登记的应用也可以自测；args 是传给应用的字符串数组。' +
-      '官方应用不能自测，入口不是 custom:{appId} 的已登记自定义应用会被拒绝。' +
-      '子进程 cwd 是应用目录，环境变量只保留最小白名单，不继承数据库路径与模型密钥；执行有超时，输出超限会被截断。' +
-      '自测不写任何登记关系：登记用 manage_app，给其他 bot 开通用 manage_app_access。' +
-      '自定义应用自己返回非 0 退出码是运行结果，不是工具故障。',
-    annotations: { openWorldHint: true },
-    parameters: {
-      type: 'object',
-      properties: {
-        app: { type: 'string', description: '必填：应用 id 或 command。' },
-        args: {
-          type: 'array',
-          items: { type: 'string' },
-          maxItems: MAX_ARGV_ITEMS,
-          description: '可选：传给应用的参数，例如 ["--city","上海"]。'
-        }
-      },
-      required: ['app'],
-      additionalProperties: false
-    },
-    async execute(
-      _toolCallId: string,
-      params: Record<string, unknown>,
-      signal?: AbortSignal
-    ): Promise<ToolResult> {
-      let app: string | undefined
-      try {
-        app = textParam(params, 'app')
-        const ref = requiredText(params, 'app', '应用 id 或 command')
-        const result = await runAppSelfTest(
-          options.repo,
-          requireCustomApps(options),
-          ref,
-          stringArrayParam(params, 'args', APP_ARGS),
-          signal
-        )
-        return textResult(JSON.stringify(result, null, 2), {
-          action: 'test',
-          app: ref,
-          exitCode: result.exitCode,
-          timedOut: result.timedOut,
-          truncated: result.truncated
-        })
-      } catch (error) {
-        return toolFailure('自测应用', app ?? null, error)
-      }
-    }
-  }
-}
-
-/** 应用开发 bot 的提交与自测两个工具（顺序：manage_app、test_app）。 */
-export function createAppDevAppTools(options: AppToolOptions): unknown[] {
-  return [createManageAppTool(options), createTestAppTool(options)]
 }

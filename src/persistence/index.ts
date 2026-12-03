@@ -58,7 +58,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       db.exec('PRAGMA journal_mode = WAL;')
       db.exec('PRAGMA busy_timeout = 5000;')
       initializeDatabase(db, this.databasePath)
-      apps.syncDefaultAppRegistrations(db)
+      apps.syncBuiltinAppRegistrations(db)
       this.openResult = { status: 'ready', driver: DRIVER, databasePath: this.databasePath,
         message: `SQLite 已就绪：${this.databasePath}` }
       return this.openResult
@@ -125,7 +125,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   createBot(input: CreateBotInput): BotRecord {
     const db = this.conn
     const bot = orgs.createBotRecord(db, input, () => this.getCurrentOrganizationId())
-    apps.ensureOfficialAppRegistration(db, bot.id)
     this.touchRevision()
     return bot
   }
@@ -151,7 +150,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       this.touchRevision()
       return view
     })
-    for (const bot of created.bots) apps.ensureOfficialAppRegistration(db, bot.id)
     return created
   }
 
@@ -174,7 +172,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   copyMember(input: CopyMemberInput): BotRecord {
     const db = this.conn
     const bot = orgs.copyMemberRecord(db, input)
-    apps.ensureOfficialAppRegistration(db, bot.id)
     this.touchRevision()
     return bot
   }
@@ -192,7 +189,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       this.touchRevision()
       return view
     })
-    for (const bot of created.bots) apps.ensureOfficialAppRegistration(db, bot.id)
     return created
   }
 
@@ -297,6 +293,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   revokeApp(appId: string, botId: string, revokedBy = 'system'): AppRegistrationRecord {
     return apps.revokeApp(this.conn, appId, botId, revokedBy)
   }
+
+  /** 内置应用登记之后调用：保证系统管家始终开通它们。 */
+  syncBuiltinAppGrants(): void { apps.syncBuiltinAppRegistrations(this.conn) }
 
   deleteApp(appId: string): void {
     const db = this.conn

@@ -2,14 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   APP_COMMAND_PATTERN,
-  OFFICIAL_RAYA_APP_ID,
-  OFFICIAL_RAYA_COMMAND,
+  isReservedCommand,
   type AppRecord,
   type AppRegistrationRecord,
   type CreateAppInput
 } from '../shared/apps'
 import { nowIso, requireText } from './db'
-import { getBot, listBotIds } from './organization-store'
+import { getBot } from './organization-store'
 import { rowToApp, rowToAppRegistration } from './rows'
 import type { AppRegistrationRow, AppRow } from './rows'
 
@@ -34,11 +33,8 @@ export function upsertApp(db: DatabaseSync, input: CreateAppInput): AppRecord {
     throw new Error('应用命令名必须是 2–32 位小写字母、数字或短横线，且以字母开头。')
   }
   const kind = input.kind ?? 'custom'
-  if (kind === 'official' && command !== OFFICIAL_RAYA_COMMAND) {
-    throw new Error('官方内置命令名只能使用 raya。')
-  }
-  if (kind === 'custom' && command === OFFICIAL_RAYA_COMMAND) {
-    throw new Error('raya 是官方内置命令名，自定义应用不能占用。')
+  if (kind === 'custom' && isReservedCommand(command)) {
+    throw new Error(`${command} 是系统命令保留名，自定义应用不能占用。`)
   }
   const entry = (input.entry ?? '').trim()
   if (!entry || entry.length > 160 || /[\\/]|\.\./.test(entry)) {
@@ -53,8 +49,8 @@ export function upsertApp(db: DatabaseSync, input: CreateAppInput): AppRecord {
   if (existing && existing.kind !== kind) {
     throw new Error('不能修改应用的内置 / 自定义类型。')
   }
-  if (existing?.kind === 'official' && command !== existing.command) {
-    throw new Error('官方内置应用的命令名不可修改。')
+  if (existing?.kind === 'builtin' && command !== existing.command) {
+    throw new Error('内置应用的命令名不可修改。')
   }
   const commandOwner = getAppByCommand(db, command)
   if (commandOwner && commandOwner.id !== id) {
@@ -80,7 +76,7 @@ export function upsertApp(db: DatabaseSync, input: CreateAppInput): AppRecord {
 export function deleteAppRecord(db: DatabaseSync, appId: string): void {
   const app = getApp(db, appId)
   if (!app) throw new Error('要删除的应用不存在。')
-  if (app.kind === 'official') throw new Error('官方内置应用不可删除。')
+  if (app.kind === 'builtin') throw new Error('内置应用不可删除。')
   // 显式清空全部开通关系（含已撤销的历史行），再移除登记；
   // 外键级联只是兜底，不依赖它保证设置页删除语义。
   db.prepare('DELETE FROM app_registrations WHERE app_id = ?').run(appId)
@@ -160,18 +156,26 @@ export function revokeApp(
   return registration
 }
 
-export function ensureOfficialAppRegistration(db: DatabaseSync, botId: string): void {
+/**
+ * 内置应用随安装包提供，始终对系统管家可用：登记缺失时补一条开通关系。
+ * 只授予系统管家（is_main）——团队 bot 拿不到系统命令。
+ */
+export function ensureBuiltinAppRegistrations(db: DatabaseSync, botId: string): void {
   db.prepare(
     `INSERT INTO app_registrations
        (app_id, bot_id, status, granted_at, granted_by, revoked_at, revoked_by)
-     SELECT ?, ?, 'active', ?, 'system', NULL, NULL
-     WHERE EXISTS (SELECT 1 FROM apps WHERE id = ?)
+     SELECT id, ?, 'active', ?, 'system', NULL, NULL
+     FROM apps
+     WHERE kind = 'builtin'
      ON CONFLICT(app_id, bot_id) DO NOTHING`
-  ).run(OFFICIAL_RAYA_APP_ID, botId, nowIso(), OFFICIAL_RAYA_APP_ID)
+  ).run(botId, nowIso())
 }
 
-export function syncDefaultAppRegistrations(db: DatabaseSync): void {
-  for (const botId of listBotIds(db)) ensureOfficialAppRegistration(db, botId)
+export function syncBuiltinAppRegistrations(db: DatabaseSync): void {
+  const row = db.prepare('SELECT id FROM bots WHERE is_main = 1 LIMIT 1').get() as
+    | { id: string }
+    | undefined
+  if (row) ensureBuiltinAppRegistrations(db, row.id)
 }
 
 function getAppRegistration(

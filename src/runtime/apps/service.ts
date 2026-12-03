@@ -2,9 +2,8 @@
  * 设置页应用列表 / 删除的后端服务。
  *
  * 删除是服务层硬约束：
- * - 官方 raya 永远拒绝；
- * - 自定义应用先清空全部开通关系，再移除登记；
- * - 应用目录移入受控 appsRoot/.trash，运行器只解析 appsRoot/{appId}，因此不会再执行。
+ * - 内置应用随安装包提供，永远拒绝；
+ * - 用户应用把目录移入 userRoot/.trash，再让目录扫描移除登记（连同开通关系）。
  */
 import { canDeleteApp, isSystemApp } from '../../shared/apps'
 import type {
@@ -59,8 +58,8 @@ function toGrantView(
 }
 
 /**
- * 设置页应用列表。官方 raya 永远排在最上面；自定义应用按最近一次有效开通时间倒序，
- * 没有开通记录时按应用创建时间倒序，保证顺序稳定。列表接口不额外改写删除语义。
+ * 设置页应用列表。内置应用永远排在最上面；自定义应用按最近一次有效开通时间倒序，
+ * 没有开通记录时按应用创建时间倒序，保证顺序稳定。
  */
 export function listAppAdminViews(repo: OrganizationRepository): AppAdminView[] {
   const registrations = repo.listAppRegistrations()
@@ -90,9 +89,9 @@ export function listAppAdminViews(repo: OrganizationRepository): AppAdminView[] 
   })
 
   views.sort((a, b) => {
-    const aOfficial = a.view.kind === 'official' ? 0 : 1
-    const bOfficial = b.view.kind === 'official' ? 0 : 1
-    if (aOfficial !== bOfficial) return aOfficial - bOfficial
+    const aBuiltin = a.view.kind === 'builtin' ? 0 : 1
+    const bBuiltin = b.view.kind === 'builtin' ? 0 : 1
+    if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin
     if (a.latestGrantedAt !== b.latestGrantedAt) {
       return b.latestGrantedAt.localeCompare(a.latestGrantedAt)
     }
@@ -112,22 +111,17 @@ export async function deleteCustomApp(
 ): Promise<DeleteAppResult> {
   const app = repo.getApp(appId)
   if (!app) throw new Error('要删除的应用不存在。')
-  if (app.kind === 'official') {
-    throw new Error('官方 raya 是系统内置应用，不能删除。')
+  if (app.kind === 'builtin') {
+    throw new Error('内置应用随安装包提供，不能在设置页删除。')
   }
   const registrations = repo.listAppRegistrations(app.id)
-  // 仓库层会在同一事务内清空 app_registrations 并删除 apps 行，并再次拒绝官方应用。
-  repo.deleteApp(app.id)
   let filesMoved = false
   if (customApps) {
-    try {
-      await customApps.moveToTrash(app.id)
-      filesMoved = true
-    } catch (error) {
-      // 登记已经移除，运行器不会再解析该目录；文件清理失败不恢复应用。
-      console.error(`[raya:apps] move app directory to trash failed app=${app.id}`, error)
-    }
+    // 目录即事实：移入回收目录后，重新扫描会把登记与开通关系一并清掉。
+    filesMoved = await customApps.moveToTrash(app.id)
+    await customApps.sync(repo)
   }
+  if (repo.getApp(app.id)) repo.deleteApp(app.id)
   return {
     appId: app.id,
     name: app.name,
