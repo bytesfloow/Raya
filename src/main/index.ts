@@ -31,7 +31,7 @@ function resolveAppPaths(): AppPaths {
     appsDir: resolve(process.env.RAYA_APPS_DIR ?? join(userDataDir, 'apps')),
     builtinAppsDir: resolve(
       process.env.RAYA_BUILTIN_APPS_DIR ??
-        join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'apps')
+        join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'apps', 'builtin')
     ),
     appBinDir: resolve(process.env.RAYA_APP_BIN_DIR ?? join(userDataDir, 'bin')),
     databasePath: resolve(process.env.RAYA_DB_PATH ?? join(userDataDir, 'raya.db'))

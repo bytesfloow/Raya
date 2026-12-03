@@ -69,7 +69,7 @@ const databasePath = resolve(
 )
 const appsRoot = resolve(process.env.RAYA_APPS_DIR ?? join(workspaceRoot, 'apps'))
 const builtinAppsRoot = resolve(
-  process.env.RAYA_BUILTIN_APPS_DIR ?? join(process.cwd(), 'apps')
+  process.env.RAYA_BUILTIN_APPS_DIR ?? join(process.cwd(), 'apps', 'builtin')
 )
 const appBinDir = resolve(process.env.RAYA_APP_BIN_DIR ?? join(workspaceRoot, 'bin'))
 
