@@ -97,6 +97,8 @@ export interface AgentServices {
   customApps?: CustomAppService
   /** 应用命令入口目录；shell 工具把它拼在 PATH 最前面。 */
   appBinDir?: string
+  /** 文件工具一律拒绝访问的路径：数据库、密钥文件、内置应用目录。 */
+  protectedPaths?: string[]
   /** 执行命令前把新建 / 删除的应用同步成命令入口。 */
   syncApps?: () => Promise<void>
 }

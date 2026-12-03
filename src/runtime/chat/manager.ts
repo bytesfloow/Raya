@@ -8,7 +8,7 @@
  * 派发、汇报、归档的权限校验都集中在本文件，工具层只做参数整理。
  */
 import { mkdir, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type {
   ChatEvent,
   ChatKind,
@@ -688,8 +688,17 @@ export class ConversationManager {
       tasks: this,
       customApps: this.customApps,
       appBinDir: this.appBinDir,
+      protectedPaths: this.protectedPaths(),
       syncApps: this.customApps ? () => this.syncApps() : undefined
     }
+  }
+
+  /** 文件工具一律拒绝访问的路径：数据库、密钥文件与内置应用目录。 */
+  private protectedPaths(): string[] {
+    const databasePath = this.repo.databasePath
+    const paths = [databasePath, join(dirname(databasePath), 'raya-model-keys.json')]
+    if (this.customApps) paths.push(this.customApps.builtinRoot)
+    return paths
   }
 
   /** 扫描应用目录并重建命令入口；新建的应用下一次 shell 调用即可用。 */
@@ -1301,7 +1310,7 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: buildMainBotSystemPrompt(apps),
+        systemPrompt: buildMainBotSystemPrompt(apps, this.customApps?.userRoot),
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,

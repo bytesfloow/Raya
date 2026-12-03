@@ -93,7 +93,11 @@ function resolveCaller(
 
 export async function createToolsForRole(options: RayaToolsetOptions): Promise<unknown[]> {
   const { role, workspaceDir, access, services, identity } = options
-  const computerTools = createComputerTools({ workspaceDir, access })
+  const computerTools = createComputerTools({
+    workspaceDir,
+    access,
+    protectedPaths: services.protectedPaths
+  })
   const shell = createShell(services, workspaceDir, identity)
   switch (role) {
     case 'system':
