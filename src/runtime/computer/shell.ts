@@ -3,19 +3,23 @@
  *
  * - agent 直接按命令名调用应用：PATH 最前面是应用 bin 目录，命令由生成的 .cmd 入口转发；
  * - cwd 是当前会话工作区，命令不限制在工作区内（权限由用户创建应用时自行兜底）；
- * - 有超时、输出上限，取消或超时会连同子进程树一起结束。
+ * - 有超时、输出上限，取消或超时会连同子进程树一起结束；
+ * - 注入桥环境变量，并在执行期间轮询 CLI 的请求（等待用户确认时不计时）。
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { POSITIVE_INT, numberParam, requiredText } from '../agent-tools/params'
 import { failureResult, type ToolResult } from '../agent-tools/result'
+import { BRIDGE_ENV, BRIDGE_PROTOCOL_VERSION, RESPONSES_DIR, REQUESTS_DIR } from '../bridge/protocol'
+import type { BridgeHost } from '../bridge/server'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_TIMEOUT_MS = 600_000
 const MAX_OUTPUT_BYTES = 256 * 1024
+const TIMER_TICK_MS = 200
 
 export interface ShellToolOptions {
   workspaceDir: string
@@ -23,6 +27,10 @@ export interface ShellToolOptions {
   binDir: string
   /** 每次执行前的准备动作，例如把新建的应用同步成命令入口。 */
   beforeRun?: () => Promise<void>
+  /** 桥环境变量（会话、bot、角色等），随命令注入子进程。 */
+  bridgeEnv?: Record<string, string>
+  /** 为本次调用创建桥；返回 null 表示这条命令不支持桥。 */
+  bridge?: (linkDir: string, command: string, signal?: AbortSignal) => BridgeHost | null
 }
 
 interface ShellRunResult {
@@ -47,6 +55,7 @@ function killTree(pid: number | undefined): void {
 function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: number, signal?: AbortSignal): Promise<ShellRunResult> {
   const startedAt = Date.now()
   const scriptPath = path.join(os.tmpdir(), `raya-shell-${randomUUID()}.ps1`)
+  const linkDir = options.bridge ? path.join(os.tmpdir(), `raya-bridge-${randomUUID()}`) : null
   // 用临时脚本而不是 -Command：报错里只出现用户命令的行号，不会把编码前缀重复一遍。
   const script = [
     "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'",
@@ -56,12 +65,25 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${options.binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-    RAYA_BIN_DIR: options.binDir
+    RAYA_BIN_DIR: options.binDir,
+    ...(options.bridgeEnv ?? {})
+  }
+  if (linkDir) {
+    env[BRIDGE_ENV.linkDir] = linkDir
+    env[BRIDGE_ENV.protocol] = String(BRIDGE_PROTOCOL_VERSION)
   }
   delete env.ELECTRON_RUN_AS_NODE
 
-  return writeFile(scriptPath, script, 'utf8').then(
-    () => execute(scriptPath),
+  return Promise.all([
+    writeFile(scriptPath, script, 'utf8'),
+    linkDir
+      ? Promise.all([
+          mkdir(path.join(linkDir, REQUESTS_DIR), { recursive: true }),
+          mkdir(path.join(linkDir, RESPONSES_DIR), { recursive: true })
+        ])
+      : Promise.resolve()
+  ]).then(
+    () => execute(scriptPath, linkDir),
     (error: unknown) => {
       const detail = error instanceof Error ? error.message : String(error)
       return {
@@ -75,7 +97,7 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
     }
   )
 
-  function execute(file: string): Promise<ShellRunResult> {
+  function execute(file: string, bridgeDir: string | null): Promise<ShellRunResult> {
     return new Promise<ShellRunResult>((resolve) => {
       const child = spawn(
         'powershell.exe',
@@ -94,6 +116,7 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
       let cancelled = false
       let settled = false
       let timer: NodeJS.Timeout | null = null
+      const host = bridgeDir ? options.bridge?.(bridgeDir, command, signal) ?? null : null
 
       const append = (chunk: Buffer): void => {
         if (output.length >= MAX_OUTPUT_BYTES) {
@@ -112,17 +135,22 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
       const finish = (exitCode: number | null): void => {
         if (settled) return
         settled = true
-        if (timer) clearTimeout(timer)
+        if (timer) clearInterval(timer)
         signal?.removeEventListener('abort', onAbort)
-        void rm(file, { force: true }).catch(() => undefined)
-        resolve({
-          exitCode,
-          output: output.toString('utf8'),
-          truncated,
-          timedOut,
-          cancelled,
-          durationMs: Date.now() - startedAt
-        })
+        const cleanup = Promise.all([
+          rm(file, { force: true }).catch(() => undefined),
+          host ? host.stop().catch(() => undefined) : Promise.resolve()
+        ])
+        void cleanup.then(() =>
+          resolve({
+            exitCode,
+            output: output.toString('utf8'),
+            truncated,
+            timedOut,
+            cancelled,
+            durationMs: Date.now() - startedAt
+          })
+        )
       }
 
       const onAbort = (): void => {
@@ -130,6 +158,8 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
         killTree(child.pid)
         finish(null)
       }
+
+      host?.start()
 
       child.stdout?.on('data', (chunk: Buffer) => append(chunk))
       child.stderr?.on('data', (chunk: Buffer) => append(chunk))
@@ -145,11 +175,22 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
         return
       }
 
-      timer = setTimeout(() => {
+      // 等用户确认卡片的时间不计入命令超时：否则 120 秒一到就会把进程杀掉、卡还挂着。
+      let pausedAccum = 0
+      let lastTick = Date.now()
+      timer = setInterval(() => {
+        const now = Date.now()
+        if (host?.isWaitingForUser()) {
+          pausedAccum += now - lastTick
+          lastTick = now
+          return
+        }
+        lastTick = now
+        if (now - startedAt - pausedAccum < timeoutMs) return
         timedOut = true
         killTree(child.pid)
         finish(null)
-      }, timeoutMs)
+      }, TIMER_TICK_MS)
       timer.unref?.()
     })
   }
