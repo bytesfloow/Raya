@@ -25,9 +25,9 @@ import { ProposalService, type ProposalPayload } from '../src/runtime/organizati
 import { createTaskStoreService, type TaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { CustomAppService } from '../src/runtime/apps/custom.ts'
-import { APP_DEV_CONVERSATION_ID } from '../src/shared/apps.ts'
 import {
   MAIN_CONVERSATION_ID,
+  chiefConversationId,
   type ChatEvent,
   type ChatSessionState
 } from '../src/shared/chat.ts'
@@ -42,6 +42,8 @@ const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
 const APPS_ROOT = join(WORK_DIR, 'apps')
+const BUILTIN_APPS_ROOT = join(WORK_DIR, 'builtin-apps')
+const BIN_ROOT = join(WORK_DIR, 'bin')
 const GATE_TEXT = '请先确认或取消'
 
 interface Check {
@@ -86,8 +88,12 @@ interface Stage {
 async function openStage(label: string): Promise<Stage> {
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService(APPS_ROOT)
-  await customApps.ensureRoot()
+  const customApps = new CustomAppService({
+    userRoot: APPS_ROOT,
+    builtinRoot: BUILTIN_APPS_ROOT,
+    binRoot: BIN_ROOT
+  })
+  await customApps.ensureRoots()
   const states: ChatSessionState[] = []
   const sendTexts: string[] = []
   let manager: ConversationManager | null = null
@@ -128,7 +134,7 @@ async function openStage(label: string): Promise<Stage> {
     tasks,
     backend,
     workspaceRoot: WORKSPACE_ROOT,
-    appsRoot: APPS_ROOT,
+    appBinDir: BIN_ROOT,
     emitChat: (event: ChatEvent) => {
       if (event.type === 'state') states.push(event.state)
     },
@@ -226,6 +232,7 @@ async function main(): Promise<void> {
   process.env.RAYA_APPS_DIR = APPS_ROOT
 
   const stageA = await openStage('a')
+  const secondConversation = chiefConversationId(stageA.repo.listOrganizations()[0].id)
   try {
     /* -------- 1. 生成中的回合 + 期间出现的 pending：回合自然结束，门禁仍拦新消息 -------- */
     const longRun = stageA.manager.send(MAIN_CONVERSATION_ID, '第一句（长回合）')
@@ -296,10 +303,10 @@ async function main(): Promise<void> {
     const appCall = stageA.proposals.propose(
       createBotPayload('门禁乙'),
       undefined,
-      APP_DEV_CONVERSATION_ID
+      secondConversation
     )
-    const appPending = pendingIn(stageA, APP_DEV_CONVERSATION_ID)
-    const appBlocked = await rejectSend(stageA, APP_DEV_CONVERSATION_ID, '应用开发门禁消息')
+    const appPending = pendingIn(stageA, secondConversation)
+    const appBlocked = await rejectSend(stageA, secondConversation, '应用开发门禁消息')
     record(
       'pending-locks-its-own-conversation',
       appPending !== null &&
@@ -314,7 +321,7 @@ async function main(): Promise<void> {
       mainWhileAppLocked.phase === 'ready' &&
         assistantReplied(mainWhileAppLocked) &&
         pendingIn(stageA, MAIN_CONVERSATION_ID) === null,
-      `phase=${mainWhileAppLocked.phase} appPending=${JSON.stringify(pendingIn(stageA, APP_DEV_CONVERSATION_ID))}`
+      `phase=${mainWhileAppLocked.phase} appPending=${JSON.stringify(pendingIn(stageA, secondConversation))}`
     )
 
     /* -------- 4. 取消只解锁取消的那条，另一条的卡不受影响 -------- */
@@ -322,13 +329,13 @@ async function main(): Promise<void> {
     const mainPending2 = pendingIn(stageA, MAIN_CONVERSATION_ID)
     const rejected = await stageA.proposals.reject(appPending!.id)
     await appCall
-    const appAfterReject = await sendAndWait(stageA, APP_DEV_CONVERSATION_ID, '取消后可发')
+    const appAfterReject = await sendAndWait(stageA, secondConversation, '取消后可发')
     record(
       'reject-unlocks-immediately-and-only-its-conversation',
       rejected.status === 'rejected' &&
         appAfterReject.phase === 'ready' &&
         assistantReplied(appAfterReject) &&
-        pendingIn(stageA, APP_DEV_CONVERSATION_ID) === null &&
+        pendingIn(stageA, secondConversation) === null &&
         mainPending2 !== null &&
         pendingIn(stageA, MAIN_CONVERSATION_ID) !== null,
       `appPhase=${appAfterReject.phase} mainPending=${JSON.stringify(pendingIn(stageA, MAIN_CONVERSATION_ID))}`
@@ -403,7 +410,7 @@ async function main(): Promise<void> {
     evidence.beforeRestart = {
       mainPending: pendingIn(stageA, MAIN_CONVERSATION_ID),
       appPendingCount: stageA.proposals.getPendingViews().filter(
-        (view) => view.conversationId === APP_DEV_CONVERSATION_ID
+        (view) => view.conversationId === secondConversation
       ).length
     }
   } finally {
@@ -427,7 +434,7 @@ async function main(): Promise<void> {
         !stageB.sendTexts.includes('重启后的消息'),
       `error=${blockedAfterRestart ?? '(none)'}`
     )
-    const appFreeAfterRestart = await sendAndWait(stageB, APP_DEV_CONVERSATION_ID, '无卡会话重启后可发')
+    const appFreeAfterRestart = await sendAndWait(stageB, secondConversation, '无卡会话重启后可发')
     record(
       'restart-leaves-cardless-conversation-free',
       appFreeAfterRestart.phase === 'ready' && assistantReplied(appFreeAfterRestart),
