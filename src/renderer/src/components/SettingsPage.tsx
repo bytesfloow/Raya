@@ -497,6 +497,9 @@ export function SettingsPage({
                 <p className="settings-lead">
                   先绑定要用的服务商，填写密钥，再勾选准备在应用里使用的模型。之后就可以在「模型」里设置默认和按 bot 覆盖。
                 </p>
+                <p className="settings-hint">
+                  没有绑定时，对话沿用本机已有的模型凭据，所以不绑定也能聊天；绑定之后才由 Raya 管理密钥与模型分配。
+                </p>
                 <div className="set-actions">
                   <button type="button" className="btn btn-primary" data-settings-add-start onClick={startAdd}>
                     添加供应商
