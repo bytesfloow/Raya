@@ -33,6 +33,7 @@ const HELP = `raya-org —— 团队与成员
 - 变更会生成确认卡片，用户确认后才生效；被拒绝时数据不变。
 - 系统管家不是团队成员，不能被移动、复制或删除。
 
+通用：所有 list / show 支持 --json 输出结构化结果；团队参数可用 id、名称或 default（默认团队）。
 退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
 
 function main(argv) {
@@ -54,13 +55,13 @@ function snapshot() {
 function teamAction(action, rest, flags) {
   if (action === 'list') {
     assertKnown(flags, [])
-    return listTeams()
+    return listTeams(has(flags, 'json'))
   }
   if (action === 'show') {
     assertKnown(flags, [])
     const ref = rest[0]
     if (!ref) throw new UsageError('用法：raya-org team show <团队>')
-    return showTeam(ref)
+    return showTeam(ref, has(flags, 'json'))
   }
   if (action === 'create') {
     assertKnown(flags, ['name', 'description', 'chief', 'chief-title', 'chief-responsibilities', 'chief-bot', 'member'])
@@ -81,7 +82,7 @@ function teamAction(action, rest, flags) {
     return propose('copy_organization', {
       kind: 'copy_organization',
       input: { organizationId: organization.id, name: required(flags, 'name', '新团队名称') }
-    })
+    }, jsonOpt(flags))
   }
   if (action === 'delete') {
     assertKnown(flags, [])
@@ -91,7 +92,7 @@ function teamAction(action, rest, flags) {
     return propose('delete_organization', {
       kind: 'delete_organization',
       input: { organizationId: organization.id }
-    })
+    }, jsonOpt(flags))
   }
   throw new UsageError(`未知团队子命令「${action || ''}」：list / show / create / update / copy / delete。`)
 }
@@ -99,7 +100,7 @@ function teamAction(action, rest, flags) {
 function botAction(action, rest, flags) {
   if (action === 'list') {
     assertKnown(flags, ['team'])
-    return listBots(text(flags, 'team'))
+    return listBots(text(flags, 'team'), has(flags, 'json'))
   }
   if (action === 'create') {
     assertKnown(flags, ['name', 'title', 'responsibilities', 'team', 'unassigned'])
@@ -121,7 +122,7 @@ function botAction(action, rest, flags) {
     if (Object.keys(input).length === 1) {
       throw new UsageError('至少要给一个要修改的字段：--name / --title / --responsibilities。')
     }
-    return propose('update_bot', { kind: 'update_bot', input })
+    return propose('update_bot', { kind: 'update_bot', input }, jsonOpt(flags))
   }
   if (action === 'move') {
     assertKnown(flags, ['to'])
@@ -133,7 +134,7 @@ function botAction(action, rest, flags) {
     return propose('move_member', {
       kind: 'move_member',
       input: { botId: bot.id, toOrganizationId: target.id }
-    })
+    }, jsonOpt(flags))
   }
   if (action === 'copy') {
     assertKnown(flags, ['to', 'name'])
@@ -149,7 +150,7 @@ function botAction(action, rest, flags) {
         toOrganizationId: target.id,
         name: required(flags, 'name', '新成员名称')
       }
-    })
+    }, jsonOpt(flags))
   }
   if (action === 'delete') {
     assertKnown(flags, ['reason'])
@@ -159,13 +160,34 @@ function botAction(action, rest, flags) {
     const input = { botId: bot.id }
     const reason = text(flags, 'reason')
     if (reason) input.reason = reason
-    return propose('delete_bot', { kind: 'delete_bot', input })
+    return propose('delete_bot', { kind: 'delete_bot', input }, jsonOpt(flags))
   }
   throw new UsageError(`未知 bot 子命令「${action || ''}」：list / create / update / move / copy / delete。`)
 }
 
-function listTeams() {
+function jsonOpt(flags) {
+  return { json: has(flags, 'json') }
+}
+
+function listTeams(asJson) {
   const snap = snapshot()
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        snap.organizations.map((organization) => ({
+          id: organization.id,
+          name: organization.name,
+          description: organization.description,
+          isDefault: organization.isDefault,
+          chief: organization.bots.find((bot) => bot.isChief)?.name ?? null,
+          members: organization.bots.filter((bot) => !bot.isChief).map((bot) => bot.name)
+        })),
+        null,
+        2
+      )
+    )
+    return 0
+  }
   if (snap.organizations.length === 0) {
     console.log('当前没有任何团队。')
     return 0
@@ -183,9 +205,31 @@ function listTeams() {
   return 0
 }
 
-function showTeam(ref) {
+function showTeam(ref, asJson) {
   const snap = snapshot()
   const organization = resolveTeam(snap, ref)
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          id: organization.id,
+          name: organization.name,
+          description: organization.description,
+          isDefault: organization.isDefault,
+          bots: organization.bots.map((bot) => ({
+            id: bot.id,
+            name: bot.name,
+            title: bot.title,
+            responsibilities: bot.responsibilities,
+            isChief: bot.isChief
+          }))
+        },
+        null,
+        2
+      )
+    )
+    return 0
+  }
   console.log(`团队：${organization.name}${organization.isDefault ? '（默认）' : ''}`)
   if (organization.description) console.log(`说明：${organization.description}`)
   for (const bot of organization.bots) {
@@ -220,7 +264,7 @@ function createTeam(flags) {
   }
   const members = texts(flags, 'member').map((ref) => resolveBot(snap, ref).id)
   if (members.length > 0) input.existingMemberBotIds = members
-  return propose('create_organization', { kind: 'create_organization', input })
+  return propose('create_organization', { kind: 'create_organization', input }, jsonOpt(flags))
 }
 
 function updateTeam(ref, flags) {
@@ -244,15 +288,34 @@ function updateTeam(ref, flags) {
   if (Object.keys(input).length === 1) {
     throw new UsageError('至少要给一个要修改的字段：--name / --description / --chief / --add-member / --remove-member。')
   }
-  return propose('update_organization', { kind: 'update_organization', input })
+  return propose('update_organization', { kind: 'update_organization', input }, jsonOpt(flags))
 }
 
-function listBots(teamRef) {
+function listBots(teamRef, asJson) {
   const snap = snapshot()
   let bots = collectBots(snap)
   if (teamRef) {
     const organization = resolveTeam(snap, teamRef)
     bots = organization.bots
+  }
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        bots.map((bot) => ({
+          id: bot.id,
+          name: bot.name,
+          title: bot.title,
+          responsibilities: bot.responsibilities,
+          isChief: bot.isChief,
+          isMain: bot.isMain,
+          organizationId: bot.organizationId,
+          organization: teamLabel(snap, bot)
+        })),
+        null,
+        2
+      )
+    )
+    return 0
   }
   if (bots.length === 0) {
     console.log('没有匹配的 bot。')
@@ -279,7 +342,7 @@ function createBot(flags) {
   } else if (has(flags, 'unassigned')) {
     input.organizationId = null
   }
-  return propose('create_bot', { kind: 'create_bot', input })
+  return propose('create_bot', { kind: 'create_bot', input }, jsonOpt(flags))
 }
 
 try {

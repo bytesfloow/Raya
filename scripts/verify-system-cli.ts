@@ -157,6 +157,26 @@ try {
   const teams = await runCli('raya-org', ['team', 'list'])
   record('raya-org-team-list', teams.code === 0 && teams.stdout.includes('最小团队'), teams.stdout)
 
+  const teamsJson = await runCli('raya-org', ['team', 'list', '--json'])
+  let parsedTeams: Array<{ name: string }> = []
+  try {
+    parsedTeams = JSON.parse(teamsJson.stdout) as Array<{ name: string }>
+  } catch {
+    parsedTeams = []
+  }
+  record(
+    'raya-org-team-list-json',
+    teamsJson.code === 0 && parsedTeams.some((team) => team.name === '最小团队'),
+    teamsJson.stdout
+  )
+
+  const defaultTeam = await runCli('raya-org', ['team', 'show', 'default'])
+  record(
+    'raya-org-default-alias',
+    defaultTeam.code === 0 && defaultTeam.stdout.includes('最小团队'),
+    defaultTeam.stdout || defaultTeam.stderr
+  )
+
   const created = await runCli(
     'raya-org',
     ['team', 'create', '--name', '系统命令团队', '--chief', '命令行首席'],

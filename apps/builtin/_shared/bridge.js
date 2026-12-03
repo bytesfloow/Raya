@@ -60,20 +60,29 @@ function query(kind, input) {
 /**
  * 发起变更：打印结论并返回退出码（0 生效、1 拒绝或失败）。
  * 传输层错误直接抛出，由入口按失败处理。
+ * json 为 true 时只打印一行结构化结果，方便调用方解析。
  */
-function propose(kind, input) {
+function propose(kind, input, options = {}) {
   const response = send('propose', kind, input)
   const message = response.data && response.data.message ? response.data.message : ''
-  if (response.outcome === 'applied') {
+  if (options.json) {
+    console.log(
+      JSON.stringify({
+        ok: response.ok,
+        outcome: response.outcome ?? null,
+        message,
+        proposalId: response.data ? response.data.proposalId : null,
+        error: response.error ?? null
+      })
+    )
+  } else if (response.outcome === 'applied') {
     console.log(message || '变更已生效。')
-    return 0
-  }
-  if (response.outcome === 'rejected') {
+  } else if (response.outcome === 'rejected') {
     console.log(message || '用户取消了这次变更，数据没有变化。')
-    return 1
+  } else {
+    console.error(`变更失败：${response.error || message || '未知原因'}`)
   }
-  console.error(`变更失败：${response.error || message || '未知原因'}`)
-  return 1
+  return response.outcome === 'applied' ? 0 : 1
 }
 
 module.exports = { query, propose, send }

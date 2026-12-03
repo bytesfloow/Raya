@@ -23,6 +23,7 @@ const HELP = `raya-apps —— 应用与开通关系
 - 开通与取消都会生成确认卡片；内置应用不可删除，自定义应用的删除在设置页。
 - 新增应用请让「应用开发」在受控目录里写程序，目录出现合法 app.json 即自动登记。
 
+通用：list / show 支持 --json 输出结构化结果。
 退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
 
 function main(argv) {
@@ -34,11 +35,11 @@ function main(argv) {
   const [action, ...rest] = positional
   if (action === 'list') {
     assertKnown(flags, ['bot'])
-    return listApps(text(flags, 'bot'))
+    return listApps(text(flags, 'bot'), has(flags, 'json'))
   }
   if (action === 'show') {
     assertKnown(flags, [])
-    return showApp(rest[0])
+    return showApp(rest[0], has(flags, 'json'))
   }
   if (action === 'grant' || action === 'revoke') {
     assertKnown(flags, ['bot'])
@@ -48,7 +49,7 @@ function main(argv) {
     return propose(action === 'grant' ? 'grant_app' : 'revoke_app', {
       kind: action === 'grant' ? 'grant_app' : 'revoke_app',
       input: { appId: appRef, botId: bot.id }
-    })
+    }, { json: has(flags, 'json') })
   }
   throw new UsageError(`未知子命令「${action}」：list / show / grant / revoke。`)
 }
@@ -72,14 +73,41 @@ function kindLabel(kind) {
   return kind === 'builtin' ? '内置' : '自定义'
 }
 
-function listApps(botRef) {
+function listApps(botRef, asJson) {
   const list = apps()
+  let bot = null
+  if (botRef) bot = resolveBot(query('org.snapshot', {}), botRef)
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        list.map((app) => ({
+          id: app.id,
+          command: app.command,
+          name: app.name,
+          description: app.description,
+          kind: app.kind,
+          status: app.status,
+          canDelete: app.canDelete,
+          revocationCount: app.revocationCount,
+          grants: app.activeGrants.map((grant) => ({
+            botId: grant.botId,
+            botName: grant.botName,
+            organizationName: grant.organizationName
+          })),
+          ...(bot
+            ? { grantedToQueriedBot: app.activeGrants.some((grant) => grant.botId === bot.id) }
+            : {})
+        })),
+        null,
+        2
+      )
+    )
+    return 0
+  }
   if (list.length === 0) {
     console.log('当前没有登记任何应用。')
     return 0
   }
-  let bot = null
-  if (botRef) bot = resolveBot(query('org.snapshot', {}), botRef)
   for (const app of list) {
     const grants = app.activeGrants.map((grant) => grant.botName)
     const state = app.status === 'active' ? '' : '（已停用）'
@@ -97,9 +125,33 @@ function listApps(botRef) {
   return 0
 }
 
-function showApp(ref) {
+function showApp(ref, asJson) {
   if (!ref) throw new UsageError('用法：raya-apps show <应用>')
   const app = findApp(ref)
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          id: app.id,
+          command: app.command,
+          name: app.name,
+          description: app.description,
+          kind: app.kind,
+          status: app.status,
+          canDelete: app.canDelete,
+          revocationCount: app.revocationCount,
+          grants: app.activeGrants.map((grant) => ({
+            botId: grant.botId,
+            botName: grant.botName,
+            organizationName: grant.organizationName
+          }))
+        },
+        null,
+        2
+      )
+    )
+    return 0
+  }
   console.log(`应用：${app.name}（命令 ${app.command}）`)
   console.log(`类型：${kindLabel(app.kind)}${app.canDelete ? '' : '（不可删除）'}`)
   console.log(`用途：${app.description}`)

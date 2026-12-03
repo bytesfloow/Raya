@@ -20,6 +20,10 @@ function matches(item, ref) {
 function resolveTeam(snapshot, ref) {
   const found = snapshot.organizations.find((organization) => matches(organization, ref))
   if (found) return found
+  if (String(ref || '').trim().toLowerCase() === 'default') {
+    const fallback = snapshot.organizations.find((organization) => organization.isDefault)
+    if (fallback) return fallback
+  }
   const names = snapshot.organizations.map((organization) => organization.name).join('、') || '（还没有团队）'
   throw new Error(`找不到团队「${ref}」。现有团队：${names}。`)
 }

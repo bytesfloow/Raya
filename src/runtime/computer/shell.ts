@@ -57,9 +57,12 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
   const scriptPath = path.join(os.tmpdir(), `raya-shell-${randomUUID()}.ps1`)
   const linkDir = options.bridge ? path.join(os.tmpdir(), `raya-bridge-${randomUUID()}`) : null
   // 用临时脚本而不是 -Command：报错里只出现用户命令的行号，不会把编码前缀重复一遍。
+  // 末尾把原生命令的退出码带出去：PowerShell 脚本本身默认以 0 结束，
+  // 不接管的话失败的 CLI 会被记成「已完成」，模型只能靠文本猜结果。
   const script = [
-    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'",
+    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; $global:LASTEXITCODE=$null",
     command,
+    'if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }',
     ''
   ].join('\n')
   const env: NodeJS.ProcessEnv = {
@@ -75,7 +78,8 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
   delete env.ELECTRON_RUN_AS_NODE
 
   return Promise.all([
-    writeFile(scriptPath, script, 'utf8'),
+    // Windows PowerShell 读无 BOM 的脚本按系统代码页解码：中文参数会变乱码。
+    writeFile(scriptPath, `\ufeff${script}`, 'utf8'),
     linkDir
       ? Promise.all([
           mkdir(path.join(linkDir, REQUESTS_DIR), { recursive: true }),

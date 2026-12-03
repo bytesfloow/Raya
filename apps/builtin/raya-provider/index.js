@@ -28,6 +28,7 @@ const HELP = `raya-provider —— 模型分配
 - 解绑前必须先把引用它模型的默认设置与 bot 覆盖改掉，否则会失败。
 - 变更会生成确认卡片；用户确认后才生效。
 
+通用：list / models 支持 --json 输出结构化结果。
 退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
 
 function main(argv) {
@@ -39,25 +40,25 @@ function main(argv) {
   const [action, ...rest] = positional
   if (action === 'list') {
     assertKnown(flags, [])
-    return listProviders()
+    return listProviders(has(flags, 'json'))
   }
   if (action === 'models') {
     assertKnown(flags, ['provider'])
-    return listModels(text(flags, 'provider'))
+    return listModels(text(flags, 'provider'), has(flags, 'json'))
   }
   if (action === 'default') {
     assertKnown(flags, ['provider', 'model'])
-    return proposeModel(op('set_default', flags))
+    return proposeModel(op('set_default', flags), flags)
   }
   if (action === 'override') {
     assertKnown(flags, ['bot', 'provider', 'model', 'clear'])
     const bot = resolveBot(query('org.snapshot', {}), required(flags, 'bot', '目标 bot'))
     if (has(flags, 'clear')) {
-      return proposeModel({ kind: 'set_override', botId: bot.id, ref: null })
+      return proposeModel({ kind: 'set_override', botId: bot.id, ref: null }, flags)
     }
     const providerId = required(flags, 'provider', '供应商 id')
     const modelId = required(flags, 'model', '模型 id')
-    return proposeModel({ kind: 'set_override', botId: bot.id, ref: { providerId, modelId } })
+    return proposeModel({ kind: 'set_override', botId: bot.id, ref: { providerId, modelId } }, flags)
   }
   if (action === 'preselect') {
     assertKnown(flags, ['provider', 'models'])
@@ -66,11 +67,11 @@ function main(argv) {
       .map((item) => item.trim())
       .filter(Boolean)
     if (models.length === 0) throw new UsageError('--models 至少要给一个模型 id。')
-    return proposeModel({ kind: 'set_preselected', providerId: required(flags, 'provider', '供应商 id'), preselected: models })
+    return proposeModel({ kind: 'set_preselected', providerId: required(flags, 'provider', '供应商 id'), preselected: models }, flags)
   }
   if (action === 'unbind') {
     assertKnown(flags, ['provider'])
-    return proposeModel({ kind: 'remove_provider', providerId: required(flags, 'provider', '供应商 id') })
+    return proposeModel({ kind: 'remove_provider', providerId: required(flags, 'provider', '供应商 id') }, flags)
   }
   throw new UsageError(`未知子命令「${action}」：list / models / default / override / preselect / unbind。`)
 }
@@ -83,16 +84,47 @@ function op(kind, flags) {
   }
 }
 
-function proposeModel(operation) {
-  return propose('model_settings', { kind: 'model_settings', input: { operations: [operation] } })
+function proposeModel(operation, flags = {}) {
+  return propose('model_settings', { kind: 'model_settings', input: { operations: [operation] } }, { json: has(flags, 'json') })
 }
 
 function settings() {
   return query('model.settings', {})
 }
 
-function listProviders() {
+function listProviders(asJson) {
   const view = settings()
+  const snap = query('org.snapshot', {})
+  const overrides = Object.entries(view.overrides || {}).map(([botId, ref]) => {
+    const bot = findBot(snap, botId)
+    return { botId, botName: bot ? bot.name : botId, providerId: ref.providerId, modelId: ref.modelId }
+  })
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          default: {
+            providerId: view.defaultProviderId || null,
+            modelId: view.defaultModelId || null,
+            customized: view.customized,
+            available: view.defaultAvailable
+          },
+          boundProviders: view.boundProviders.map((provider) => ({
+            providerId: provider.providerId,
+            name: provider.name,
+            keyRequired: provider.keyRequired,
+            keyConfigured: provider.keyConfigured,
+            available: provider.available,
+            preselected: provider.preselectedModels.map((model) => model.id)
+          })),
+          overrides
+        },
+        null,
+        2
+      )
+    )
+    return 0
+  }
   if (view.boundProviders.length === 0) {
     console.log('还没有绑定任何供应商。绑定与密钥请在「设置 → 供应商」完成。')
     return 0
@@ -109,13 +141,8 @@ function listProviders() {
         .join('、') || '无'}`
     )
   }
-  const overrides = Object.entries(view.overrides || {})
-  if (overrides.length > 0) {
-    const snap = query('org.snapshot', {})
-    for (const [botId, ref] of overrides) {
-      const bot = snap.mainBot.id === botId ? snap.mainBot : findBot(snap, botId)
-      console.log(`覆盖：${bot ? bot.name : botId} → ${ref.providerId} / ${ref.modelId}`)
-    }
+  for (const override of overrides) {
+    console.log(`覆盖：${override.botName} → ${override.providerId} / ${override.modelId}`)
   }
   return 0
 }
@@ -123,22 +150,36 @@ function listProviders() {
 function findBot(snap, botId) {
   const all = [
     snap.mainBot,
-    snap.appDevBot,
     ...(snap.unassignedBots || []),
     ...snap.organizations.flatMap((organization) => organization.bots)
   ].filter(Boolean)
   return all.find((bot) => bot.id === botId) || null
 }
 
-function listModels(providerRef) {
+function listModels(providerRef, asJson) {
   const view = settings()
+  const candidates = providerRef
+    ? view.candidates.filter((item) => item.providerId === providerRef)
+    : view.candidates
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        candidates.map((candidate) => ({
+          providerId: candidate.providerId,
+          modelId: candidate.modelId,
+          label: candidate.label,
+          available: candidate.available
+        })),
+        null,
+        2
+      )
+    )
+    return 0
+  }
   if (view.boundProviders.length === 0) {
     console.log('还没有绑定任何供应商，没有可选模型。')
     return 0
   }
-  const candidates = providerRef
-    ? view.candidates.filter((item) => item.providerId === providerRef)
-    : view.candidates
   if (candidates.length === 0) {
     console.log(
       providerRef
