@@ -149,6 +149,16 @@ async function clearLeftovers() {
   }
 }
 
+/** 侧栏团队卡片 + 卡片里的成员（团队为空时返回空数组，不是 TypeError）。 */
+async function readSidebarTeams() {
+  return evaluate(`(() => [...document.querySelectorAll('[data-team-card]')].map((card) => ({
+  id: card.dataset.orgId,
+  name: card.dataset.orgName,
+  current: card.classList.contains('is-current'),
+  members: [...card.querySelectorAll('[data-member-bot]')].map((bot) => bot.dataset.memberBot)
+})))()`)
+}
+
 async function waitForCurrentOrganization(organizationId, timeoutMs = 5000) {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
@@ -183,21 +193,62 @@ function uiState() {
   })()`)
 }
 
-const teams = await evaluate(`(() => [...document.querySelectorAll('[data-team-card]')].map((card) => ({
-  id: card.dataset.orgId,
-  name: card.dataset.orgName,
-  current: card.classList.contains('is-current'),
-  members: [...card.querySelectorAll('[data-member-bot]')].map((bot) => bot.dataset.memberBot)
-})))()`)
+/**
+ * 空库不再种任何团队：脚本用界面的确认流程自建一个探针团队（含一个成员）。
+ * 建不出来时不抛 TypeError，而是把原因带到断言里，让人一眼看出是前置条件缺了。
+ */
+async function ensureTeamWithMember() {
+  const present = await readSidebarTeams()
+  if (present.some((team) => team.members.length > 0)) return { teams: present, created: null, error: null }
+  const name = `头像回归团队-${Date.now().toString().slice(-6)}`
+  let proposal
+  try {
+    proposal = await evaluate(`window.raya.org.proposeUi({
+      kind: 'create_organization',
+      input: {
+        name: ${JSON.stringify(name)},
+        description: 'NEW-B 头像回归：脚本自建的探针团队',
+        newChief: { name: '头像首席', responsibilities: '统筹团队工作' },
+        newMembers: [{ name: '头像成员', responsibilities: '接任务执行' }]
+      }
+    })`)
+    if (!proposal?.id) throw new Error('proposeUi 没有返回提案 id')
+    await evaluate(`window.raya.org.confirmProposal(${JSON.stringify(proposal.id)})`)
+  } catch (error) {
+    return {
+      teams: await readSidebarTeams(),
+      created: null,
+      error: `自建探针团队失败：${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+  const deadline = Date.now() + 8000
+  while (Date.now() < deadline) {
+    const after = await readSidebarTeams()
+    if (after.some((team) => team.members.length > 0)) return { teams: after, created: name, error: null }
+    await sleep(150)
+  }
+  const settled = await readSidebarTeams()
+  return {
+    teams: settled,
+    created: name,
+    error: settled.some((team) => team.members.length > 0)
+      ? null
+      : '自建探针团队后侧栏仍然没有带成员的团队卡片'
+  }
+}
 
-check('sidebar-has-teams', teams.length >= 1, `teams=${teams.map((team) => team.name).join('、')}`)
-const totalMembers = teams.reduce((sum, team) => sum + team.members.length, 0)
-check('sidebar-has-members', totalMembers >= 1, `members=${totalMembers}`)
+const ensured = await ensureTeamWithMember()
+const readyTeams = ensured.teams
+const totalMembers = readyTeams.reduce((sum, team) => sum + team.members.length, 0)
+const readiness = `${ensured.created ? `脚本自建「${ensured.created}」` : '侧栏已有团队'}；` +
+  `teams=${readyTeams.map((team) => team.name).join('、') || '(none)'} members=${totalMembers}` +
+  (ensured.error ? `；前置条件不满足：${ensured.error}` : '')
+check('sidebar-has-team-with-member', readyTeams.length >= 1 && totalMembers >= 1, readiness)
 
-const report = { port, teams, steps: [], draftIds: [], failures }
+const report = { port, teams: readyTeams, createdTeam: ensured.created, steps: [], draftIds: [], failures }
 
 /* ------------------ 1. 每个团队 × 每个成员：点头像进草稿 ------------------ */
-for (const team of teams) {
+for (const team of readyTeams) {
   for (const member of team.members) {
     await clearLeftovers()
     const selector = `[data-team-card][data-org-name=${JSON.stringify(team.name)}] [data-member-bot=${JSON.stringify(member)}]`
@@ -228,10 +279,14 @@ for (const team of teams) {
 
 /* ------------------ 2/3. 消息去向 + 已有会话仍开新草稿 ------------------ */
 if (sendEnabled) {
-  const firstTeam = teams.find((team) => team.members.length > 0)
+  const firstTeam = readyTeams.find((team) => team.members.length > 0)
   const firstMember = firstTeam?.members[0]
   if (!firstTeam || !firstMember) {
-    check('draft-send-needs-a-member', false, 'no member available')
+    check(
+      'draft-send-needs-a-member',
+      false,
+      `没有带成员的团队可点：teams=${readyTeams.map((team) => team.name).join('、') || '(none)'}`
+    )
   } else {
     await clearLeftovers()
     await clickSelector('[data-main-bot-entry]')

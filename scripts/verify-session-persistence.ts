@@ -61,9 +61,27 @@ try {
     'tasks / task_messages / archives 仍在'
   )
 
-  const orgs = repo.listOrganizations()
-  const defaultOrg = orgs.find((org) => org.isDefault) ?? orgs[0]
-  if (!defaultOrg) throw new Error('种子团队不存在')
+  // 空库不再种任何业务团队：脚本自己建探针团队，后续对话 / 任务都挂在它名下。
+  record(
+    'empty-database-has-no-seeded-teams',
+    repo.listOrganizations().length === 0,
+    `teams=${repo.listOrganizations().map((org) => org.name).join(',') || '(none)'}`
+  )
+  const defaultOrg = repo.createOrganization({
+    name: '会话持久化探针团队',
+    description: '回归：会话 / 消息 / 任务持久化',
+    newChief: { name: '持久化首席', responsibilities: '汇总与派发' },
+    newMembers: [{ name: '持久化执行', responsibilities: '执行任务' }]
+  })
+  record(
+    'probe-team-created-and-current',
+    defaultOrg.bots.length === 2 &&
+      defaultOrg.isSystem === false &&
+      repo.getCurrentOrganizationId() === defaultOrg.id,
+    `team=${defaultOrg.name} bots=${defaultOrg.bots.length} current=${String(
+      repo.getCurrentOrganizationId()
+    )}`
+  )
 
   const main = repo.upsertConversation({ id: 'main', kind: 'main', organizationId: null })
   const chiefId = `chief:${defaultOrg.id}`

@@ -232,7 +232,14 @@ async function main(): Promise<void> {
   process.env.RAYA_APPS_DIR = APPS_ROOT
 
   const stageA = await openStage('a')
-  const secondConversation = chiefConversationId(stageA.repo.listOrganizations()[0].id)
+  // 空库不再种业务团队：脚本自己建一个，chief 会话（第二个会话）才有归属团队。
+  const gateTeam = stageA.repo.createOrganization({
+    name: '审批门禁探针团队',
+    description: '回归：跨会话审批门禁',
+    newChief: { name: '门禁首席', responsibilities: '统筹团队工作' },
+    newMembers: [{ name: '门禁成员', responsibilities: '执行任务' }]
+  })
+  const secondConversation = chiefConversationId(gateTeam.id)
   try {
     /* -------- 1. 生成中的回合 + 期间出现的 pending：回合自然结束，门禁仍拦新消息 -------- */
     const longRun = stageA.manager.send(MAIN_CONVERSATION_ID, '第一句（长回合）')

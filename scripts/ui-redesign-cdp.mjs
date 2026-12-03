@@ -113,8 +113,17 @@ const commands = {
     return commands.state()
   },
   async teamMenu() {
-    await evaluate(`document.querySelector('[data-team-menu]') || document.querySelector('[data-team-switch]')?.click()`)
-    await waitFor(`document.querySelector('[data-team-menu]')`)
+    // 改版后没有「团队下拉菜单」：侧栏的团队卡片就是切换入口，用 switchOrg <id> 或直接点卡片。
+    const hasMenu = await evaluate(`Boolean(document.querySelector('[data-team-menu]'))`)
+    if (!hasMenu) {
+      const cardIds = await evaluate(
+        `[...document.querySelectorAll('[data-team-card]')].map((el) => el.dataset.orgId)`
+      )
+      throw new Error(
+        `团队下拉菜单已随改版删除，没有 [data-team-menu] 可点；请改用 switchOrg <团队 id> 或点侧栏团队卡片。` +
+          `当前团队卡片：${cardIds.join('、') || '（侧栏还没有团队）'}。`
+      )
+    }
     return commands.state()
   },
   async newTaskMenu() {
@@ -178,15 +187,30 @@ const commands = {
   async switchOrg() {
     const orgId = arg
     if (!orgId) throw new Error('需要 organization id')
-    await evaluate(`document.querySelector('[data-team-menu]') || document.querySelector('[data-team-switch]')?.click()`)
-    await waitFor(`document.querySelector('[data-team-menu]')`)
+    // 改版后没有「团队下拉菜单」：侧栏的团队卡片本身就是切换入口。
+    const cardIds = await evaluate(
+      `[...document.querySelectorAll('[data-team-card]')].map((el) => el.dataset.orgId)`
+    )
+    if (cardIds.length === 0) {
+      const emptyText = await evaluate(
+        `document.querySelector('[data-team-empty]')?.innerText ?? null`
+      )
+      throw new Error(
+        `侧栏还没有任何团队，无法切换（0 团队时侧栏提示：${emptyText ?? '（缺少空文案）'}）：请先建一个团队。`
+      )
+    }
+    if (!cardIds.includes(orgId)) {
+      throw new Error(`找不到团队 ${orgId}：侧栏现有 ${cardIds.join('、')}。`)
+    }
     const clicked = await evaluate(`(() => {
-      const btn = document.querySelector('[data-org-id="${orgId}"]')
-      if (!btn) return false
-      btn.click()
+      const card = [...document.querySelectorAll('[data-team-card]')].find(
+        (el) => el.dataset.orgId === ${JSON.stringify(orgId)}
+      )
+      if (!card) return false
+      card.click()
       return true
     })()`)
-    if (!clicked) throw new Error(`找不到团队 ${orgId}`)
+    if (!clicked) throw new Error(`找不到团队卡片 ${orgId}`)
     await new Promise((r) => setTimeout(r, 500))
     return commands.state()
   },

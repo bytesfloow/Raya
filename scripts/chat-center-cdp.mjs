@@ -86,7 +86,10 @@ const stateExpression = `(() => ({
   modal: Boolean(document.querySelector('[data-task-conversation-modal]')),
   settings: Boolean(document.querySelector('[data-settings-shell]')),
   sessions: [...document.querySelectorAll('.session-item')].map((el) => el.innerText.split('\\n')[0]),
-  teams: [...document.querySelectorAll('.team-menu button, .team-name')].map((el) => el.innerText)
+  // 团队区：卡片名 + 0 团队时的空文案（旧的 .team-menu 已随改版删掉）。
+  teams: [...document.querySelectorAll('[data-team-card] .team-name')].map((el) => el.innerText),
+  teamCards: document.querySelectorAll('[data-team-card]').length,
+  teamEmptyText: document.querySelector('[data-team-empty]')?.innerText ?? null
 }))()`
 
 const measureExpression = `(() => {

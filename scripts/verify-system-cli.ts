@@ -2,7 +2,9 @@
  * 系统命令（raya-*）的端到端验收：真进程 + 真桥 + 隔离 SQLite。
  *
  * 覆盖：
- *   - 只读查询返回团队快照；
+ *   - 只读查询返回团队快照；空库（0 团队）时 team list 只说「当前没有任何团队」，
+ *     team list --json 返回 []，team show default 给可读错误；建好第一个团队后
+ *     default 回落到这个当前团队；
  *   - 变更生成确认卡片，确认后生效、拒绝后数据不变；
  *   - 权限：团队 bot 不能读取系统设置，自定义应用不能发起变更；
  *   - 用法错误退回退出码 2，复合命令不猜测应用归属。
@@ -154,27 +156,37 @@ try {
   const help = await runCli('raya-org', ['--help'])
   record('raya-org-help', help.code === 0 && help.stdout.includes('raya-org team create'), help.code)
 
+  // 空库起步：一个团队都没有，list 只说一可读的空文案，不是报错也不摆假数据。
   const teams = await runCli('raya-org', ['team', 'list'])
-  record('raya-org-team-list', teams.code === 0 && teams.stdout.includes('最小团队'), teams.stdout)
+  record(
+    'raya-org-team-list-empty-state',
+    teams.code === 0 && teams.stdout.includes('当前没有任何团队。'),
+    teams.stdout
+  )
 
   const teamsJson = await runCli('raya-org', ['team', 'list', '--json'])
-  let parsedTeams: Array<{ name: string }> = []
-  try {
-    parsedTeams = JSON.parse(teamsJson.stdout) as Array<{ name: string }>
-  } catch {
-    parsedTeams = []
-  }
+  const parsedTeams = ((): unknown => {
+    try {
+      return JSON.parse(teamsJson.stdout)
+    } catch {
+      // 解析失败就是失败：返回 null 让下面的断言报错，而不是当成空数组混过去。
+      return null
+    }
+  })()
   record(
-    'raya-org-team-list-json',
-    teamsJson.code === 0 && parsedTeams.some((team) => team.name === '最小团队'),
+    'raya-org-team-list-json-is-empty-array',
+    teamsJson.code === 0 && Array.isArray(parsedTeams) && parsedTeams.length === 0,
     teamsJson.stdout
   )
 
-  const defaultTeam = await runCli('raya-org', ['team', 'show', 'default'])
+  // 没有团队时 default 指向不到任何东西：必须是可读的错误，而不是空指针 / 假团队。
+  const defaultWithoutTeams = await runCli('raya-org', ['team', 'show', 'default'])
   record(
-    'raya-org-default-alias',
-    defaultTeam.code === 0 && defaultTeam.stdout.includes('最小团队'),
-    defaultTeam.stdout || defaultTeam.stderr
+    'raya-org-default-alias-without-teams-errors-readably',
+    defaultWithoutTeams.code === 1 &&
+      defaultWithoutTeams.stderr.includes('还没有任何团队') &&
+      defaultWithoutTeams.stderr.includes('default'),
+    defaultWithoutTeams.stderr || defaultWithoutTeams.stdout
   )
 
   const created = await runCli(
@@ -186,6 +198,25 @@ try {
   record(
     'team-persisted',
     repo.listOrganizations().some((organization) => organization.name === '系统命令团队')
+  )
+
+  // 新建团队即当前团队：default 别名回落到它（新的 default 回落语义）。
+  const defaultTeam = await runCli('raya-org', ['team', 'show', 'default'])
+  record(
+    'raya-org-default-alias-falls-back-to-current-team',
+    defaultTeam.code === 0 &&
+      defaultTeam.stdout.includes('系统命令团队') &&
+      defaultTeam.stdout.includes('（当前）'),
+    defaultTeam.stdout || defaultTeam.stderr
+  )
+
+  const teamsAfterCreate = await runCli('raya-org', ['team', 'list'])
+  record(
+    'raya-org-team-list-shows-only-created-team',
+    teamsAfterCreate.code === 0 &&
+      teamsAfterCreate.stdout.includes('系统命令团队') &&
+      !teamsAfterCreate.stdout.includes('当前没有任何团队。'),
+    teamsAfterCreate.stdout
   )
 
   const rejected = await runCli('raya-org', ['team', 'delete', '系统命令团队'], { decide: 'reject' })

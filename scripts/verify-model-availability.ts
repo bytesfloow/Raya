@@ -42,6 +42,15 @@ async function main(): Promise<void> {
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
+  // 空库不再种任何团队 / bot：先建一个探针团队，覆盖断言才有真实成员可用。
+  const probeTeam = repo.createOrganization({
+    name: '模型可用性探针团队',
+    description: '回归：模型可用性与默认回落',
+    newChief: { name: '可用性首席', responsibilities: '统筹团队工作' },
+    newMembers: [{ name: '可用性执行', responsibilities: '执行任务' }]
+  })
+  const worker = probeTeam.bots.find((bot) => !bot.isChief)
+  if (!worker) throw new Error('探针成员没有建出来：模型覆盖拿不到真实 bot。')
   const modelSettings = await ModelSettingsService.create(repo, DB_PATH)
   const internals = modelSettings as unknown as {
     keyCache: Record<string, string>
@@ -103,10 +112,6 @@ async function main(): Promise<void> {
 
     let overrideError: string | null = null
     try {
-      const worker = repo
-        .listOrganizations()
-        .find((organization) => !organization.isSystem)!
-        .bots.find((bot) => !bot.isChief)!
       await modelSettings.applyOperation({
         kind: 'set_override',
         botId: worker.id,

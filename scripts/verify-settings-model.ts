@@ -147,6 +147,17 @@ const keyFilePath = join(workDir, KEY_FILE_NAME)
 const repo = createOrganizationRepository(dbPath)
 await repo.open()
 
+// 空库不再种团队 / bot：脚本自己建团队 + 成员，模型覆盖用真实存在的 bot id。
+const probeTeam = repo.createOrganization({
+  name: '模型设置探针团队',
+  description: '回归：模型设置覆盖落在真实 bot 上',
+  newChief: { name: '设置首席', responsibilities: '统筹团队工作' },
+  newMembers: [{ name: '设置审查员', title: '审查', responsibilities: '审查变更' }]
+})
+const probeBot = probeTeam.bots.find((bot) => !bot.isChief)
+if (!probeBot) throw new Error('探针成员没有建出来：模型覆盖拿不到真实 bot id。')
+const probeBotId = probeBot.id
+
 const fake = new FixtureModelSettings(repo, keyFilePath)
 const service = new ProposalService(
   repo,
@@ -158,7 +169,7 @@ const service = new ProposalService(
 const input: ModelSettingsInput = {
   defaultProviderId: 'deepseek',
   defaultModelId: 'deepseek-v4-pro',
-  overrides: { 'bot-minimal-reviewer': { providerId: 'deepseek', modelId: 'deepseek-v4-pro' } },
+  overrides: { [probeBotId]: { providerId: 'deepseek', modelId: 'deepseek-v4-pro' } },
   operations: [
     {
       kind: 'bind_provider',
@@ -169,7 +180,7 @@ const input: ModelSettingsInput = {
     { kind: 'set_default', providerId: 'deepseek', modelId: 'deepseek-v4-pro' },
     {
       kind: 'set_override',
-      botId: 'bot-minimal-reviewer',
+      botId: probeBotId,
       ref: { providerId: 'deepseek', modelId: 'deepseek-v4-pro' }
     }
   ]
@@ -190,6 +201,8 @@ const proposalId = pending[0]?.id ?? ''
 const payloadOnDisk = repo.getProposal(proposalId)?.payloadJson ?? ''
 const confirmed = await service.confirm(proposalId)
 void proposePromise.catch(() => undefined)
+// 覆盖目标必须是库里真实存在的 bot：关库前把这一次读出来。
+const overrideTargetExists = repo.getBot(probeBotId)?.name === '设置审查员'
 
 await repo.close()
 
@@ -232,7 +245,8 @@ const checks = {
   settingsPersisted: Boolean(
     settings && settings.defaultProviderId === 'deepseek' && settings.defaultModelId === 'deepseek-v4-pro'
   ),
-  overridePersisted: Boolean(settings?.overrides?.['bot-minimal-reviewer']),
+  overridePersisted: Boolean(settings?.overrides?.[probeBotId]),
+  overrideTargetIsARealBot: overrideTargetExists,
   proposalApplied: proposalRows.some((row) => row.id === proposalId && row.status === 'applied'),
   confirmReturnedApplied: confirmed.status === 'applied',
   keyNotInProposalPayload: proposalRows.every((row) => !row.payload_json.includes(KEY_MARKER)),

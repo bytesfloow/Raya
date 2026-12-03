@@ -86,7 +86,11 @@ const commands = {
       modal: document.querySelector('[data-mgmt-modal]')?.getAttribute('data-mgmt-kind') ?? null,
       modalText: document.querySelector('[data-mgmt-modal]')?.innerText ?? null,
       notices: [...document.querySelectorAll('[data-system-notice]')].map((el) => el.innerText),
-      noTeams: Boolean(document.querySelector('[data-no-teams]')),
+      teamCards: [...document.querySelectorAll('[data-team-card]')].map(
+        (el) => el.getAttribute('data-org-name')
+      ),
+      // 0 团队时侧栏团队区只剩一行空文案（旧的 data-no-teams 标记已删）。
+      teamEmptyText: document.querySelector('[data-team-empty]')?.innerText ?? null,
       pendingCards: document.querySelectorAll('[data-proposal-status="pending"]').length
     })`)
   },

@@ -2,7 +2,8 @@
  * 上次活动会话的回归（BUG-NAV-3）：
  * - 选中任务会话后写入 app_state，重启（重开 SQLite）后仍解析出同一个会话 id；
  * - 只保存可验证的 id：main / 不存在的任务不会被记录；
- * - 任务或成员删除后快照回落到当前团队 Chief；团队也删光时回落到 null。
+ * - 任务或成员删除后快照回落到当前团队 Chief；团队也删光时回落到 null；
+ * - 0 团队的库重启后仍然是 0 团队 / 当前团队 null / 活动会话 null，启动不抛异常。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * 使用项目内 tmp/verify-active-conversation/runtime-tmp 下的隔离 SQLite。
@@ -133,15 +134,36 @@ async function main(): Promise<void> {
       `resolved=${String(resolveActiveConversation(repo))}`
     )
 
-    // 团队也删光：回落到 null（种子库里还有「最小团队」，一并删掉）。
-    const remaining = repo.listOrganizations().filter((item) => !item.isSystem)
-    for (const organization of remaining) {
+    // 团队也删光（含脚本自建的探针团队）：0 团队时当前团队与活动会话都必须是 null，
+    // 不能报错，也不能留一个指向已删团队的假 id。
+    for (const organization of repo.listOrganizations()) {
       repo.deleteOrganization({ organizationId: organization.id })
     }
     record(
       'no-business-team-falls-back-to-null',
-      repo.getCurrentOrganizationId() === null && resolveActiveConversation(repo) === null,
-      `current=${String(repo.getCurrentOrganizationId())} resolved=${String(resolveActiveConversation(repo))}`
+      repo.listOrganizations().length === 0 &&
+        repo.getCurrentOrganizationId() === null &&
+        resolveActiveConversation(repo) === null,
+      `teams=${repo.listOrganizations().length} current=${String(
+        repo.getCurrentOrganizationId()
+      )} resolved=${String(resolveActiveConversation(repo))}`
+    )
+
+    // 强化：0 团队的库重启后依然 0 团队、当前团队 null、活动会话 null，启动不报错。
+    await repo.close()
+    repo = createOrganizationRepository(DB_PATH)
+    const reopenedHealth = await repo.open()
+    const reopened = repo.getSnapshotBase()
+    record(
+      'restart-with-zero-teams-keeps-everything-null',
+      reopenedHealth.status === 'ready' &&
+        reopened.organizations.length === 0 &&
+        reopened.currentOrganizationId === null &&
+        reopened.mainBot.isMain === true &&
+        resolveActiveConversation(repo) === null,
+      `status=${reopenedHealth.status} teams=${reopened.organizations.length} ` +
+        `current=${String(reopened.currentOrganizationId)} ` +
+        `resolved=${String(resolveActiveConversation(repo))}`
     )
 
     await writeFile(

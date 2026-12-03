@@ -2,7 +2,8 @@
  * BUG-STAB-2 回归：raya.db 坏了 / 只读时必须如实报错，不能偷偷切内存库。
  *
  * 检查点：
- * - 正常库：ready，并种出最小团队；
+ * - 空库（没有 raya.db）：ready，只种系统管家 bot-main，团队数为 0、当前团队为 null；
+ * - 空库建第一个团队后，当前团队自动指向它（空指针自愈，不需要用户额外切换）；
  * - 垃圾字节 / 过小文件：error，repo 为 null，提示里有原因 + 数据库路径 + 不删库的恢复建议；
  * - 原文件字节不变，也没有生成 -wal / -shm（不在损坏文件上写入）；
  * - 只读文件：error，同样不写入；
@@ -17,7 +18,9 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { MAIN_BOT_ID } from '../src/persistence/db.ts'
 import { describeStorageFailure, openPrimaryStorage } from '../src/runtime/storage/primary.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-storage-startup')
@@ -47,19 +50,70 @@ async function main(): Promise<void> {
   rmSync(WORK_DIR, { recursive: true, force: true })
   mkdirSync(WORK_DIR, { recursive: true })
 
-  /* ------------------------- 1. 正常库 ------------------------- */
+  /* --------------- 1. 全新空库：只有系统管家，没有团队 --------------- */
   const goodPath = join(WORK_DIR, 'good', 'raya.db')
   mkdirSync(join(WORK_DIR, 'good'), { recursive: true })
   const good = await openPrimaryStorage(goodPath, { memory: false })
   const goodTeams = good.repo?.listOrganizations().map((team) => team.name) ?? []
+  const goodSnapshot = good.repo?.getSnapshotBase() ?? null
   record(
-    'valid-database-opens',
+    'empty-database-opens-ready-with-zero-teams',
     good.status === 'ready' &&
       good.repo !== null &&
       existsSync(goodPath) &&
-      goodTeams.includes('最小团队'),
-    `status=${good.status} teams=${goodTeams.join(',')} message=${good.message}`
+      goodTeams.length === 0,
+    `status=${good.status} teams=${goodTeams.join(',') || '(none)'} message=${good.message}`
   )
+
+  // 直接读表确认「只种 bot-main」：这是移除默认团队 seed 后最核心的启动形态。
+  const botsProbe = new DatabaseSync(goodPath)
+  const seededBotIds = (botsProbe.prepare('SELECT id FROM bots ORDER BY id').all() as Array<{
+    id: string
+  }>).map((row) => row.id)
+  const seededOrgCount = Number(
+    (botsProbe.prepare('SELECT COUNT(*) AS n FROM organizations').get() as { n: number }).n
+  )
+  botsProbe.close()
+  record(
+    'empty-database-seeds-only-main-bot',
+    seededBotIds.length === 1 &&
+      seededBotIds[0] === MAIN_BOT_ID &&
+      seededOrgCount === 0 &&
+      goodSnapshot?.mainBot.id === MAIN_BOT_ID &&
+      goodSnapshot.mainBot.isMain === true &&
+      goodSnapshot.mainBot.organizationId === null &&
+      goodSnapshot.unassignedBots.length === 0,
+    `bots=${seededBotIds.join(',') || '(none)'} organizations=${seededOrgCount} ` +
+      `main.isMain=${String(goodSnapshot?.mainBot.isMain)} unassigned=${goodSnapshot?.unassignedBots.length ?? -1}`
+  )
+  record(
+    'empty-database-current-team-is-null-without-error',
+    good.repo?.getCurrentOrganizationId() === null &&
+      goodSnapshot?.currentOrganizationId === null,
+    `currentOrganizationId=${String(good.repo?.getCurrentOrganizationId())} ` +
+      `snapshot=${String(goodSnapshot?.currentOrganizationId)}`
+  )
+
+  // 空指针自愈：建第一个团队后，「当前团队」必须自动指向它，用户不用再切换一次。
+  const firstTeam = good.repo?.createOrganization({
+    name: '空库自愈探针团队',
+    description: '回归：空库建第一个团队后当前团队自动指向它',
+    newChief: { name: '自愈首席', responsibilities: '验证空指针自愈' },
+    newMembers: [{ name: '自愈成员', responsibilities: '验证空指针自愈' }]
+  })
+  const afterCreate = good.repo?.getSnapshotBase() ?? null
+  record(
+    'first-team-becomes-current-automatically',
+    firstTeam !== undefined &&
+      afterCreate !== null &&
+      afterCreate.organizations.length === 1 &&
+      afterCreate.organizations[0].isSystem === false &&
+      afterCreate.currentOrganizationId === firstTeam.id &&
+      good.repo?.getCurrentOrganizationId() === firstTeam.id,
+    `created=${firstTeam?.id ?? '(none)'} current=${String(afterCreate?.currentOrganizationId)} ` +
+      `orgs=${afterCreate?.organizations.length ?? -1} bots=${firstTeam?.bots.length ?? -1}`
+  )
+
   await good.repo?.close()
   const goodHash = fileHash(goodPath)
 
@@ -136,8 +190,9 @@ async function main(): Promise<void> {
     memory.status === 'ready' &&
       memory.repo !== null &&
       memory.message.includes('显式内存模式') &&
-      (memory.repo?.listOrganizations().length ?? 0) > 0,
-    `status=${memory.status} message=${memory.message}`
+      // 内存库同样是空库：只种系统管家，不种默认团队。
+      (memory.repo?.listOrganizations().length ?? -1) === 0,
+    `status=${memory.status} teams=${memory.repo?.listOrganizations().length ?? -1} message=${memory.message}`
   )
   await memory.repo?.close()
 
@@ -166,10 +221,15 @@ async function main(): Promise<void> {
   /* ------------------- 8. 恢复正常文件后可启动 ------------------- */
   const recovered = createOrganizationRepository(goodPath)
   const recoveredHealth = await recovered.open()
+  const recoveredTeams = recovered.listOrganizations()
   record(
     'restored-file-starts-again',
-    recoveredHealth.status === 'ready' && recovered.listOrganizations().length > 0,
-    `status=${recoveredHealth.status} teams=${recovered.listOrganizations().length}`
+    recoveredHealth.status === 'ready' &&
+      recoveredTeams.length === 1 &&
+      recoveredTeams[0].name === '空库自愈探针团队' &&
+      recovered.getCurrentOrganizationId() === recoveredTeams[0].id,
+    `status=${recoveredHealth.status} teams=${recoveredTeams.map((team) => team.name).join(',') || '(none)'} ` +
+      `current=${String(recovered.getCurrentOrganizationId())}`
   )
   await recovered.close()
 
