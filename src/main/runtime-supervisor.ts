@@ -27,6 +27,7 @@ import type {
   ModelSettingsView
 } from '../shared/model-settings'
 import type { AppAdminView } from '../shared/apps'
+import { writeStderr, writeStdout } from './stdio-guard'
 import {
   RUNTIME_PROTOCOL_VERSION,
   type AppsAckMessage,
@@ -158,11 +159,20 @@ export class RuntimeSupervisor {
     })
     this.child = child
 
+    // 转发 runtime 输出时只走守护过的写入口：父进程管道断开（EPIPE）时静默丢弃。
     child.stdout?.on('data', (chunk: Buffer) => {
-      process.stdout.write(String(chunk))
+      writeStdout(String(chunk))
     })
     child.stderr?.on('data', (chunk: Buffer) => {
-      process.stderr.write(String(chunk))
+      writeStderr(String(chunk))
+    })
+    // utilityProcess 的 stdout/stderr 是 PassThrough：没有 error 监听器时，
+    // 管道出错会变成 unhandled 'error' → uncaughtException。
+    child.stdout?.on('error', (error: Error) => {
+      console.error('[raya:main] runtime stdout stream error', error)
+    })
+    child.stderr?.on('error', (error: Error) => {
+      console.error('[raya:main] runtime stderr stream error', error)
     })
 
     child.on('spawn', () => {

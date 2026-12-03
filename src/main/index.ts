@@ -6,6 +6,10 @@ import type { ListWorkspaceInput, ReadWorkspaceFileInput } from '../shared/works
 import { IPC_CHANNELS } from '../shared/ipc'
 import { requireModelOperation } from './ipc-validation'
 import { RuntimeSupervisor } from './runtime-supervisor'
+import { installStdioGuard } from './stdio-guard'
+
+// 必须在任何日志之前：调试时 stdout/stderr 可能是已断开的管道（EPIPE）。
+installStdioGuard()
 
 app.setName('Raya')
 app.setAppUserModelId('com.raya.desktop')
