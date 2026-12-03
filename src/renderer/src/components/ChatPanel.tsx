@@ -37,7 +37,7 @@ interface ChatPanelProps {
   onDeleteTask: (task: TaskView) => void
   archiveLoadingId: string | null
   onOpenTaskConversation: (taskId: string) => void
-  /** 从空状态入口进入 Main bot 时预填的一句话。 */
+  /** 从空状态入口进入系统管家时预填的一句话。 */
   prefillDraft?: string | null
   /** 预填只消费一次：写进输入框后立刻清掉，避免重挂载时把已删除的文字塞回来。 */
   onPrefillConsumed?: () => void

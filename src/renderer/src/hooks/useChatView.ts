@@ -125,7 +125,7 @@ export function useChatView({
   )
 
   const selectMainForNewTeam = useCallback((): void => {
-    setMainPrefill('请 Main bot 帮我建一个团队')
+    setMainPrefill('帮我建一个团队')
     selectMain()
   }, [selectMain])
 

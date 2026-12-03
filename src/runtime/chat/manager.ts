@@ -509,7 +509,7 @@ export class ConversationManager {
     if (executor.isChief) {
       throw new Error('Chief 只能通过与用户的唯一会话窗口沟通，不能另开 Chief 任务会话。')
     }
-    if (executor.isMain) throw new Error('Main bot 不能作为任务执行者。')
+    if (executor.isMain) throw new Error('系统管家不能作为任务执行者。')
 
     const task = this.tasks.createTask({
       organizationId: organization.id,
@@ -1044,7 +1044,7 @@ export class ConversationManager {
       (bot) => bot.id === trimmed || bot.name === trimmed
     )
     if (target) {
-      if (target.isMain) throw new Error('Main bot 不能作为任务执行者。')
+      if (target.isMain) throw new Error('系统管家不能作为任务执行者。')
       return target
     }
     const otherOrganization = this.repo

@@ -91,15 +91,15 @@ export function NoTeamsPanel({ onAskMain }: NoTeamsPanelProps): JSX.Element {
       <header className="chat-head">
         <div>
           <h1>还没有团队</h1>
-          <div className="sub">去和 Main bot 建立一个新团队</div>
+          <div className="sub">去和系统管家建立一个新团队</div>
         </div>
       </header>
       <div className="no-teams-body">
         <div className="no-teams-card">
           <h2>还没有团队</h2>
-          <p>当前没有可切换的团队。和 Main bot 说一声，就可以建一个新团队，再把成员加进去。</p>
+          <p>当前没有可切换的团队。和系统管家说一声，就可以建一个新团队，再把成员加进去。</p>
           <button className="btn btn-ghost" type="button" data-ask-main-team onClick={onAskMain}>
-            请 Main bot 帮我建一个团队
+            帮我建一个团队
           </button>
         </div>
       </div>
