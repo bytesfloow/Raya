@@ -3,6 +3,7 @@ out/
 dist/
 release/
 tmp/
+logs/
 *.log
 *.tsbuildinfo
 .DS_Store
