@@ -160,7 +160,7 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
           text: TOOL_STATUS_TEXT[event.toolName] ?? `正在调用工具 ${event.toolName}…`
         })
         this.toolStartedAt.set(event.toolCallId, Date.now())
-        this.toolSummaries.set(event.toolCallId, summarizeToolArgs(event.args))
+        this.toolSummaries.set(event.toolCallId, summarizeToolArgs(event.args, event.toolName))
         this.onEvent({
           type: 'tool',
           tool: {
@@ -189,7 +189,7 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
             label: toolLabel(event.toolName),
             status: 'running',
             summary:
-              this.toolSummaries.get(event.toolCallId) ?? summarizeToolArgs(event.args),
+              this.toolSummaries.get(event.toolCallId) ?? summarizeToolArgs(event.args, event.toolName),
             output: toolOutputText(event.partialResult, false),
             startedAt: this.startedAtIso(event.toolCallId)
           }

@@ -608,7 +608,7 @@ export function ChatPanel({
       ? (task?.title ?? `与${subjectName}的对话`)
       : subjectName
   const headerSub = isMain
-    ? '系统管理，用对话和系统命令调整应用、模型与团队'
+    ? '系统管理，用对话调整应用、模型与团队'
     : isTask
       ? '由你直接发起'
       : `${organizationName ?? '团队'}的对话入口`

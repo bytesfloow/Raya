@@ -446,7 +446,7 @@ export function SettingsPage({
           : 'models-empty'
         : `providers-${providerView}`
 
-  const builtinApps = apps?.filter((app) => app.kind === 'builtin') ?? []
+  // 内置系统命令是内部实现，不在设置里展示。
   const customApps = apps?.filter((app) => app.kind !== 'builtin') ?? []
 
   return (
@@ -765,7 +765,7 @@ export function SettingsPage({
               <div className="settings-inner">
                 <h2>应用</h2>
                 <p className="settings-lead">
-                  这里列出已经装到系统里的应用。系统内置的 raya 命令不能删除。要新增应用，请和系统管家对话，让它在应用目录里写下命令程序；出现合法 app.json 后会自动出现在这里。设置里不提供创建入口。
+                  这里列出你已经安装的应用。要新增应用，请和系统管家对话，让它把命令程序写进应用目录；出现合法清单后会自动出现在这里。设置里不提供创建入口。
                 </p>
                 {appsError ? (
                   <p className="settings-error" role="status" data-apps-error>
@@ -778,37 +778,6 @@ export function SettingsPage({
                   </p>
                 ) : null}
                 <div className="app-list" data-apps-list>
-                  {builtinApps.map((app) => (
-                    <div
-                      className="app-row"
-                      key={app.id}
-                      data-app-row={app.id}
-                      data-app-kind="builtin"
-                      data-app-name={app.command}
-                    >
-                      <span className="avatar" aria-hidden="true">
-                        {appInitials(app.command)}
-                      </span>
-                      <span className="ainfo">
-                        <span className="aname">
-                          <span className="name">{app.command}</span>
-                          <span className="app-badge" data-app-badge>
-                            系统内置
-                          </span>
-                        </span>
-                        {app.description?.trim() ? (
-                          <span
-                            className="adesc"
-                            data-app-description
-                            title={app.description.trim()}
-                          >
-                            {app.description.trim()}
-                          </span>
-                        ) : null}
-                        <span className="ameta">{app.name} · 始终可用，无法删除</span>
-                      </span>
-                    </div>
-                  ))}
                   {customApps.map((app) => (
                     <div
                       className="app-row"
