@@ -73,7 +73,7 @@ function persist(repo: OrganizationRepository, record: ActiveConversationRecord)
 
 /**
  * 记录用户当前所在的会话。返回是否真的写入了状态（用于决定是否广播快照）。
- * 无法验证的 id（main / app_dev / 已删除任务）一律忽略，绝不写入脏 id。
+ * 无法验证的 id（main / 已删除任务）一律忽略，绝不写入脏 id。
  */
 export function recordActiveConversation(
   repo: OrganizationRepository,

@@ -85,7 +85,6 @@ export interface PersistenceOpenResult {
 
 export interface SnapshotBase {
   mainBot: BotRecord
-  appDevBot: BotRecord
   organizations: OrganizationView[]
   unassignedBots: BotRecord[]
   currentOrganizationId: string | null

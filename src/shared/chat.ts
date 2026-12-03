@@ -9,13 +9,12 @@ import type { TaskStatus } from './organization'
  *
  * 会话类型：
  * - `main`：系统级 Main bot，负责管理团队与 bot；
- * - `app_dev`：系统级「应用开发」bot，负责在受控目录开发并绑定自定义应用；
  * - `chief:<organizationId>`：某个团队的 Chief，用户日常工作的入口；
  * - `task:<taskId>`：派发者与执行者的一对一任务会话。只有用户自己派发的任务
  *   才会在界面上打开；由 bot 开启的任务会话由 runtime 内部驱动。
  */
 
-export type ChatKind = 'main' | 'app_dev' | 'chief' | 'task'
+export type ChatKind = 'main' | 'chief' | 'task'
 
 export type ChatPhase =
   | 'idle'

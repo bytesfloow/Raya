@@ -29,7 +29,6 @@ export const QUERY_KINDS: Record<string, (input: unknown, ctx: BridgeContext) =>
     const base = ctx.repo.getSnapshotBase()
     return {
       mainBot: botView(base.mainBot),
-      appDevBot: botView(base.appDevBot),
       unassignedBots: base.unassignedBots.map(botView),
       currentOrganizationId: base.currentOrganizationId,
       organizations: ctx.repo.listOrganizations().map((organization: OrganizationView) => ({

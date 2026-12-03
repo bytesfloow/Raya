@@ -15,7 +15,6 @@ import type {
 } from '../../shared/organization'
 import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
 import type { AppRecord } from '../../shared/apps'
-import { APP_DEV_BOT_ID } from '../../shared/apps'
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { ProposalService } from '../organization/proposals'
@@ -23,15 +22,14 @@ import type { TaskToolContext } from '../tasks/context'
 import type { CustomAppService } from '../apps/custom'
 import { ToolArgumentError } from './result'
 
-export type AgentRole = 'system' | 'chief' | 'worker' | 'app_dev'
+export type AgentRole = 'system' | 'chief' | 'worker'
 
 /**
  * 工具装配层唯一的角色推导实现：输入是 bot 记录，输出是 AgentRole。
- * 系统管家（is_main）与「应用开发」是独立 bot，先特判；其余按是否 Chief 区分。
+ * 系统管家（is_main）是独立 bot，先特判；其余按是否 Chief 区分。
  */
 export function agentRoleForBot(bot: BotRecord): AgentRole {
   if (bot.isMain) return 'system'
-  if (bot.id === APP_DEV_BOT_ID) return 'app_dev'
   return bot.isChief ? 'chief' : 'worker'
 }
 
@@ -118,7 +116,6 @@ export function allBots(repo: OrganizationRepository): BotRecord[] {
   const base = repo.getSnapshotBase()
   return [
     base.mainBot,
-    base.appDevBot,
     ...base.unassignedBots,
     ...base.organizations.flatMap((organization) => organization.bots)
   ]
@@ -132,14 +129,11 @@ export function resolveBot(repo: OrganizationRepository, ref: string): BotRecord
   return bot
 }
 
-/** 系统内置 bot（系统管家 / 应用开发）不能移动、复制或删除。 */
+/** 系统管家不能移动、复制或删除。 */
 export function resolveManageableMember(repo: OrganizationRepository, ref: string): BotRecord {
   const bot = resolveBot(repo, ref)
   if (bot.isMain) {
     throw new LookupError('forbidden', `「${bot.name}」是系统管家，不属于任何团队，不能移动、复制或删除。`)
-  }
-  if (bot.id === APP_DEV_BOT_ID) {
-    throw new LookupError('forbidden', '「应用开发」是系统内置 bot，不能移动、复制或删除。')
   }
   if (bot.isChief) {
     throw new LookupError(

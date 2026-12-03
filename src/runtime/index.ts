@@ -355,7 +355,6 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     tasks: taskStore,
     backend: new SdkSessionBackend(),
     workspaceRoot,
-    appsRoot,
     appBinDir,
     emitChat: postChatEvent,
     modelSettings,

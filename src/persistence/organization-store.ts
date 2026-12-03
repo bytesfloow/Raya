@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { APP_DEV_BOT_ID } from '../shared/apps'
 import type {
   BotRecord,
   CopyMemberInput,
@@ -21,7 +20,6 @@ import type { BotRow, OrganizationRow } from './rows'
 
 export interface SnapshotBots {
   mainBot: BotRecord
-  appDevBot: BotRecord
   unassignedBots: BotRecord[]
 }
 
@@ -95,25 +93,20 @@ export function listBotIds(db: DatabaseSync): string[] {
   return rows.map((row) => row.id)
 }
 
-/** Main / 应用开发 / 未入团队的 bot；当前团队与 revision 由 facade 补齐。 */
+/** Main / 未入团队的 bot；当前团队与 revision 由 facade 补齐。 */
 export function readSnapshotBots(db: DatabaseSync): SnapshotBots {
   const mainRow = db.prepare('SELECT * FROM bots WHERE is_main = 1 LIMIT 1').get() as
     | BotRow
     | undefined
   if (!mainRow) throw new Error('Main bot 记录缺失，数据库可能不完整。')
-  const appDevRow = db.prepare('SELECT * FROM bots WHERE id = ? LIMIT 1').get(APP_DEV_BOT_ID) as
-    | BotRow
-    | undefined
-  if (!appDevRow) throw new Error('「应用开发」系统 bot 记录缺失，数据库可能不完整。')
   const unassignedRows = db
     .prepare(
-      'SELECT * FROM bots WHERE organization_id IS NULL AND is_main = 0 AND id <> ? ORDER BY created_at ASC'
+      'SELECT * FROM bots WHERE organization_id IS NULL AND is_main = 0 ORDER BY created_at ASC'
     )
-    .all(APP_DEV_BOT_ID) as unknown as BotRow[]
+    .all() as unknown as BotRow[]
 
   return {
     mainBot: rowToBot(mainRow),
-    appDevBot: rowToBot(appDevRow),
     unassignedBots: unassignedRows.map(rowToBot)
   }
 }
@@ -150,16 +143,10 @@ function insertBot(
   )
 }
 
-/**
- * 系统管家与「应用开发」是内置 bot：不可删、不可移、不可复制。
- * 系统管家本身就是独立 bot，没有团队可以脱离。
- */
+/** 系统管家是内置 bot：不可删、不可移、不可复制，也没有团队可以脱离。 */
 function ensureNotSystemBuiltin(bot: BotRecord, action: string): void {
   if (bot.isMain) {
     throw new Error(`「${bot.name}」是系统管家，不属于任何团队，不能${action}。`)
-  }
-  if (bot.id === APP_DEV_BOT_ID) {
-    throw new Error(`「应用开发」是系统内置 bot，不能${action}。`)
   }
 }
 

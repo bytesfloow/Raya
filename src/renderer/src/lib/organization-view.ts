@@ -6,7 +6,6 @@ import {
   taskConversationId,
   taskIdFromConversation
 } from '@shared/chat'
-import { APP_DEV_BOT_INITIALS, APP_DEV_CONVERSATION_ID } from '@shared/apps'
 import type {
   BotRecord,
   OrganizationSnapshot,
@@ -32,12 +31,11 @@ export interface DraftDirectView {
 
 export type ActiveView =
   | { kind: 'main' }
-  | { kind: 'app_dev' }
   | { kind: 'chief'; organizationId: string }
   | { kind: 'task'; taskId: string }
   | DraftDirectView
 
-export type ChatKind = 'main' | 'app_dev' | 'chief' | 'task'
+export type ChatKind = 'main' | 'chief' | 'task'
 
 export type FallbackView = { kind: 'chief'; organizationId: string } | { kind: 'main' }
 
@@ -132,9 +130,6 @@ export function conversationMeta(activeView: ActiveView | null): ConversationMet
     return { conversationId: `draft:${activeView.draftId}`, kind: 'task' }
   }
   if (activeView?.kind === 'main') return { conversationId: 'main', kind: 'main' }
-  if (activeView?.kind === 'app_dev') {
-    return { conversationId: APP_DEV_CONVERSATION_ID, kind: 'app_dev' }
-  }
   if (activeView?.kind === 'chief') {
     return { conversationId: chiefConversationId(activeView.organizationId), kind: 'chief' }
   }
@@ -177,16 +172,6 @@ export function chatSubject(
       name: snapshot.mainBot.name,
       title: snapshot.mainBot.title,
       initials: snapshot.mainBot.initials,
-      organizationId: null,
-      organizationName: null,
-      chiefBotId: null
-    }
-  }
-  if (activeView.kind === 'app_dev') {
-    return {
-      name: snapshot.appDevBot.name,
-      title: snapshot.appDevBot.title,
-      initials: APP_DEV_BOT_INITIALS,
       organizationId: null,
       organizationName: null,
       chiefBotId: null

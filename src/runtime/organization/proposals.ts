@@ -26,12 +26,7 @@ import type {
   UpdateOrganizationInput
 } from '../../shared/organization'
 import type { OrganizationRepository, ProposalRecord } from '../../persistence'
-import {
-  APP_DEV_BOT_ID,
-  APP_DEV_CONVERSATION_ID,
-  type GrantAppInput,
-  type RevokeAppInput
-} from '../../shared/apps'
+import type { GrantAppInput, RevokeAppInput } from '../../shared/apps'
 import type { ModelSettingsInput } from '../../shared/model-settings'
 import type { ModelSettingsService } from '../settings/model-settings'
 
@@ -42,7 +37,7 @@ export const UI_PROPOSAL_CONVERSATION_ID = '__ui_confirm__'
 
 /**
  * 冲突提示必须指向用户真能操作的地方：确认卡片只出现在发起它的那条会话窗口里，
- * 所以文案只点名那条会话（Main bot / 应用开发 / 团队 Chief / 发起变更的会话），
+ * 所以文案只点名那条会话（系统管家 / 团队 Chief / 发起变更的会话），
  * 不再提「确认面板」或侧栏入口——界面上没有这样的全局入口。
  */
 function proposalEntryHint(conversationId?: string): string {
@@ -51,10 +46,7 @@ function proposalEntryHint(conversationId?: string): string {
     conversationId === MAIN_CONVERSATION_ID ||
     conversationId === UI_PROPOSAL_CONVERSATION_ID
   ) {
-    return '入口：回到与 Main bot 的对话，在时间线末尾的确认卡片上确认或取消它。'
-  }
-  if (conversationId === APP_DEV_CONVERSATION_ID) {
-    return '入口：回到「应用开发」对话，在时间线末尾的确认卡片上确认或取消它。'
+    return '入口：回到系统管家的对话，在时间线末尾的确认卡片上确认或取消它。'
   }
   if (conversationId.startsWith('chief:')) {
     return '入口：回到对应团队的 Chief 对话，在时间线末尾的确认卡片上确认或取消它。'
@@ -225,12 +217,11 @@ function requireText(value: string | undefined, label: string): string {
 }
 
 /**
- * 系统管家 / 「应用开发」都是内置 bot：结构性变更一律拒绝。
+ * 系统管家是内置 bot：结构性变更一律拒绝。
  * 与仓库层保持同一套语义，确认卡片不会先被建出来再失败。
  */
 function assertNotSystemBuiltin(bot: BotRecord, action: string): void {
   if (bot.isMain) throw new Error(`「${bot.name}」是系统管家，不属于任何团队，不能${action}。`)
-  if (bot.id === APP_DEV_BOT_ID) throw new Error(`「应用开发」是系统内置 bot，不能${action}。`)
 }
 
 function assertNotSystemTeam(organization: { name: string; isSystem: boolean }, action: string): void {
@@ -302,7 +293,7 @@ export class ProposalService {
   /**
    * 提案卡片的展示会话必须是用户能打开并操作的会话（NEW-A）。
    * 委派任务（task:*）里发起的组织 / 应用 / 模型变更，卡片挂回派发者的用户会话
-   * （Main / 应用开发 / 团队 Chief），不再只存在于没有界面入口的后台任务会话里。
+   * （系统管家 / 团队 Chief），不再只存在于没有界面入口的后台任务会话里。
    * 只改展示与冲突提示用的会话 id；SQLite 里仍保存原始任务会话，用于重启后的幂等重建。
    */
   private presented(view: ProposalView): ProposalView {
@@ -331,7 +322,6 @@ export class ProposalService {
     }
     const dispatcher = task.dispatcherBotId ? this.repo.getBot(task.dispatcherBotId) : null
     if (dispatcher?.isMain) return MAIN_CONVERSATION_ID
-    if (dispatcher && dispatcher.id === APP_DEV_BOT_ID) return APP_DEV_CONVERSATION_ID
     const organization = this.repo.getOrganization(task.organizationId)
     const chief = organization?.bots.find((bot) => bot.isChief)
     if (chief && chief.id === task.dispatcherBotId) {
@@ -655,7 +645,7 @@ export class ProposalService {
   /**
    * 用户取消生成 / 关闭应用时，只把这条会话的待确认变更收口为已取消。
    * 每条会话各有一张卡，别的会话的卡不能被这次取消顺手清掉。
-   * 任务会话只清它自己发起的卡；用户会话（Main / 应用开发 / Chief）同时清展示在这里的委派卡——
+   * 任务会话只清它自己发起的卡；用户会话（系统管家 / Chief）同时清展示在这里的委派卡——
    * 那些卡的显示位置就是这里，界面上的「停止生成」应当把这张卡也一并释放。
    */
   cancelForConversation(conversationId: string, reason: string): void {
@@ -709,7 +699,7 @@ export class ProposalService {
    * （含待确认与历史卡），避免重启后幽灵卡片出现。
    */
   clearForConversation(conversationId: string): void {
-    // 展示在 Main / 应用开发的卡片可能原始归属在任务会话里：两边都算该会话的卡片。
+    // 展示在系统管家的卡片可能原始归属在任务会话里：两边都算该会话的卡片。
     const belongs = (view: ProposalView): boolean =>
       view.conversationId === conversationId ||
       this.presentedConversationId(view.conversationId) === conversationId
@@ -915,7 +905,6 @@ export class ProposalService {
     const bot =
       [
         base.mainBot,
-        base.appDevBot,
         ...base.unassignedBots,
         ...base.organizations.flatMap((org) => org.bots)
       ].find((item) => item.id === text || item.name === text) ?? null

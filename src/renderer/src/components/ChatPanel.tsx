@@ -17,7 +17,7 @@ import { ProposalCard } from './ProposalCard'
 
 interface ChatPanelProps {
   conversationId: string
-  kind: 'main' | 'app_dev' | 'chief' | 'task'
+  kind: 'main' | 'chief' | 'task'
   subjectName: string
   subjectTitle: string
   subjectInitials: string
@@ -59,10 +59,6 @@ const CHIEF_STARTERS = [
 ]
 
 const MAIN_STARTERS = ['列出当前团队和 bot', '创建一个新团队，并指定 Chief']
-const APP_DEV_STARTERS = [
-  '帮我写一个 web_search 命令，接收一个查询参数',
-  '现在系统里已经有哪些自定义应用？'
-]
 
 type TimelineItem =
   | { key: string; at: string; kind: 'day'; label: string }
@@ -253,8 +249,7 @@ export function ChatPanel({
 
   const isBusy = session.phase === 'streaming' || session.phase === 'cancelling'
   const isMain = kind === 'main'
-  const isAppDev = kind === 'app_dev'
-  const isSystem = isMain || isAppDev
+  const isSystem = isMain
   const isTask = kind === 'task'
   const isChief = kind === 'chief'
   // 成员被删除后会话成孤儿（orphaned）：历史仍可读，但不能再发消息。
@@ -493,7 +488,7 @@ export function ChatPanel({
       raw.push({ key: `msg:${message.id}`, at: message.createdAt, kind: 'message', message })
     }
 
-    // 确认卡片按时间插进它所属的会话窗口：Main bot、应用开发、团队 Chief，
+    // 确认卡片按时间插进它所属的会话窗口：系统管家、团队 Chief，
     // 以及用户直达任务会话（卡片归属就是那条会话，必须能看到并处理，否则会被門禁锁死）。
     if (isSystem || isChief || isTask) {
       for (const proposal of proposalsForConversation(proposals, conversationId)) {
@@ -605,28 +600,18 @@ export function ChatPanel({
   // 认证 / 密钥类失败有独立归因：文案点名供应商 + 设置路径，界面再加一枚标记，别和「空回复」混同。
   const authFailed = session.errorCode === 'auth_failed'
   const showLoading = !loaded && !uncreatedActive
-  const starters = isSystem
-    ? isAppDev
-      ? APP_DEV_STARTERS
-      : MAIN_STARTERS
-    : isChief
-      ? CHIEF_STARTERS
-      : []
+  const starters = isMain ? MAIN_STARTERS : isChief ? CHIEF_STARTERS : []
 
   const headerTitle = isMain
-    ? 'Main bot'
-    : isAppDev
-      ? subjectName
-      : isTask
-        ? task?.title ?? `与${subjectName}的对话`
-        : subjectName
+    ? '主对话'
+    : isTask
+      ? (task?.title ?? `与${subjectName}的对话`)
+      : subjectName
   const headerSub = isMain
-    ? '系统管理，用对话创建和调整团队与 bot'
-    : isAppDev
-      ? '用对话开发命令行应用，写完即可按命令名调用'
-      : isTask
-        ? '由你直接发起'
-        : `${organizationName ?? '团队'}的对话入口`
+    ? '系统管理，用对话和系统命令调整应用、模型与团队'
+    : isTask
+      ? '由你直接发起'
+      : `${organizationName ?? '团队'}的对话入口`
 
   const composerPlaceholder = orphaned
     ? '成员已被删除，不能再发送消息'
@@ -645,18 +630,14 @@ export function ChatPanel({
       : null
 
   const emptyTitle = isMain
-    ? '和 Main bot 开始工作'
-    : isAppDev
-      ? '和「应用开发」开始工作'
-      : isTask
-        ? `与 ${subjectName} 的对话`
-        : '和 Chief 开始工作'
+    ? '和系统管家开始工作'
+    : isTask
+      ? `与 ${subjectName} 的对话`
+      : '和 Chief 开始工作'
   const emptyBody = isMain
-    ? '用对话创建和调整团队或 bot。所有变更都会先出现确认卡片，你确认后才会生效。'
-    : isAppDev
-      ? '在这里用对话写命令行应用。应用目录里出现合法的 app.json 就会自动登记，之后所有 bot 都能在 shell 里按命令名调用；设置页的「应用」里也能看到它。raya-* 是系统命令保留名，不能占用，也不能删除内置应用。'
-      : isTask
-        ? '直接把要做的事写在下面。完成后只向你汇报，不会出现在和 Chief 的对话里。'
+    ? '用对话调整应用、模型与团队。所有变更都会先出现确认卡片，你确认后才会生效。'
+    : isTask
+      ? '直接把要做的事写在下面。完成后只向你汇报，不会出现在和 Chief 的对话里。'
         : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (

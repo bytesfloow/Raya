@@ -1079,7 +1079,6 @@ function cloneSnapshot(snapshot: OrganizationSnapshot): OrganizationSnapshot {
   return {
     ...snapshot,
     mainBot: { ...snapshot.mainBot },
-    appDevBot: { ...snapshot.appDevBot },
     organizations: snapshot.organizations.map((organization) => ({
       ...organization,
       bots: organization.bots.map((bot) => ({ ...bot }))

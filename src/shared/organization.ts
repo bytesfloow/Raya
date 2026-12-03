@@ -17,7 +17,7 @@ export interface BotRecord {
   initials: string
   title: string
   responsibilities: string
-  /** 所属团队；系统管家、「应用开发」与未分配 bot 为 null。 */
+  /** 所属团队；系统管家与未分配 bot 为 null。 */
   organizationId: string | null
   isChief: boolean
   /** 系统管家：不属于任何团队，不可删除、不可复制。 */
@@ -99,8 +99,6 @@ export interface StorageInfo {
 
 export interface OrganizationSnapshot {
   mainBot: BotRecord
-  /** 系统级「应用开发」bot；不属于任何团队，不能复制、移动或删除。 */
-  appDevBot: BotRecord
   organizations: OrganizationView[]
   /** 不属于任何团队的普通 bot（Main bot 除外）。 */
   unassignedBots: BotRecord[]

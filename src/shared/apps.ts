@@ -18,18 +18,6 @@ export function isReservedCommand(command: string): boolean {
 /** 内置应用在 apps 表里的入口标识前缀；真实入口在清单里。 */
 export const BUILTIN_APP_ENTRY_PREFIX = 'builtin:'
 
-/* ------------------------------- 系统内置「应用开发」 ------------------------------- */
-
-/** 稳定的系统 bot id：不属于任何团队，不能复制、移动或删除。 */
-export const APP_DEV_BOT_ID = 'bot-app-dev'
-export const APP_DEV_BOT_NAME = '应用开发'
-export const APP_DEV_BOT_TITLE = '应用开发'
-export const APP_DEV_BOT_INITIALS = '开'
-export const APP_DEV_BOT_RESPONSIBILITIES =
-  '在受控应用目录中编写、调试自定义 CLI 应用，改完即可用命令调用；不管理团队、模型、其他 bot 的应用开通，也不删除应用。'
-/** 与 Main bot 一样，是用户直接进入的常驻系统会话，而不是成员草稿会话。 */
-export const APP_DEV_CONVERSATION_ID = 'app-dev'
-
 /** 自定义应用的固定清单文件名。 */
 export const CUSTOM_APP_MANIFEST_FILE = 'app.json'
 /** 自定义应用在 apps 表中的入口标识前缀；真实入口是清单内相对路径。 */

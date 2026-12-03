@@ -55,12 +55,11 @@ export interface ChatViewState {
   visibleProposals: ProposalView[]
   taskEvents: TaskEventView[]
   selectMain: () => void
-  selectAppDev: () => void
   selectOrganization: (organizationId: string) => Promise<void>
   selectMainForNewTeam: () => void
 }
 
-/** 当前视图（Main / 应用开发 / Chief / 任务 / 草稿）与由它推导出的画面数据。 */
+/** 当前视图（系统管家 / Chief / 任务 / 草稿）与由它推导出的画面数据。 */
 export function useChatView({
   snapshot,
   setSnapshot,
@@ -108,13 +107,6 @@ export function useChatView({
     closeArchive()
     setMainFromEmpty(true)
     setActiveView({ kind: 'main' })
-  }, [closeArchive])
-
-  const selectAppDev = useCallback((): void => {
-    setActionError(null)
-    closeArchive()
-    setMainFromEmpty(true)
-    setActiveView({ kind: 'app_dev' })
   }, [closeArchive])
 
   const selectOrganization = useCallback(
@@ -165,8 +157,7 @@ export function useChatView({
     activeView &&
     conversationId &&
     (activeView.kind === 'main' ||
-      activeView.kind === 'app_dev' ||
-      activeView.kind === 'draft' ||
+        activeView.kind === 'draft' ||
       (activeView.kind === 'chief' && activeOrganization && activeChief) ||
       (activeView.kind === 'task' && activeTask))
 
@@ -205,7 +196,6 @@ export function useChatView({
     visibleProposals,
     taskEvents: snapshot?.taskEvents ?? [],
     selectMain,
-    selectAppDev,
     selectOrganization,
     selectMainForNewTeam
   }

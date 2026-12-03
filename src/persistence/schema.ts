@@ -1,12 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  APP_DEV_BOT_ID,
-  APP_DEV_BOT_INITIALS,
-  APP_DEV_BOT_NAME,
-  APP_DEV_BOT_RESPONSIBILITIES,
-  APP_DEV_BOT_TITLE
-} from '../shared/apps'
-import {
   DEFAULT_CURRENT_ORG_KEY,
   DEFAULT_ORG_ID,
   DEFAULT_ORG_NAME,
@@ -258,7 +251,6 @@ function seedIfNeeded(db: DatabaseSync): void {
       | undefined
   )
   seedMainBot(db)
-  seedAppDevBot(db)
 
   if (hadAnyOrganization) return
   seedMinimalTeam(db)
@@ -279,26 +271,6 @@ function seedMainBot(db: DatabaseSync): void {
     'SM',
     '系统管理',
     '用系统命令管理供应商、模型、应用与团队，并直接执行系统操作',
-    now,
-    now
-  )
-}
-
-/** 「应用开发」是稳定系统 bot，不属于任何团队；存在即保持，不复制团队时也不复制它。 */
-function seedAppDevBot(db: DatabaseSync): void {
-  const now = nowIso()
-  db.prepare(
-    `INSERT INTO bots
-      (id, name, initials, title, responsibilities, organization_id,
-       is_chief, is_main, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, NULL, 0, 0, ?, ?)
-     ON CONFLICT(id) DO NOTHING`
-  ).run(
-    APP_DEV_BOT_ID,
-    APP_DEV_BOT_NAME,
-    APP_DEV_BOT_INITIALS,
-    APP_DEV_BOT_TITLE,
-    APP_DEV_BOT_RESPONSIBILITIES,
     now,
     now
   )

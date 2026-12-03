@@ -530,8 +530,7 @@ export class ModelSettingsService {
   private botById(botId: string): BotRecord | null {
     const base = this.repo.getSnapshotBase()
     if (base.mainBot.id === botId) return base.mainBot
-    // 「应用开发」与 Main bot 同为系统 bot，也要能设置 / 清除覆盖。
-    if (base.appDevBot.id === botId) return base.appDevBot
+    // 系统管家是独立 bot，也要能设置 / 清除模型覆盖。
     for (const org of base.organizations) {
       const found = org.bots.find((bot) => bot.id === botId)
       if (found) return found

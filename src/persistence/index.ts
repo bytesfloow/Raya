@@ -113,9 +113,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
 
   getSnapshotBase(): SnapshotBase {
-    const { mainBot, appDevBot, unassignedBots } = orgs.readSnapshotBots(this.conn)
+    const { mainBot, unassignedBots } = orgs.readSnapshotBots(this.conn)
     return {
-      mainBot, appDevBot, unassignedBots,
+      mainBot, unassignedBots,
       organizations: orgs.listOrganizations(this.conn),
       currentOrganizationId: this.getCurrentOrganizationId(),
       revision: this.revision

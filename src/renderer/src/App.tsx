@@ -84,7 +84,6 @@ export default function App(): JSX.Element {
         snapshot={snapshot}
         activeView={chat.activeView}
         onSelectMain={chat.selectMain}
-        onSelectAppDev={chat.selectAppDev}
         onSelectOrganization={(organizationId) => void chat.selectOrganization(organizationId)}
         onSelectTask={tasks.openTask}
         onPickNewTaskBot={tasks.pickDirectBot}

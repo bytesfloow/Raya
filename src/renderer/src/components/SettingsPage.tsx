@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
-import { APP_DEV_BOT_INITIALS, type AppAdminView, type AppGrantView } from '@shared/apps'
+import type { AppAdminView, AppGrantView } from '@shared/apps'
 import type { ModelBlockInfo, ModelSettingsOperation } from '@shared/model-settings'
 import type { ModelCatalogView, ModelSettingsView } from '@shared/model-settings'
 import type { OrganizationSnapshot } from '@shared/organization'
@@ -165,20 +165,16 @@ export function SettingsPage({
   const groups = useMemo(() => {
     const list: Array<{ label: string; bots: Array<{ id: string; name: string; initials: string }> }> = []
     if (snapshot?.mainBot) {
-      // 系统管家是独立 bot：和「应用开发」一起放在「系统」分组里。
-      const systemBots = [
-        { id: snapshot.mainBot.id, name: snapshot.mainBot.name, initials: snapshot.mainBot.initials },
-        ...(snapshot.appDevBot
-          ? [
-              {
-                id: snapshot.appDevBot.id,
-                name: snapshot.appDevBot.name,
-                initials: APP_DEV_BOT_INITIALS
-              }
-            ]
-          : [])
-      ]
-      list.push({ label: '系统', bots: systemBots })
+      list.push({
+        label: '系统',
+        bots: [
+          {
+            id: snapshot.mainBot.id,
+            name: snapshot.mainBot.name,
+            initials: snapshot.mainBot.initials
+          }
+        ]
+      })
     }
     for (const org of snapshot?.organizations ?? []) {
       if (org.isSystem) continue
@@ -769,7 +765,7 @@ export function SettingsPage({
               <div className="settings-inner">
                 <h2>应用</h2>
                 <p className="settings-lead">
-                  这里列出已经装到系统里的应用。系统内置的 raya 命令不能删除。要新增应用，请和侧栏里的「应用开发」对话写下命令程序，应用目录出现合法 app.json 后会自动出现在这里。设置里不提供创建入口。
+                  这里列出已经装到系统里的应用。系统内置的 raya 命令不能删除。要新增应用，请和系统管家对话，让它在应用目录里写下命令程序；出现合法 app.json 后会自动出现在这里。设置里不提供创建入口。
                 </p>
                 {appsError ? (
                   <p className="settings-error" role="status" data-apps-error>

@@ -13,7 +13,6 @@ import {
   taskIdFromConversation,
   type ChatEvent
 } from '@shared/chat'
-import { APP_DEV_BOT_INITIALS } from '@shared/apps'
 import type {
   BotRecord,
   OrganizationSnapshot,
@@ -28,7 +27,6 @@ interface SidebarProps {
   snapshot: OrganizationSnapshot | null
   activeView: ActiveView | null
   onSelectMain: () => void
-  onSelectAppDev: () => void
   onSelectOrganization: (organizationId: string) => void
   onSelectTask: (task: TaskView) => void
   onPickNewTaskBot: (bot: BotRecord) => void
@@ -84,7 +82,6 @@ export function Sidebar({
   snapshot,
   activeView,
   onSelectMain,
-  onSelectAppDev,
   onSelectOrganization,
   onSelectTask,
   onPickNewTaskBot,
@@ -154,7 +151,6 @@ export function Sidebar({
   }, [directTasks, filterText])
 
   const mainActive = !settingsOpen && activeView?.kind === 'main'
-  const appDevActive = !settingsOpen && activeView?.kind === 'app_dev'
 
   /**
    * 会话预览：按会话 id 集合一次批量拉取（一个团队 = 1 次 IPC），
@@ -311,17 +307,6 @@ export function Sidebar({
           <span className="label">
             <span>{snapshot?.mainBot.name ?? 'Main bot'}</span>
             <span className="nav-sub">{snapshot?.mainBot.title ?? '系统管理'}</span>
-          </span>
-        </button>
-        <button
-          type="button"
-          className={`nav-item nav-app-dev${appDevActive ? ' active' : ''}`}
-          data-app-dev-entry
-          onClick={onSelectAppDev}
-        >
-          <span className="avatar">{APP_DEV_BOT_INITIALS}</span>
-          <span className="label">
-            <span>{snapshot?.appDevBot.name ?? '应用开发'}</span>
           </span>
         </button>
       </div>

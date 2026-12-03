@@ -5,11 +5,10 @@
  * - 所有角色都能用 shell：应用就是普通 CLI 程序，按命令名直接调用；
  * - 系统管家是单体：只管文件与命令，系统级变更走系统 CLI（raya-*），不派发任务；
  * - 团队 Chief 派发任务、收口汇报；worker 汇报与查看自己的任务；
- * - 「应用开发」只写应用，并带 read_apps 自查登记问题。
+
  */
 import { createComputerTools } from './tools'
 import { createShellTool } from './shell'
-import { createReadAppsTool } from '../agent-tools/apps'
 import { createTaskTools } from '../agent-tools/tasks'
 import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
 import { firstCommandWord } from '../bridge/attribution'
@@ -110,17 +109,6 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
         ...computerTools,
         shell,
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
-      ]
-    case 'app_dev':
-      return [
-        ...computerTools,
-        shell,
-        createReadAppsTool({
-          repo: services.repo,
-          proposals: services.proposals,
-          conversationId: identity.conversationId,
-          customApps: services.customApps
-        })
       ]
   }
 }

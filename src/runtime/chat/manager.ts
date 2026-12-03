@@ -18,7 +18,6 @@ import type {
   TaskConversationView
 } from '../../shared/chat'
 import { EMPTY_CHAT_STATE, MAIN_CONVERSATION_ID, chiefConversationId, encodeSystemNotice, encodeTaskNotice, isTaskConversationId, organizationIdFromConversation, taskIdFromConversation } from '../../shared/chat'
-import { APP_DEV_CONVERSATION_ID } from '../../shared/apps'
 import type {
   ArchiveDetail,
   ArchiveView,
@@ -36,7 +35,6 @@ import { interruptedTurnNotice } from './interrupted'
 import { buildChiefSystemPrompt, buildTaskSystemPrompt } from './prompts'
 import { ConversationService } from './service'
 import { buildMainBotSystemPrompt } from '../main-bot/prompt'
-import { buildAppDevSystemPrompt } from '../app-dev/prompt'
 import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
@@ -56,7 +54,6 @@ interface ConversationManagerOptions {
   proposals: ProposalService
   backend: SessionBackend
   workspaceRoot: string
-  appsRoot: string
   appBinDir: string
   tasks: TaskStoreService
   emitChat: (event: ChatEvent) => void
@@ -105,12 +102,12 @@ function rebuildReasonFor(payload: ProposalPayload): string {
   }
 }
 
-/** 会话指向的团队 / 任务是否已经从库里消失；Main 与「应用开发」不会消失。 */
+/** 会话指向的团队 / 任务是否已经从库里消失；系统管家不会消失。 */
 function conversationSubjectVanished(
   repo: OrganizationRepository,
   conversationId: string
 ): boolean {
-  if (conversationId === MAIN_CONVERSATION_ID || conversationId === APP_DEV_CONVERSATION_ID) {
+  if (conversationId === MAIN_CONVERSATION_ID) {
     return false
   }
   const organizationId = organizationIdFromConversation(conversationId)
@@ -138,7 +135,6 @@ export class ConversationManager {
   private readonly proposals: ProposalService
   private readonly backend: SessionBackend
   private readonly workspaceRoot: string
-  private readonly appsRoot: string
   private readonly appBinDir: string
   private readonly tasks: TaskStoreService
   private readonly emitChat: (event: ChatEvent) => void
@@ -155,7 +151,6 @@ export class ConversationManager {
     this.proposals = options.proposals
     this.backend = options.backend
     this.workspaceRoot = options.workspaceRoot
-    this.appsRoot = options.appsRoot
     this.appBinDir = options.appBinDir
     this.tasks = options.tasks
     this.emitChat = options.emitChat
@@ -480,10 +475,8 @@ export class ConversationManager {
   cancelPendingFor(conversationId: string): void {
     const reason =
       conversationId === MAIN_CONVERSATION_ID
-        ? '用户取消了 Main bot 的生成，变更未生效。'
-        : conversationId === APP_DEV_CONVERSATION_ID
-          ? '用户取消了「应用开发」bot 的生成，变更未生效。'
-          : '用户取消了这次生成，变更未生效。'
+        ? '用户取消了系统管家的生成，变更未生效。'
+        : '用户取消了这次生成，变更未生效。'
     this.proposals.cancelForConversation(conversationId, reason)
   }
 
@@ -1244,7 +1237,6 @@ export class ConversationManager {
   private botIdForConversation(conversationId: string): string | null {
     const base = this.repo.getSnapshotBase()
     if (conversationId === MAIN_CONVERSATION_ID) return base.mainBot.id
-    if (conversationId === APP_DEV_CONVERSATION_ID) return base.appDevBot.id
     if (conversationId.startsWith('chief:')) {
       const organizationId = conversationId.slice('chief:'.length)
       return (
@@ -1329,56 +1321,6 @@ export class ConversationManager {
 
     if (isTaskConversationId(conversationId)) {
       return this.createTaskService(conversationId)
-    }
-
-    if (conversationId === APP_DEV_CONVERSATION_ID) {
-      const appDevBot = this.repo.getSnapshotBase().appDevBot
-      // 计算机工具工作区就是受控应用根目录，便于写清单、入口脚本并自测。
-      const workspaceDir = this.appsRoot
-      const sessionDir = join(this.workspaceRoot, 'app-dev', 'sessions')
-      await mkdir(workspaceDir, { recursive: true })
-      await mkdir(sessionDir, { recursive: true })
-      const persisted = this.bindDurableConversation(conversationId, 'app_dev', null)
-      const apps = this.appCatalog.listForBot(appDevBot.id)
-      const role = agentRoleForBot(appDevBot)
-      const identity: AgentIdentity = {
-        botId: appDevBot.id,
-        botName: appDevBot.name,
-        role,
-        organizationId: null,
-        conversationId,
-        taskId: null,
-        dispatcherKind: null
-      }
-      const { tools, toolNames } = await this.toolsForRole(
-        role,
-        workspaceDir,
-        'readwrite',
-        identity
-      )
-      const service = new ConversationService({
-        conversationId,
-        kind: 'app_dev',
-        subjectName: appDevBot.name,
-        subjectTitle: appDevBot.title,
-        organizationId: null,
-        workspaceDir,
-        systemPrompt: buildAppDevSystemPrompt(apps, workspaceDir),
-        backend: this.backend,
-        emit: this.emitChat,
-        customTools: tools,
-        toolNames,
-        sessionDir,
-        persistSession: true,
-        ...persisted,
-        ...this.modelOptionsFor(appDevBot.id),
-        onCancel: () => this.cancelPendingFor(conversationId),
-        onRunSettled: () => this.handleRunSettled(conversationId)
-      })
-      console.log(
-        `[raya:chat] app dev service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${toolNames.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
-      )
-      return service
     }
 
     const organizationId = organizationIdFromConversation(conversationId)
