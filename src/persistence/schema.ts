@@ -10,6 +10,9 @@ import {
 
 export const SCHEMA_VERSION = 3
 
+/** 最小团队只种一次：删光团队后重启不再自动建回。 */
+const SEED_MINIMAL_TEAM_KEY = 'seed.minimal_team.v1'
+
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
   seedIfNeeded(db)
@@ -243,17 +246,22 @@ function createSchema(db: DatabaseSync): void {
 }
 
 function seedIfNeeded(db: DatabaseSync): void {
-  // 只在真正首次初始化（库里还没有任何团队）时种最小团队。
-  // 用户把业务团队删光后重启，不得又自动建回一个。
+  seedMainBot(db)
+  // 最小团队只在真正首次初始化时种一次：用户把业务团队删光后重启，不得又自动建回一个。
+  const seeded = db
+    .prepare('SELECT value FROM app_state WHERE key = ?')
+    .get(SEED_MINIMAL_TEAM_KEY) as { value: string } | undefined
+  if (seeded) return
   const hadAnyOrganization = Boolean(
     db.prepare('SELECT 1 AS found FROM organizations LIMIT 1').get() as
       | { found: number }
       | undefined
   )
-  seedMainBot(db)
-
-  if (hadAnyOrganization) return
-  seedMinimalTeam(db)
+  if (!hadAnyOrganization) seedMinimalTeam(db)
+  db.prepare(
+    `INSERT INTO app_state (key, value) VALUES (?, '1')
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(SEED_MINIMAL_TEAM_KEY)
 }
 
 /** 系统管家：独立 bot，不属于任何团队；存在即保持。 */
