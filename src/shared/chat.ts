@@ -183,6 +183,11 @@ export interface ChatSessionState {
   errorCode: ChatErrorCode | null
   /** 当前使用的模型标识（只读展示，例如 opencode-go/deepseek-v4.1-flash）。 */
   model: string | null
+  /**
+   * 最后一轮调试快照的生成时间；为空表示这个会话还没有发生过可查看的轮次。
+   * 界面只在有值时显示调试按钮，真实内容通过 chat.getDebugSnapshot 按需读取。
+   */
+  debugSnapshotAt: string | null
   /** 最后更新时间（ISO 8601）。 */
   updatedAt: string
 }
@@ -260,5 +265,6 @@ export const EMPTY_CHAT_STATE: ChatSessionState = {
   error: null,
   errorCode: null,
   model: null,
+  debugSnapshotAt: null,
   updatedAt: new Date(0).toISOString()
 }

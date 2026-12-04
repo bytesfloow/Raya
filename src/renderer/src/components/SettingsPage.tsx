@@ -3,9 +3,10 @@ import type { AppAdminView, AppGrantView } from '@shared/apps'
 import type { ModelBlockInfo, ModelSettingsOperation } from '@shared/model-settings'
 import type { ModelCatalogView, ModelSettingsView } from '@shared/model-settings'
 import type { OrganizationSnapshot } from '@shared/organization'
+import type { GeneralSettingsView } from '@shared/general-settings'
 import { decodeModelRef, encodeModelRef, type KeyDraft } from '../lib/model-settings'
 
-type Category = 'providers' | 'models' | 'apps'
+type Category = 'general' | 'providers' | 'models' | 'apps'
 type ProviderView = 'empty' | 'list' | 'add' | 'edit'
 
 interface AddForm {
@@ -23,6 +24,10 @@ interface SettingsPageProps {
   /** 密钥草稿由 App 持有：返回列表、切换分类都不丢，只有「关闭设置」才询问。 */
   keyDrafts: Record<string, KeyDraft>
   keyLeaveOpen: boolean
+  general: GeneralSettingsView | null
+  generalBusy: boolean
+  generalError: string | null
+  onSetDebugMode: (enabled: boolean) => Promise<boolean>
   onKeyDraftChange: (providerId: string, text: string | null) => void
   onApplyOperation: (operation: ModelSettingsOperation) => Promise<boolean>
   onCheckBlock: (
@@ -88,6 +93,10 @@ export function SettingsPage({
   error,
   keyDrafts,
   keyLeaveOpen,
+  general,
+  generalBusy,
+  generalError,
+  onSetDebugMode,
   onKeyDraftChange,
   onApplyOperation,
   onCheckBlock,
@@ -427,24 +436,19 @@ export function SettingsPage({
     await apply({ kind: 'set_override', botId, ref: decodeModelRef(value) })
   }
 
-  if (!ready(catalog, settings)) {
-    return (
-      <div className="settings-loading" data-settings-loading>
-        <h2>正在读取供应商与模型…</h2>
-        <p>正在从本机 PI 读取已支持的提供商与模型目录，不会修改任何 PI 配置。</p>
-        {error ? <p className="settings-error">{error}</p> : null}
-      </div>
-    )
-  }
-
+  const modelReady = ready(catalog, settings)
   const baseView =
-    category === 'apps'
-      ? 'apps'
-      : category === 'models'
-        ? candidates.some((item) => item.available)
-          ? 'models'
-          : 'models-empty'
-        : `providers-${providerView}`
+    category === 'general'
+      ? 'general'
+      : category === 'apps'
+        ? 'apps'
+        : !modelReady
+          ? 'loading'
+          : category === 'models'
+            ? candidates.some((item) => item.available)
+              ? 'models'
+              : 'models-empty'
+            : `providers-${providerView}`
 
   // 内置系统命令也是已安装的应用：展示、不可删除。
   const builtinApps = apps?.filter((app) => app.kind === 'builtin') ?? []
@@ -453,6 +457,15 @@ export function SettingsPage({
   return (
     <div className="settings-page" data-settings-page>
       <nav className="settings-nav" aria-label="设置分类" data-settings-nav>
+        <button
+          type="button"
+          className={`settings-cat${category === 'general' ? ' active' : ''}`}
+          aria-current={category === 'general' ? 'page' : undefined}
+          data-settings-cat="general"
+          onClick={() => switchCategory('general')}
+        >
+          通用
+        </button>
         <button
           type="button"
           className={`settings-cat${category === 'providers' ? ' active' : ''}`}
@@ -485,10 +498,72 @@ export function SettingsPage({
 
       <div className="settings-main">
         <div className="settings-content">
-          {error ? (
+          {category === 'general' && generalError ? (
+            <p className="settings-error" role="status" data-general-error>
+              {generalError}
+            </p>
+          ) : null}
+          {(category === 'providers' || category === 'models') && error ? (
             <p className="settings-error" role="status" data-settings-error>
               {error}
             </p>
+          ) : null}
+
+          {baseView === 'general' ? (
+            <section className="settings-view" data-settings-view="general">
+              <div className="settings-inner">
+                <h2>通用</h2>
+                <p className="settings-lead">
+                  所有会话共用的基础设置。这里的改动会立即生效，不需要确认卡片。
+                </p>
+                <div className="set-section">
+                  <div className="setting-toggle-row">
+                    <div className="setting-toggle-copy">
+                      <h3 className="setting-toggle-title">
+                        调试模式
+                        <span
+                          className="setting-info"
+                          tabIndex={0}
+                          aria-label="调试模式说明"
+                          aria-describedby="debug-mode-help"
+                        >
+                          i
+                          <span
+                            className="setting-info-tip"
+                            id="debug-mode-help"
+                            role="tooltip"
+                          >
+                            开启后，主对话、团队 Chief、任务会话以及只读任务会话弹窗会显示调试按钮，可查看当前会话最后一轮实际使用的系统提示词和工具定义。
+                            关闭期间仍会保留最近一轮快照，重新开启即可查看。
+                          </span>
+                        </span>
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={general?.debugMode === true}
+                      aria-label="调试模式"
+                      className={`switch${general?.debugMode ? ' is-on' : ''}`}
+                      data-settings-debug-toggle
+                      disabled={generalBusy || general === null}
+                      onClick={() => void onSetDebugMode(!(general?.debugMode === true))}
+                    >
+                      <span className="switch-knob" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : null}
+
+          {baseView === 'loading' ? (
+            <section className="settings-view" data-settings-view="loading">
+              <div className="settings-loading" data-settings-loading>
+                <h2>正在读取供应商与模型…</h2>
+                <p>正在从本机 PI 读取已支持的提供商与模型目录，不会修改任何 PI 配置。</p>
+              </div>
+            </section>
           ) : null}
 
           {baseView === 'providers-empty' ? (

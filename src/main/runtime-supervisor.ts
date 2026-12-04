@@ -7,6 +7,8 @@ import type {
 } from '../shared/ipc'
 import type { ChatEvent, ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from '../shared/chat'
 import { cloneChatMessage } from '../shared/chat'
+import type { ChatDebugSnapshot } from '../shared/debug'
+import type { GeneralSettingsView } from '../shared/general-settings'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
@@ -449,6 +451,36 @@ export class RuntimeSupervisor {
     } catch (error) {
       console.error('[raya:main] discard ui proposal failed', error)
     }
+  }
+
+  async getGeneralSettings(): Promise<GeneralSettingsView> {
+    const ack = await this.request<SettingsAckMessage>(
+      { type: 'settings-get-general', requestId: randomUUID() },
+      '读取通用设置',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.general) throw new Error(ack.error ?? '读取通用设置失败。')
+    return { ...ack.general }
+  }
+
+  async setDebugMode(debugMode: boolean): Promise<GeneralSettingsView> {
+    const ack = await this.request<SettingsAckMessage>(
+      { type: 'settings-set-debug-mode', requestId: randomUUID(), debugMode },
+      '保存调试模式',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.general) throw new Error(ack.error ?? '保存调试模式失败。')
+    return { ...ack.general }
+  }
+
+  async getDebugSnapshot(conversationId: string): Promise<ChatDebugSnapshot | null> {
+    const ack = await this.request<ChatAckMessage>(
+      { type: 'chat-get-debug-snapshot', requestId: randomUUID(), conversationId },
+      '读取会话调试信息',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok) throw new Error(ack.error ?? '读取会话调试信息失败。')
+    return ack.debugSnapshot ?? null
   }
 
   async getModelCatalog(): Promise<ModelCatalogView> {

@@ -17,6 +17,7 @@ import type {
   ChatSessionState,
   TaskConversationView
 } from '../../shared/chat'
+import type { ChatDebugSnapshot } from '../../shared/debug'
 import { EMPTY_CHAT_STATE, MAIN_CONVERSATION_ID, chiefConversationId, encodeSystemNotice, encodeTaskNotice, isTaskConversationId, organizationIdFromConversation, taskIdFromConversation } from '../../shared/chat'
 import type {
   ArchiveDetail,
@@ -48,6 +49,7 @@ import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
 import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
 import type { ArchiveResult, TaskStoreService } from '../tasks/store'
 import type { ModelSettingsService } from '../settings/model-settings'
+import { ChatDebugSnapshotStore } from './debug-snapshots'
 
 interface ConversationManagerOptions {
   repo: OrganizationRepository
@@ -143,6 +145,7 @@ export class ConversationManager {
   private readonly services = new Map<string, ConversationService>()
   private readonly creating = new Map<string, Promise<ConversationService>>()
   private readonly appCatalog: AppCatalogService
+  private readonly debugSnapshots: ChatDebugSnapshotStore
   /** 因正在生成而推迟的会话重建；每个会话只保留最新的一次。 */
   private readonly deferredRebuilds = new Map<string, DeferredSessionRebuild>()
 
@@ -157,6 +160,7 @@ export class ConversationManager {
     this.modelSettings = options.modelSettings
     this.customApps = options.customApps
     this.appCatalog = new AppCatalogService(this.repo, this.customApps)
+    this.debugSnapshots = new ChatDebugSnapshotStore(this.repo)
   }
 
   async getState(conversationId: string): Promise<ChatSessionState> {
@@ -167,6 +171,57 @@ export class ConversationManager {
       if (fresh) service.updateTaskState(fresh)
     }
     return service.getState()
+  }
+
+  /**
+   * 读取一个会话最后一轮实际使用的系统提示词与工具快照。
+   * 只读，不创建会话、不触发模型。
+   *
+   * 用户直达任务按原有权限；只读任务弹窗允许查看 Chief 可见任务的历史快照，
+   * 与 getChiefTaskConversation 的可见范围保持一致。
+   */
+  getDebugSnapshot(conversationId: string): ChatDebugSnapshot | null {
+    this.assertDebugSnapshotAccess(conversationId)
+    const snapshot = this.debugSnapshots.get(conversationId)
+    if (!snapshot || snapshot.apps) return snapshot
+    // 早期快照还没有 apps 字段：按当前 bot 的应用目录补齐，避免调试页显示为空。
+    const botId = this.botIdForConversation(conversationId)
+    if (!botId) return snapshot
+    return { ...snapshot, apps: this.appCatalog.listForBot(botId) }
+  }
+
+  private assertDebugSnapshotAccess(conversationId: string): void {
+    if (conversationId === MAIN_CONVERSATION_ID) return
+
+    const organizationId = organizationIdFromConversation(conversationId)
+    if (organizationId) {
+      if (!this.repo.getOrganization(organizationId)) {
+        throw new Error('该会话所属的团队不存在。')
+      }
+      return
+    }
+
+    if (!isTaskConversationId(conversationId)) {
+      throw new Error('无法识别的会话标识。')
+    }
+
+    const task = this.tasks.getTaskByConversation(conversationId)
+    if (!task) throw new Error('任务会话不存在。')
+    if (task.dispatcherKind === 'user') return
+
+    const organization = this.repo.getOrganization(task.organizationId)
+    const chief = organization?.bots.find((bot) => bot.isChief)
+    if (!organization || !chief) throw chiefWorkspaceAccessError('no_chief')
+    if (
+      !isTaskVisibleToChief({
+        task,
+        organizationId: task.organizationId,
+        chiefBotId: chief.id,
+        reportedToChiefTaskIds: this.reportedToChiefTaskIds(task.organizationId)
+      })
+    ) {
+      throw chiefWorkspaceAccessError('not_visible')
+    }
   }
 
   /**
@@ -392,6 +447,7 @@ export class ConversationManager {
   private async discardSessionsOfVanishedSubjects(): Promise<void> {
     for (const [conversationId, service] of Array.from(this.services.entries())) {
       if (!conversationSubjectVanished(this.repo, conversationId)) continue
+      this.debugSnapshots.delete(conversationId)
       await this.rebuildSession(conversationId, service, null, '目标团队或任务已删除，会话已丢弃。')
     }
   }
@@ -566,6 +622,7 @@ export class ConversationManager {
     if (task.sessionFile) {
       await unlink(task.sessionFile).catch(() => undefined)
     }
+    this.debugSnapshots.delete(task.conversationId)
     this.tasks.deleteTask(taskId)
   }
 
@@ -616,7 +673,8 @@ export class ConversationManager {
       statusText: '只读会话',
       messages: this.tasks.listMessages(task.id).map((message) => ({ ...message })),
       taskTitle: task.title,
-      dispatcherName: chief?.name ?? task.dispatcherName
+      dispatcherName: chief?.name ?? task.dispatcherName,
+      debugSnapshotAt: this.debugSnapshots.getCapturedAt(task.conversationId)
     }
   }
 
@@ -1319,6 +1377,9 @@ export class ConversationManager {
         persistSession: true,
         ...persisted,
         ...this.modelOptionsFor(mainBot.id),
+        initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
+        debugApps: apps,
+        onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
         onCancel: () => this.cancelPendingFor(conversationId),
         onRunSettled: () => this.handleRunSettled(conversationId)
       })
@@ -1382,6 +1443,9 @@ export class ConversationManager {
       persistSession: true,
       ...persisted,
       ...this.modelOptionsFor(chief.id),
+      initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
+      debugApps: apps,
+      onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
       onCancel: () => this.cancelPendingFor(conversationId),
       onRunSettled: () => this.handleRunSettled(conversationId)
     })
@@ -1432,6 +1496,7 @@ export class ConversationManager {
         this.proposals.clearForConversation(conversationId)
         this.repo.clearConversationMessages(conversationId)
         this.repo.setConversationSessionFile(conversationId, null)
+        this.debugSnapshots.delete(conversationId)
       }
     }
   }
@@ -1497,6 +1562,9 @@ export class ConversationManager {
       sessionDir,
       persistSession: true,
       ...this.modelOptionsFor(executor.id),
+      initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
+      debugApps: apps,
+      onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
       onSessionFile: (sessionFile: string | null) => {
         if (sessionFile) this.tasks.setSessionFile(task.id, sessionFile)
       },

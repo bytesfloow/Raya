@@ -14,6 +14,7 @@ import { formatDayLabel } from '../lib/format'
 import { MarkdownBody } from '../lib/markdown'
 import { proposalsForConversation, sortTimeline } from '../lib/timeline-order'
 import { ProposalCard } from './ProposalCard'
+import { SessionDebugDialog } from './SessionDebugDialog'
 
 interface ChatPanelProps {
   conversationId: string
@@ -37,6 +38,8 @@ interface ChatPanelProps {
   onDeleteTask: (task: TaskView) => void
   archiveLoadingId: string | null
   onOpenTaskConversation: (taskId: string) => void
+  /** 通用设置里的调试模式；只在有最后一轮快照时显示入口。 */
+  debugMode: boolean
   /** 从空状态入口进入系统管家时预填的一句话。 */
   prefillDraft?: string | null
   /** 预填只消费一次：写进输入框后立刻清掉，避免重挂载时把已删除的文字塞回来。 */
@@ -221,6 +224,7 @@ export function ChatPanel({
   onDeleteTask,
   archiveLoadingId,
   onOpenTaskConversation,
+  debugMode,
   prefillDraft = null,
   onPrefillConsumed,
   uncreated = null
@@ -241,6 +245,7 @@ export function ChatPanel({
   const [commandError, setCommandError] = useState<string | null>(null)
   // 会话状态还没到达（首次进入或切换会话）时只渲染占位，不展示空态。
   const [loaded, setLoaded] = useState(false)
+  const [debugOpen, setDebugOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const activeRef = useRef(true)
@@ -641,9 +646,10 @@ export function ChatPanel({
         : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (
-    <div
-      className="main"
-      data-chat-phase={displayPhase}
+    <>
+      <div
+        className="main"
+        data-chat-phase={displayPhase}
       data-chat-loading={showLoading ? 'true' : 'false'}
       data-chat-sending={sending ? 'true' : 'false'}
       data-conversation-id={conversationId}
@@ -666,6 +672,17 @@ export function ChatPanel({
           <div className="sub">{headerSub}</div>
         </div>
         <div className="grow" />
+        {debugMode && session.debugSnapshotAt ? (
+          <button
+            type="button"
+            className="ghost-btn"
+            data-debug-open
+            title="查看最后一轮的系统提示词与工具定义"
+            onClick={() => setDebugOpen(true)}
+          >
+            调试
+          </button>
+        ) : null}
         {isTask && task?.canArchiveByUser ? (
           <button
             type="button"
@@ -965,6 +982,13 @@ export function ChatPanel({
           </div>
         </div>
       </div>
-    </div>
+      </div>
+      {debugOpen ? (
+        <SessionDebugDialog
+          conversationId={conversationId}
+          onClose={() => setDebugOpen(false)}
+        />
+      ) : null}
+    </>
   )
 }

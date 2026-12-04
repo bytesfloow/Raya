@@ -16,6 +16,7 @@ import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { MessagePortMain } from 'electron'
 import type { ChatEvent, ChatSessionState } from '../shared/chat'
+import type { ChatDebugSnapshot } from '../shared/debug'
 import type { OrganizationSnapshot } from '../shared/organization'
 import { DRIVER, type OrganizationRepository } from '../persistence'
 import {
@@ -45,6 +46,7 @@ import {
 import { startAcceptFixtures } from './accept-fixtures'
 import { createTaskStoreService, type TaskStoreService } from './tasks/store'
 import { ModelSettingsService } from './settings/model-settings'
+import { readGeneralSettings, writeDebugMode } from './settings/general-settings'
 import { CustomAppService } from './apps/custom'
 import { deleteCustomApp, listAppAdminViews } from './apps/service'
 import {
@@ -213,9 +215,17 @@ function postChatAck(
   requestId: string,
   ok: boolean,
   state?: ChatSessionState,
-  error?: string
+  error?: string,
+  debugSnapshot?: ChatDebugSnapshot | null
 ): void {
-  const message: ChatAckMessage = { type: 'chat-ack', requestId, ok, state, error }
+  const message: ChatAckMessage = {
+    type: 'chat-ack',
+    requestId,
+    ok,
+    state,
+    error,
+    ...(debugSnapshot !== undefined ? { debugSnapshot } : {})
+  }
   post(message)
 }
 
@@ -478,6 +488,17 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       return
     }
 
+    case 'chat-get-debug-snapshot': {
+      try {
+        const snapshot = requireManager().getDebugSnapshot(message.conversationId)
+        postChatAck(message.requestId, true, undefined, undefined, snapshot)
+      } catch (error) {
+        console.error('[raya:chat] read debug snapshot failed', error)
+        postChatAck(message.requestId, false, undefined, errorText(error))
+      }
+      return
+    }
+
     case 'org-get-snapshot': {
       try {
         postOrgAck(message.requestId, true, undefined, buildSnapshot())
@@ -675,6 +696,32 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
         postSettingsAck(message.requestId, true, { catalog: modelSettings.getCatalog() })
       } catch (error) {
         console.error('[raya:settings] get catalog failed', error)
+        postSettingsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'settings-get-general': {
+      try {
+        const activeRepo = requireRepo()
+        postSettingsAck(message.requestId, true, {
+          general: readGeneralSettings(activeRepo)
+        })
+      } catch (error) {
+        console.error('[raya:settings] get general settings failed', error)
+        postSettingsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'settings-set-debug-mode': {
+      try {
+        if (typeof message.debugMode !== 'boolean') throw new Error('调试模式开关无效。')
+        const activeRepo = requireRepo()
+        const general = writeDebugMode(activeRepo, message.debugMode)
+        postSettingsAck(message.requestId, true, { general })
+      } catch (error) {
+        console.error('[raya:settings] set debug mode failed', error)
         postSettingsAck(message.requestId, false, { error: errorText(error) })
       }
       return

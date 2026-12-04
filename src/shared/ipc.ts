@@ -3,6 +3,8 @@
  * 只放可序列化的 DTO 和频道常量，避免把 Electron / Node 类型泄漏进 renderer。
  */
 import type { ChatEvent, ChatSessionPreview, ChatSessionState, TaskConversationView } from './chat'
+import type { ChatDebugSnapshot } from './debug'
+import type { GeneralSettingsView } from './general-settings'
 import type {
   ArchiveDetail,
   ArchiveView,
@@ -39,6 +41,7 @@ export const IPC_CHANNELS = {
   chatSend: 'chat:send',
   chatCancel: 'chat:cancel',
   chatNew: 'chat:new',
+  chatGetDebugSnapshot: 'chat:get-debug-snapshot',
   chatEvent: 'chat:event',
   orgGetSnapshot: 'org:get-snapshot',
   orgSetCurrent: 'org:set-current',
@@ -53,6 +56,8 @@ export const IPC_CHANNELS = {
   taskListWorkspace: 'task:list-workspace',
   taskReadWorkspaceFile: 'task:read-workspace-file',
   taskGetConversation: 'task:get-conversation',
+  settingsGetGeneral: 'settings:get-general',
+  settingsSetDebugMode: 'settings:set-debug-mode',
   settingsGetCatalog: 'settings:get-catalog',
   settingsGetModel: 'settings:get-model',
   settingsApplyOperation: 'settings:apply-operation',
@@ -115,6 +120,8 @@ export interface RayaApi {
     send: (conversationId: string, text: string) => Promise<ChatSessionState>
     cancel: (conversationId: string) => Promise<ChatSessionState>
     newConversation: (conversationId: string) => Promise<ChatSessionState>
+    /** 读取最后一轮实际生效的系统提示词与工具定义；没有快照时返回 null。 */
+    getDebugSnapshot: (conversationId: string) => Promise<ChatDebugSnapshot | null>
     onEvent: (listener: (event: ChatEvent) => void) => () => void
   }
   org: {
@@ -146,6 +153,10 @@ export interface RayaApi {
     ) => Promise<TaskConversationView>
   }
   settings: {
+    /** 通用设置（目前只有调试模式），不依赖模型目录。 */
+    getGeneral: () => Promise<GeneralSettingsView>
+    /** 打开 / 关闭调试模式；立即持久化。 */
+    setDebugMode: (enabled: boolean) => Promise<GeneralSettingsView>
     /** 本机 PI 支持的提供商 / 模型目录，只读。 */
     getCatalog: () => Promise<ModelCatalogView>
     /** 当前模型设置、已绑定供应商与候选，绝不含密钥。 */

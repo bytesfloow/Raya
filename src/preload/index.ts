@@ -42,6 +42,10 @@ const api: RayaApi = {
       ipcRenderer.invoke(IPC_CHANNELS.chatCancel, conversationId) as Promise<ChatSessionState>,
     newConversation: (conversationId) =>
       ipcRenderer.invoke(IPC_CHANNELS.chatNew, conversationId) as Promise<ChatSessionState>,
+    getDebugSnapshot: (conversationId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.chatGetDebugSnapshot, conversationId) as Promise<
+        import('../shared/debug').ChatDebugSnapshot | null
+      >,
     onEvent: (listener) => {
       const handler = (_event: IpcRendererEvent, event: ChatEvent): void => {
         listener(event)
@@ -117,6 +121,14 @@ const api: RayaApi = {
       ) as Promise<import('../shared/chat').TaskConversationView>
   },
   settings: {
+    getGeneral: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsGetGeneral) as Promise<
+        import('../shared/general-settings').GeneralSettingsView
+      >,
+    setDebugMode: (enabled) =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsSetDebugMode, enabled) as Promise<
+        import('../shared/general-settings').GeneralSettingsView
+      >,
     getCatalog: () =>
       ipcRenderer.invoke(IPC_CHANNELS.settingsGetCatalog) as Promise<
         import('../shared/model-settings').ModelCatalogView

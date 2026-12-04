@@ -14,3 +14,8 @@ export function setAppStateValue(db: DatabaseSync, key: string, value: string): 
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
   ).run(key, value)
 }
+
+/** 删除一个键值；不存在时静默成功。 */
+export function deleteAppStateValue(db: DatabaseSync, key: string): void {
+  db.prepare('DELETE FROM app_state WHERE key = ?').run(key)
+}

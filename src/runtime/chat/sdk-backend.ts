@@ -10,11 +10,13 @@
  * AGENTS.md、用户扩展等无关内容带进会话。
  */
 import type { AgentSession, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { DebugToolDefinition } from '../../shared/debug'
 import type {
   AgentSessionHandle,
   SessionBackend,
   SessionBackendEvent,
-  SessionCreateOptions
+  SessionCreateOptions,
+  SessionDebugInfo
 } from './backend'
 import { ProviderFailure } from './errors'
 import {
@@ -23,6 +25,48 @@ import {
   toolLabel,
   toolOutputText
 } from './tool-summary'
+
+/** 只保留可 JSON 序列化的普通对象，避免把 TypeBox 内部符号或函数带进快照。 */
+function plainJson<T>(value: T, fallback: T): T {
+  try {
+    return JSON.parse(JSON.stringify(value)) as T
+  } catch {
+    return fallback
+  }
+}
+
+/**
+ * 把 SDK 的 ToolInfo / ToolDefinition 收敛成调试 DTO。
+ * 只取当前激活的工具；未激活的内置工具不会出现在这里。
+ */
+function debugTools(session: AgentSession): DebugToolDefinition[] {
+  const activeNames = new Set(session.getActiveToolNames())
+  return session
+    .getAllTools()
+    .filter((info) => activeNames.has(info.name))
+    .map((info) => {
+      const definition = session.getToolDefinition(info.name)
+      const annotations = info.annotations ?? definition?.annotations
+      const promptGuidelines = info.promptGuidelines ?? definition?.promptGuidelines
+      const outputSchema = definition?.outputSchema
+      return {
+        name: info.name,
+        label: definition?.label ?? info.name,
+        description: info.description ?? definition?.description ?? '',
+        parameters: plainJson(
+          (definition?.parameters ?? info.parameters ?? {}) as Record<string, unknown>,
+          {}
+        ),
+        ...(annotations
+          ? { annotations: plainJson(annotations as Record<string, unknown>, {}) }
+          : {}),
+        ...(promptGuidelines ? { promptGuidelines: [...promptGuidelines] } : {}),
+        ...(outputSchema
+          ? { outputSchema: plainJson(outputSchema as Record<string, unknown>, {}) }
+          : {})
+      }
+    })
+}
 
 const TOOL_STATUS_TEXT: Record<string, string> = {
   shell: '正在执行命令…',
@@ -349,6 +393,14 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
 
   get sessionFile(): string | null {
     return this.session.sessionFile ?? null
+  }
+
+  debugInfo(): SessionDebugInfo {
+    return {
+      systemPrompt: this.session.systemPrompt,
+      tools: debugTools(this.session),
+      model: this.modelLabel
+    }
   }
 
   async send(text: string): Promise<string | undefined> {

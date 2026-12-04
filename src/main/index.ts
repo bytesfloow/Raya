@@ -154,6 +154,11 @@ function requireString(value: unknown, name: string): string {
   return value
 }
 
+function requireBoolean(value: unknown, name: string): boolean {
+  if (typeof value !== 'boolean') throw new Error(`${name}无效：需要一个布尔值。`)
+  return value
+}
+
 function optionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
@@ -231,6 +236,12 @@ function requireProposalPayload(value: unknown): ProposalPayload {
 function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.runtimeGetHealth, () => requireSupervisor().getHealth())
   ipcMain.handle(IPC_CHANNELS.runtimeCheckHealth, () => requireSupervisor().checkHealth())
+  ipcMain.handle(IPC_CHANNELS.settingsGetGeneral, () =>
+    requireSupervisor().getGeneralSettings()
+  )
+  ipcMain.handle(IPC_CHANNELS.settingsSetDebugMode, (_event, enabled: unknown) =>
+    requireSupervisor().setDebugMode(requireBoolean(enabled, '调试模式开关'))
+  )
   ipcMain.handle(IPC_CHANNELS.settingsGetCatalog, () => requireSupervisor().getModelCatalog())
   ipcMain.handle(IPC_CHANNELS.settingsGetModel, () => requireSupervisor().getModelSettings())
   ipcMain.handle(IPC_CHANNELS.settingsApplyOperation, (_event, operation: unknown) =>
@@ -289,6 +300,9 @@ function registerIpcHandlers(): void {
   )
   ipcMain.handle(IPC_CHANNELS.chatNew, (_event, conversationId: unknown) =>
     requireSupervisor().newChatConversation(requireString(conversationId, '会话标识'))
+  )
+  ipcMain.handle(IPC_CHANNELS.chatGetDebugSnapshot, (_event, conversationId: unknown) =>
+    requireSupervisor().getDebugSnapshot(requireString(conversationId, '会话标识'))
   )
 
   ipcMain.handle(IPC_CHANNELS.orgGetSnapshot, () => requireSupervisor().getOrganizationSnapshot())

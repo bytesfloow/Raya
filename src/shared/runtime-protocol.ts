@@ -29,14 +29,14 @@ import type {
   ModelSettingsView
 } from './model-settings'
 import type { AppAdminView, DeleteAppResult } from './apps'
+import type { GeneralSettingsView } from './general-settings'
+import type { ChatDebugSnapshot } from './debug'
 
 /**
- * 8：会话事件新增 reasoning（思考流）与 tool（工具调用）两种；ChatMessage 新增
- * 可选 reasoning / tools。新增都是加字段 / 加消息类型，旧运行时下发的状态仍可消费；
- * 提升版本只是让「新主进程 + 旧 runtime 进程」在握手时就报版本不匹配，
- * 而不是静默丢掉思考与工具行。
+ * 9：新增通用设置（调试模式）与会话最后一轮调试快照读取。
+ * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免调试入口拿不到数据。
  */
-export const RUNTIME_PROTOCOL_VERSION = 8
+export const RUNTIME_PROTOCOL_VERSION = 9
 
 export interface PingRequest {
   type: 'ping'
@@ -106,6 +106,13 @@ export interface ChatCancelRequest {
 
 export interface ChatNewRequest {
   type: 'chat-new'
+  requestId: string
+  conversationId: string
+}
+
+/** 读取会话最后一轮的调试快照；没有快照时返回 null。 */
+export interface ChatGetDebugSnapshotRequest {
+  type: 'chat-get-debug-snapshot'
   requestId: string
   conversationId: string
 }
@@ -196,6 +203,18 @@ export interface TaskGetConversationRequest {
   taskId: string
 }
 
+/** 通用设置：与模型目录无关，模型读取失败时也要能打开。 */
+export interface SettingsGetGeneralRequest {
+  type: 'settings-get-general'
+  requestId: string
+}
+
+export interface SettingsSetDebugModeRequest {
+  type: 'settings-set-debug-mode'
+  requestId: string
+  debugMode: boolean
+}
+
 /** 设置页只读读取本机 PI 模型目录 / 当前设置，绝不返回密钥明文。 */
 export interface SettingsGetCatalogRequest {
   type: 'settings-get-catalog'
@@ -270,6 +289,7 @@ export type MainToRuntimeMessage =
   | ChatSendRequest
   | ChatCancelRequest
   | ChatNewRequest
+  | ChatGetDebugSnapshotRequest
   | OrgGetSnapshotRequest
   | OrgSetCurrentRequest
   | OrgConfirmProposalRequest
@@ -283,6 +303,8 @@ export type MainToRuntimeMessage =
   | TaskListWorkspaceRequest
   | TaskReadWorkspaceFileRequest
   | TaskGetConversationRequest
+  | SettingsGetGeneralRequest
+  | SettingsSetDebugModeRequest
   | SettingsGetCatalogRequest
   | SettingsGetModelRequest
   | SettingsApplyOperationRequest
@@ -321,13 +343,15 @@ export interface ChatToolMessage {
   tool: ChatToolCall
 }
 
-/** 对 chat-get-state / chat-send / chat-cancel / chat-new / chat-set-active 的统一应答。 */
+/** 对 chat-* 请求的统一应答。 */
 export interface ChatAckMessage {
   type: 'chat-ack'
   requestId: string
   ok: boolean
   error?: string
   state?: ChatSessionState
+  /** chat-get-debug-snapshot 的结果；没有可查看轮次时为 null。 */
+  debugSnapshot?: ChatDebugSnapshot | null
 }
 
 /** 批量预览应答：只有一行摘要，载荷远小于完整会话状态。 */
@@ -378,6 +402,8 @@ export interface SettingsAckMessage {
   error?: string
   catalog?: ModelCatalogView
   settings?: ModelSettingsView
+  /** 通用设置（调试模式等）。 */
+  general?: GeneralSettingsView
   blocked?: ModelBlockInfo | null
 }
 

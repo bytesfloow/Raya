@@ -1,17 +1,22 @@
-import { useEffect, type JSX } from 'react'
+import { useEffect, useState, type JSX } from 'react'
 import type { ChatMessage, TaskConversationView } from '@shared/chat'
 import { MarkdownBody } from '../lib/markdown'
+import { SessionDebugDialog } from './SessionDebugDialog'
 
 interface TaskConversationModalProps {
   conversation: TaskConversationView
+  debugMode: boolean
   onClose: () => void
 }
 
 /** Chief 系统消息点开后的只读会话：没有输入框，不能在这里发消息。 */
 export function TaskConversationModal({
   conversation,
+  debugMode,
   onClose
 }: TaskConversationModalProps): JSX.Element {
+  const [debugOpen, setDebugOpen] = useState(false)
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') onClose()
@@ -69,9 +74,10 @@ export function TaskConversationModal({
   }
 
   return (
-    <div
-      className="conversation-backdrop"
-      data-task-conversation-backdrop
+    <>
+      <div
+        className="conversation-backdrop"
+        data-task-conversation-backdrop
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
@@ -93,6 +99,17 @@ export function TaskConversationModal({
               {conversation.dispatcherName} → {conversation.subjectName}
             </div>
           </div>
+          {debugMode && conversation.debugSnapshotAt ? (
+            <button
+              type="button"
+              className="ghost-btn"
+              data-task-debug-open
+              title="查看最后一轮的系统提示词与工具定义"
+              onClick={() => setDebugOpen(true)}
+            >
+              调试
+            </button>
+          ) : null}
           <button
             type="button"
             className="ghost-btn"
@@ -120,6 +137,13 @@ export function TaskConversationModal({
           </button>
         </footer>
       </section>
-    </div>
+      </div>
+      {debugOpen ? (
+        <SessionDebugDialog
+          conversationId={conversation.conversationId}
+          onClose={() => setDebugOpen(false)}
+        />
+      ) : null}
+    </>
   )
 }

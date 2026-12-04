@@ -7,6 +7,7 @@
  * 新增一个实现同一接口的 RpcSessionBackend 即可，界面与 IPC 协议不用改。
  */
 import type { ChatToolCall } from '../../shared/chat'
+import type { DebugToolDefinition } from '../../shared/debug'
 
 export type SessionBackendEvent =
   | { type: 'delta'; delta: string }
@@ -42,6 +43,13 @@ export interface SessionCreateOptions {
   modelRuntime?: unknown
 }
 
+/** 当前会话实际生效的系统提示词与激活工具；用于调试查看。 */
+export interface SessionDebugInfo {
+  systemPrompt: string
+  tools: DebugToolDefinition[]
+  model: string | null
+}
+
 export interface AgentSessionHandle {
   /** 后端会话 ID，用于界面与日志关联。 */
   readonly id: string
@@ -49,6 +57,8 @@ export interface AgentSessionHandle {
   readonly modelLabel: string | null
   /** PI 会话 JSONL 文件；内存会话为 null。 */
   readonly sessionFile: string | null
+  /** 读取当前实际生效的系统提示词与激活工具；后端不支持时为空。 */
+  debugInfo?(): SessionDebugInfo
   /** 发送一条用户消息，返回最终 assistant 文本（若后端提供）。 */
   send(text: string): Promise<string | undefined>
   /** 取消当前生成，并等待会话回到空闲。 */

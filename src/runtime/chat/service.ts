@@ -23,8 +23,15 @@ import {
   type ChatSessionState,
   type ChatToolCall
 } from '../../shared/chat'
+import type { AppCatalogEntry } from '../../shared/apps'
 import type { TaskRecord } from '../../shared/organization'
-import type { AgentSessionHandle, SessionBackend, SessionBackendEvent } from './backend'
+import type { ChatDebugSnapshot, DebugToolDefinition } from '../../shared/debug'
+import type {
+  AgentSessionHandle,
+  SessionBackend,
+  SessionBackendEvent,
+  SessionDebugInfo
+} from './backend'
 import { EMPTY_REPLY_MESSAGE, classifySessionError, isAbortError } from './errors'
 import { applyToolEvent } from './tool-summary'
 
@@ -77,6 +84,12 @@ export interface ConversationServiceOptions {
   model?: unknown
   /** 叠加 Raya 密钥后的 PI 模型运行时。 */
   modelRuntime?: unknown
+  /** 从持久化恢复的最后一轮调试快照时间；用于应用重启后立即显示按钮。 */
+  initialDebugSnapshotAt?: string | null
+  /** 当前会话装配时该 bot 已启用的应用；写入调试快照。 */
+  debugApps?: AppCatalogEntry[]
+  /** 每轮开始时保存调试快照；返回 true 表示已持久化。 */
+  onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
 }
 
 /**
@@ -88,6 +101,54 @@ function completionTimestamp(placeholder: string): string {
   const placeholderMs = new Date(placeholder).getTime()
   const floor = Number.isFinite(placeholderMs) ? placeholderMs + 1 : now
   return new Date(Math.max(now, floor)).toISOString()
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function plainSchema(value: unknown): Record<string, unknown> {
+  const record = asRecord(value)
+  if (!record) return {}
+  try {
+    return JSON.parse(JSON.stringify(record)) as Record<string, unknown>
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * SDK debugInfo 不可用时的兜底：从会话创建时传入的 customTools 里取
+ * 当前白名单内的工具。只复制结构化字段，不把 execute 等函数带出去。
+ */
+function debugToolsFromRaw(
+  tools: unknown[] | undefined,
+  toolNames: string[] | undefined
+): DebugToolDefinition[] {
+  const active = toolNames ? new Set(toolNames) : null
+  const result: DebugToolDefinition[] = []
+  for (const raw of tools ?? []) {
+    const tool = asRecord(raw)
+    if (!tool || typeof tool.name !== 'string') continue
+    if (active && !active.has(tool.name)) continue
+    const annotations = asRecord(tool.annotations)
+    const outputSchema = asRecord(tool.outputSchema)
+    const promptGuidelines = Array.isArray(tool.promptGuidelines)
+      ? tool.promptGuidelines.filter((item): item is string => typeof item === 'string')
+      : undefined
+    result.push({
+      name: tool.name,
+      label: typeof tool.label === 'string' ? tool.label : tool.name,
+      description: typeof tool.description === 'string' ? tool.description : '',
+      parameters: plainSchema(tool.parameters),
+      ...(annotations ? { annotations: plainSchema(annotations) } : {}),
+      ...(promptGuidelines?.length ? { promptGuidelines } : {}),
+      ...(outputSchema ? { outputSchema: plainSchema(outputSchema) } : {})
+    })
+  }
+  return result
 }
 
 export class ConversationService {
@@ -115,6 +176,8 @@ export class ConversationService {
   private readonly onResetHistory?: () => void
   private readonly model?: unknown
   private readonly modelRuntime?: unknown
+  private readonly debugApps: AppCatalogEntry[]
+  private readonly onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
   private readonly internalQueue: string[] = []
   private draining = false
   private initialMessages: ChatMessage[]
@@ -152,6 +215,8 @@ export class ConversationService {
     this.onResetHistory = options.onResetHistory
     this.model = options.model
     this.modelRuntime = options.modelRuntime
+    this.debugApps = (options.debugApps ?? []).map((app) => ({ ...app }))
+    this.onRoundSnapshot = options.onRoundSnapshot
     this.initialMessages = options.initialMessages ?? []
 
     this.state = {
@@ -169,6 +234,7 @@ export class ConversationService {
       readOnlyReason:
         this.task?.status === 'archived' ? '任务已归档，不能再继续发送消息。' : null,
       statusText: `${this.subjectName} 会话尚未开始`,
+      debugSnapshotAt: options.initialDebugSnapshotAt ?? null,
       messages: this.initialMessages.map((message) => ({ ...message }))
     }
   }
@@ -269,6 +335,47 @@ export class ConversationService {
     }
   }
 
+  /**
+   * 每轮开始前保存一份实际生效的调试快照。
+   *
+   * 必须在 ensureSession 之后调用：SDK 的 systemPrompt / 工具集只有会话建立后
+   * 才是最终生效版本。保存失败不影响本轮对话。
+   */
+  private captureDebugSnapshot(): ChatDebugSnapshot | null {
+    if (!this.onRoundSnapshot) return null
+    const session = this.session
+    if (!session) return null
+
+    let info: SessionDebugInfo | null = null
+    try {
+      info = session.debugInfo?.() ?? null
+    } catch (error) {
+      console.error(
+        `[raya:chat] read live debug info failed conversation=${this.conversationId}`,
+        error
+      )
+    }
+
+    const snapshot: ChatDebugSnapshot = {
+      conversationId: this.conversationId,
+      capturedAt: new Date().toISOString(),
+      model: info?.model ?? this.state.model ?? null,
+      systemPrompt: info?.systemPrompt ?? this.systemPrompt,
+      tools: info?.tools ?? debugToolsFromRaw(this.customTools, this.toolNames),
+      apps: this.debugApps.map((app) => ({ ...app }))
+    }
+
+    try {
+      return this.onRoundSnapshot(snapshot) ? snapshot : null
+    } catch (error) {
+      console.error(
+        `[raya:chat] capture debug snapshot failed conversation=${this.conversationId}`,
+        error
+      )
+      return null
+    }
+  }
+
   /** 启动一次生成，立即返回（真正的生成在后台进行，结果通过事件推送）。 */
   async startSend(text: string): Promise<void> {
     const trimmed = text.trim()
@@ -285,6 +392,7 @@ export class ConversationService {
       throw new Error(`${this.subjectName} 正在生成回复，请先等待或点击“停止生成”。`)
     }
 
+    const debugSnapshot = this.captureDebugSnapshot()
     const assistantId = `assistant-${randomUUID()}`
     const now = new Date().toISOString()
     const userMessage: ChatMessage = {
@@ -307,6 +415,7 @@ export class ConversationService {
       phase: 'streaming',
       statusText: `${this.subjectName} 正在生成回复…`,
       error: null,
+      debugSnapshotAt: debugSnapshot?.capturedAt ?? this.state.debugSnapshotAt,
       messages: [...this.state.messages, userMessage, assistantMessage]
     })
     this.onMessage?.(userMessage)
@@ -527,6 +636,7 @@ export class ConversationService {
       return
     }
 
+    const debugSnapshot = this.captureDebugSnapshot()
     const assistantId = `assistant-${randomUUID()}`
     const assistantMessage: ChatMessage = {
       id: assistantId,
@@ -541,6 +651,7 @@ export class ConversationService {
       phase: 'streaming',
       statusText: `${this.subjectName} 正在处理系统通知…`,
       error: null,
+      debugSnapshotAt: debugSnapshot?.capturedAt ?? this.state.debugSnapshotAt,
       messages: [...this.state.messages, assistantMessage]
     })
     void this.runPrompt(text)

@@ -87,6 +87,9 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   setAppStateValue(key: string, value: string): void {
     appState.setAppStateValue(this.conn, key, value)
   }
+  deleteAppStateValue(key: string): void {
+    appState.deleteAppStateValue(this.conn, key)
+  }
 
   getCurrentOrganizationId(): string | null {
     const db = this.conn

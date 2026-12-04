@@ -106,6 +106,8 @@ export interface OrganizationRepository {
   /** 复用 app_state 保存不含密钥的模型设置 JSON。 */
   getAppStateValue(key: string): string | null
   setAppStateValue(key: string, value: string): void
+  /** 删除 app_state 中的键；用于清理会话级调试快照等派生数据。 */
+  deleteAppStateValue(key: string): void
   createBot(input: CreateBotInput): BotRecord
   updateBot(input: UpdateBotInput): BotRecord
   deleteBot(input: DeleteBotInput): void

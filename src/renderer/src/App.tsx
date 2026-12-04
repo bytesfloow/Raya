@@ -14,6 +14,7 @@ import { Sidebar } from './components/Sidebar'
 import { TaskConversationModal } from './components/TaskConversationModal'
 import { useArchive } from './hooks/useArchive'
 import { useChatView } from './hooks/useChatView'
+import { useGeneralSettings } from './hooks/useGeneralSettings'
 import { useProposals } from './hooks/useProposals'
 import { useSettings } from './hooks/useSettings'
 import { useSnapshot } from './hooks/useSnapshot'
@@ -48,6 +49,7 @@ export default function App(): JSX.Element {
     closeArchive: archive.closeArchive,
     setActionError: chat.setActionError
   })
+  const general = useGeneralSettings()
 
   const draftView = chat.draftView
 
@@ -111,6 +113,10 @@ export default function App(): JSX.Element {
           error={settings.settingsError}
           keyDrafts={settings.keyDrafts}
           keyLeaveOpen={settings.keyLeaveOpen}
+          general={general.general}
+          generalBusy={general.busy}
+          generalError={general.error}
+          onSetDebugMode={general.setDebugMode}
           onKeyDraftChange={settings.changeKeyDraft}
           onApplyOperation={settings.applyOperation}
           onCheckBlock={settings.checkBlock}
@@ -148,6 +154,7 @@ export default function App(): JSX.Element {
           onDeleteTask={tasks.requestDelete}
           archiveLoadingId={archive.archiveLoading}
           onOpenTaskConversation={(taskId) => void tasks.openTaskConversation(taskId)}
+          debugMode={general.debugMode}
           prefillDraft={draftView ? null : chat.mainPrefill}
           onPrefillConsumed={chat.clearMainPrefill}
           uncreated={
@@ -196,6 +203,7 @@ export default function App(): JSX.Element {
       {tasks.taskConversation ? (
         <TaskConversationModal
           conversation={tasks.taskConversation}
+          debugMode={general.debugMode}
           onClose={tasks.closeTaskConversation}
         />
       ) : null}

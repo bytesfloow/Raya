@@ -6,6 +6,7 @@ import type {
   ModelSettingsOperation,
   ModelSettingsView
 } from '@shared/model-settings'
+import type { GeneralSettingsView } from '@shared/general-settings'
 import type { KeyDraft } from '../lib/model-settings'
 import { SettingsPage } from './SettingsPage'
 
@@ -18,6 +19,10 @@ interface SettingsShellProps {
   error: string | null
   keyDrafts: Record<string, KeyDraft>
   keyLeaveOpen: boolean
+  general: GeneralSettingsView | null
+  generalBusy: boolean
+  generalError: string | null
+  onSetDebugMode: (enabled: boolean) => Promise<boolean>
   onKeyDraftChange: (providerId: string, text: string | null) => void
   onApplyOperation: (operation: ModelSettingsOperation) => Promise<boolean>
   onCheckBlock: (
@@ -38,6 +43,10 @@ export function SettingsShell({
   error,
   keyDrafts,
   keyLeaveOpen,
+  general,
+  generalBusy,
+  generalError,
+  onSetDebugMode,
   onKeyDraftChange,
   onApplyOperation,
   onCheckBlock,
@@ -59,7 +68,7 @@ export function SettingsShell({
           </button>
         </div>
         <div className="sub" data-settings-subtitle>
-          预选、默认模型和覆盖会立即生效。密钥需单独保存。
+          通用与模型设置会立即生效。密钥需单独保存。
         </div>
       </header>
       <SettingsPage
@@ -71,6 +80,10 @@ export function SettingsShell({
         error={error}
         keyDrafts={keyDrafts}
         keyLeaveOpen={keyLeaveOpen}
+        general={general}
+        generalBusy={generalBusy}
+        generalError={generalError}
+        onSetDebugMode={onSetDebugMode}
         onKeyDraftChange={onKeyDraftChange}
         onApplyOperation={onApplyOperation}
         onCheckBlock={onCheckBlock}
