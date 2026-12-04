@@ -33,7 +33,7 @@ interface ManagementModalsProps {
   busy: boolean
   error: string | null
   onCancel: () => void
-  onConfirm: (payload: ProposalPayload) => void
+  onConfirm: (payload: ProposalPayload, confirmText?: string) => void
 }
 
 function unarchivedDetail(breakdown: UnarchivedBreakdown): string {
@@ -68,6 +68,8 @@ export function ManagementModals({
   )
   const [targetOrgId, setTargetOrgId] = useState('')
   const [newName, setNewName] = useState('')
+  // 删除团队不可恢复：要求原样输入团队名才放开「删除」。
+  const [phrase, setPhrase] = useState('')
 
   // 只在打开新弹窗时预填一次。快照刷新会让 candidates 每次都是新数组引用，
   // 若跟着它重置，用户正在输入的名称会被持续覆盖。
@@ -79,6 +81,7 @@ export function ManagementModals({
     if (request.kind === 'copy_organization') {
       setNewName(`${request.organization.name}（副本）`)
     }
+    setPhrase('')
   }, [request])
 
   useEffect(() => {
@@ -124,10 +127,13 @@ export function ManagementModals({
       return
     }
     if (request.kind === 'delete_organization') {
-      onConfirm({
-        kind: 'delete_organization',
-        input: { organizationId: request.organization.id }
-      })
+      onConfirm(
+        {
+          kind: 'delete_organization',
+          input: { organizationId: request.organization.id }
+        },
+        phrase
+      )
     }
   }
 
@@ -163,6 +169,13 @@ export function ManagementModals({
   const blocked = request.kind === 'blocked'
   const danger =
     request.kind === 'delete_member' || request.kind === 'delete_organization'
+  const deleteOrgUnarchived =
+    request.kind === 'delete_organization'
+      ? deleteOrgTasks.filter((task) => task.status !== 'archived').length
+      : 0
+  const phraseMissing =
+    request.kind === 'delete_organization' &&
+    phrase.trim() !== request.organization.name
   const confirmLabel =
     request.kind === 'move_member'
       ? '移动'
@@ -306,9 +319,24 @@ export function ManagementModals({
             <p className="lead">删除后无法恢复。将去掉：</p>
             <ul className="mgmt-list" data-mgmt-delete-list>
               <li>成员：{memberNames}</li>
-              <li>{deleteOrgTasks.length} 项任务，以及工作区</li>
+              <li>{deleteOrgTasks.length} 项任务、归档和磁盘上的工作区文件</li>
             </ul>
+            {deleteOrgUnarchived > 0 ? (
+              <p className="mgmt-warning" data-mgmt-unarchived>
+                其中还有 {deleteOrgUnarchived} 项未归档任务会被一并删除。
+              </p>
+            ) : null}
             <p className="mgmt-note">若还想留下某个成员，请先移动或复制出去。</p>
+            <label className="compose-field">
+              <span>请原样输入「{request.organization.name}」后再删除</span>
+              <input
+                data-mgmt-phrase
+                value={phrase}
+                placeholder={request.organization.name}
+                disabled={busy}
+                onChange={(event) => setPhrase(event.target.value)}
+              />
+            </label>
           </>
         ) : null}
 
@@ -344,7 +372,7 @@ export function ManagementModals({
                 type="button"
                 data-mgmt-confirm
                 onClick={confirm}
-                disabled={busy || nameMissing || targetMissing}
+                disabled={busy || nameMissing || targetMissing || phraseMissing}
               >
                 {busy ? '处理中…' : confirmLabel}
               </button>

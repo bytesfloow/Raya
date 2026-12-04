@@ -276,6 +276,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   upsertProposal(record: ProposalRecord): void { proposals.upsertProposal(this.conn, record) }
   listProposals(conversationId?: string): ProposalRecord[] { return proposals.listProposals(this.conn, conversationId) }
   getProposal(id: string): ProposalRecord | null { return proposals.getProposal(this.conn, id) }
+  deleteProposal(id: string): void { proposals.deleteProposal(this.conn, id) }
   clearProposals(conversationId: string): void {
     proposals.deleteProposalsForConversation(this.conn, conversationId)
   }

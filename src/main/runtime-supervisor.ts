@@ -391,10 +391,10 @@ export class RuntimeSupervisor {
     )
   }
 
-  async confirmProposal(proposalId: string): Promise<OrganizationSnapshot> {
+  async confirmProposal(proposalId: string, confirmText?: string): Promise<OrganizationSnapshot> {
     try {
       return await this.requestOrganization(
-        { type: 'org-confirm-proposal', requestId: randomUUID(), proposalId },
+        { type: 'org-confirm-proposal', requestId: randomUUID(), proposalId, confirmText },
         '确认变更',
         30_000
       )

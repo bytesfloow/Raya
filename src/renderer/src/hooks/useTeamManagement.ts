@@ -23,7 +23,7 @@ export interface TeamManagementState {
     organization: OrganizationView
   ) => void
   cancelManagement: () => void
-  confirmManagement: (payload: ProposalPayload) => Promise<void>
+  confirmManagement: (payload: ProposalPayload, confirmText?: string) => Promise<void>
 }
 
 /** 成员 / 团队管理弹窗：纸面确认框仍然要走 ProposalService 的校验。 */
@@ -88,13 +88,13 @@ export function useTeamManagement({
   }, [managementBusy])
 
   const confirmManagement = useCallback(
-    async (payload: ProposalPayload): Promise<void> => {
+    async (payload: ProposalPayload, confirmText?: string): Promise<void> => {
       setManagementBusy(true)
       setManagementError(null)
       try {
         // 界面纸面确认框与 Main bot 确认卡片共用 ProposalService 的校验与生效逻辑。
         const proposal = await window.raya.org.proposeUi(payload)
-        const next = await window.raya.org.confirmProposal(proposal.id)
+        const next = await window.raya.org.confirmProposal(proposal.id, confirmText)
         setSnapshot(next)
         setManagement(null)
       } catch (error) {

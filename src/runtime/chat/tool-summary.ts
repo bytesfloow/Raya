@@ -88,15 +88,22 @@ function argValue(value: unknown): string | null {
  * 参数摘要：只拼白名单字段的取值（`path=README.md`），不输出键值对象，
  * 也不回显 content / edits 这类大块内容。
  */
-/** 这些工具的参数整体不进摘要：命令是本应用的内部实现，不给用户看。 */
+/**
+ * shell 的原始命令是本应用的内部实现，不给用户看；改展示模型自己写的一句话说明
+ * （purpose），没写就留空——界面上只显示「执行命令」。
+ */
 const HIDDEN_ARG_TOOLS = new Set(['shell'])
+const PURPOSE_LIMIT = 40
 
 export function summarizeToolArgs(args: unknown, toolName?: string): string {
-  if (toolName && HIDDEN_ARG_TOOLS.has(toolName)) return ''
   const record =
     args && typeof args === 'object' && !Array.isArray(args)
       ? (args as Record<string, unknown>)
       : null
+  if (toolName && HIDDEN_ARG_TOOLS.has(toolName)) {
+    const purpose = record ? argValue(record.purpose) : null
+    return purpose ? clipText(purpose, PURPOSE_LIMIT) : ''
+  }
   const parts: string[] = []
   if (record) {
     for (const key of ARG_WHITELIST) {

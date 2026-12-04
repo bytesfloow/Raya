@@ -1,7 +1,8 @@
 /**
  * 待确认卡片生命周期的回归验收：
  * - BUG-ORG-1：已有 pending 时新提案立即失败（稳定错误码 + 旧卡标题），不排队、不产生第二张卡；
- * - BUG-ORG-4：failed 状态的卡片允许用同一个 proposalId 再次确认（重新校验 / 执行），不新建提案。
+ * - BUG-ORG-4：failed 状态的卡片允许用同一个 proposalId 重新确认（重新校验、刷新内容、回到待确认），
+ *   不新建提案；用户再点一次「确认」才执行。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * 使用项目内 tmp/verify-proposal-retry/runtime-tmp 下的隔离 SQLite。
@@ -209,8 +210,17 @@ async function main(): Promise<void> {
       `restoredRetryable=${String(restoredFailed?.retryable)} status=${restoredFailed?.status ?? 'none'}`
     )
 
-    // 处理掉阻塞原因（归档任务）后，用同一个 proposalId 重试即可生效。
+    // 处理掉阻塞原因（归档任务）后重试：先回到待确认并刷新卡片内容，
+    // 用户看过最新影响面后再点一次「确认」才真正执行。
     repo.updateTask(lateTaskId, { status: 'archived' })
+    const revived = await proposals.confirm(failedView.id)
+    record(
+      'retry-revives-to-pending-without-applying',
+      revived.status === 'pending' &&
+        revived.id === failedView.id &&
+        repo.getBot(retryMember.id) !== null,
+      `status=${revived.status} id=${revived.id} botExists=${Boolean(repo.getBot(retryMember.id))}`
+    )
     const retried = await proposals.confirm(failedView.id)
     record(
       'retry-same-proposal-applies',

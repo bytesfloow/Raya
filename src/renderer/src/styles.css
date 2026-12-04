@@ -1499,6 +1499,51 @@ button.system-task-line:hover {
   color: var(--danger);
 }
 
+/* 风险提示：删除后无法恢复、还有多少未归档任务会被一并删除等，必须看得见。 */
+.card-warnings {
+  margin: 12px 0 0;
+  padding: 10px 12px 10px 28px;
+  border-radius: 8px;
+  background: var(--danger-soft, #fdeceb);
+  color: var(--danger, #c0362c);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.card-warnings li + li {
+  margin-top: 4px;
+}
+
+/* 不可逆变更的二次确认：原样输入名称才放开「确认」。 */
+.card-phrase {
+  display: block;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--ink-2, #4a5462);
+}
+
+.card-phrase span {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.card-phrase input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line, #e2e6ec);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 14px;
+  background: #fff;
+  color: var(--ink, #1c2128);
+}
+
+.card-phrase input:focus {
+  outline: none;
+  border-color: var(--accent, #2f6fed);
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.14);
+}
+
 /* Empty state */
 .empty {
   flex: 1;

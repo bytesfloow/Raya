@@ -123,7 +123,9 @@ export default function App(): JSX.Element {
           proposals={chat.visibleProposals}
           proposalBusy={proposals.proposalBusy}
           proposalErrors={proposals.proposalErrors}
-          onConfirmProposal={(proposal) => void proposals.confirmProposal(proposal)}
+          onConfirmProposal={(proposal, confirmText) =>
+            void proposals.confirmProposal(proposal, confirmText)
+          }
           onRejectProposal={(proposal) => void proposals.rejectProposal(proposal)}
           onOpenTaskConversation={(taskId) => void tasks.openTaskConversation(taskId)}
           debugMode={general.debugMode}
@@ -154,7 +156,7 @@ export default function App(): JSX.Element {
           busy={team.managementBusy}
           error={team.managementError}
           onCancel={team.cancelManagement}
-          onConfirm={(payload) => void team.confirmManagement(payload)}
+          onConfirm={(payload, confirmText) => void team.confirmManagement(payload, confirmText)}
         />
       ) : null}
 

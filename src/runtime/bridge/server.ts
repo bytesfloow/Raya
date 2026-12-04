@@ -26,8 +26,21 @@ import {
   type BridgeCaller
 } from './registry'
 import type { BridgeContext } from './registry'
+import {
+  ProposalAlreadyAppliedError,
+  ProposalAttemptBlockedError,
+  ProposalConflictError
+} from '../organization/proposals'
 
 const POLL_INTERVAL_MS = 100
+
+/** 提案层的稳定错误码：调用方（CLI / 模型）据此区分「有卡未处理 / 已生效过 / 被拦下 / 真失败」。 */
+function proposalErrorCode(error: unknown): string {
+  if (error instanceof ProposalConflictError) return 'proposal_pending_conflict'
+  if (error instanceof ProposalAttemptBlockedError) return 'proposal_attempt_blocked'
+  if (error instanceof ProposalAlreadyAppliedError) return 'proposal_already_applied'
+  return 'failed'
+}
 
 export interface BridgeHostOptions {
   linkDir: string
@@ -206,7 +219,7 @@ export function createBridgeHost(options: BridgeHostOptions): BridgeHost {
       await respond({
         id,
         ok: false,
-        code: 'failed',
+        code: proposalErrorCode(error),
         error: error instanceof Error ? error.message : String(error)
       })
     } finally {

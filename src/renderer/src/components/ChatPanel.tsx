@@ -32,7 +32,7 @@ interface ChatPanelProps {
   proposalBusy: Record<string, boolean>
   /** 按 proposalId 取错误：卡片之间互不串味。 */
   proposalErrors: Record<string, string>
-  onConfirmProposal: (proposal: ProposalView) => void
+  onConfirmProposal: (proposal: ProposalView, confirmText?: string) => void
   onRejectProposal: (proposal: ProposalView) => void
   onOpenTaskConversation: (taskId: string) => void
   /** 通用设置里的调试模式；只在有最后一轮快照时显示入口。 */
@@ -588,7 +588,7 @@ export function ChatPanel({
   const showLoading = !loaded
   const starters = isMain ? MAIN_STARTERS : isChief ? CHIEF_STARTERS : []
 
-  const headerTitle = isMain ? '主对话' : subjectName
+  const headerTitle = subjectName
   const headerSub = isMain
     ? '系统管理，用对话调整应用、模型与团队'
     : `${organizationName ?? '团队'}的对话入口`

@@ -6,7 +6,9 @@
  * 并把结果返回给模型。
  */
 import { randomUUID } from 'node:crypto'
-import { MAIN_CONVERSATION_ID, chiefConversationId, isTaskConversationId } from '../../shared/chat'
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { MAIN_CONVERSATION_ID, chiefConversationId, isTaskConversationId, organizationIdFromConversation } from '../../shared/chat'
 import type {
   BotRecord,
   CopyMemberInput,
@@ -156,6 +158,24 @@ interface Preview {
   summary: string
   changes: ProposalChange[]
   warnings: string[]
+  /** 不可逆变更的二次确认短语；只有删除团队需要。 */
+  confirmText?: string
+}
+
+/** 落盘前载荷里是否带过密钥：密钥本身不写盘，但要知道「这条卡重启后已经不能用」。 */
+function payloadCarriedSecret(payload: ProposalPayload): boolean {
+  if (payload.kind !== 'model_settings') return false
+  const input = payload.input
+  if (input.apiKeys && Object.values(input.apiKeys).some((key) => Boolean(key && key.trim()))) {
+    return true
+  }
+  return Boolean(
+    input.operations?.some(
+      (op) =>
+        (op.kind === 'bind_provider' || op.kind === 'save_key') &&
+        Boolean(op.apiKey && op.apiKey.trim())
+    )
+  )
 }
 
 /** 提案 JSON 落盘前的密钥清洗：只保留布尔状态需要的字段，不写任何明文。 */
@@ -202,6 +222,7 @@ function viewFromRecord(record: ProposalRecord): ProposalView {
     summary: record.summary,
     changes: record.changes.map((change) => ({ ...change })),
     warnings: [...record.warnings],
+    confirmText: record.confirmText ?? null,
     status: record.status,
     createdAt: record.createdAt,
     resolvedAt: record.resolvedAt,
@@ -275,7 +296,9 @@ export class ProposalService {
       payload: ProposalPayload,
       applied: AppliedProposal
     ) => void | Promise<void>,
-    private readonly modelSettings?: ModelSettingsService
+    private readonly modelSettings?: ModelSettingsService,
+    /** 需要真正清理磁盘时用：删除团队后连带删除它的工作区目录。 */
+    private readonly options?: { workspaceRoot?: string }
   ) {
     this.restoreFromStore()
   }
@@ -466,6 +489,7 @@ export class ProposalService {
       summary: preview.summary,
       changes: preview.changes,
       warnings: preview.warnings,
+      confirmText: preview.confirmText ?? null,
       status: 'pending',
       createdAt: new Date().toISOString(),
       resolvedAt: null,
@@ -507,9 +531,25 @@ export class ProposalService {
     console.log(`[raya:org] proposal kept for restart id=${entry.view.id}`)
   }
 
-  async confirm(proposalId: string): Promise<ProposalView> {
-    const entry = this.pending.get(proposalId) ?? this.reviveFailed(proposalId)
-    if (!entry) throw new Error('该变更不存在，或已经被处理。')
+  /**
+   * 确认一张待确认卡片。
+   *
+   * - 失败卡（可重试）不会直接执行：先重新校验并刷新卡片内容、回到待确认，
+   *   让用户看过最新影响面后再点一次「确认」。数据变化过也不会在用户没看到新内容时被应用。
+   * - 带二次确认短语的不可逆变更（删除团队）必须原样传入短语才执行。
+   */
+  async confirm(proposalId: string, confirmText?: string): Promise<ProposalView> {
+    let entry = this.pending.get(proposalId)
+    if (!entry) {
+      const revived = this.reviveFailed(proposalId)
+      if (!revived) throw new Error('该变更不存在，或已经被处理。')
+      return cloneProposal(revived.view)
+    }
+
+    const required = entry.view.confirmText
+    if (required && (confirmText ?? '').trim() !== required) {
+      throw new Error(`这是不可恢复的操作：请原样输入「${required}」后再确认。`)
+    }
 
     entry.detachAbort?.()
     entry.detachAbort = null
@@ -534,11 +574,17 @@ export class ProposalService {
       try {
         await this.onApplied(entry.payload, applied)
       } catch (error) {
+        // 变更本身已经落库，但后续动作（会话重建 / 通知）失败：必须让用户看见，
+        // 否则卡片显示「已确认」而实际状态可能没跟上。
+        const detail = error instanceof Error ? error.message : String(error)
         console.error('[raya:org] onApplied failed', error)
+        view.resultText = `${resultText}（变更已生效，但后续处理失败：${detail}）`
+        this.persistSafely(view, entry.payload)
+        this.emitSnapshot()
       }
       this.settle(entry, {
         status: 'applied',
-        message: resultText,
+        message: view.resultText ?? resultText,
         proposal: cloneProposal(view),
         isError: false
       })
@@ -586,6 +632,7 @@ export class ProposalService {
     view.summary = preview.summary
     view.changes = preview.changes
     view.warnings = preview.warnings
+    view.confirmText = preview.confirmText ?? null
     view.status = 'pending'
     view.resolvedAt = null
     view.resultText = null
@@ -672,7 +719,9 @@ export class ProposalService {
   }
 
   private cancelOne(entry: PendingProposal, reason: string, emit = true): void {
-    if (entry.settled || entry.view.status !== 'pending') return
+    // 重启后恢复的待确认卡没有命令在等（settled=true），但用户仍然可以取消它：
+    // 「停止生成」必须能释放这张卡，否则只能手动点确认 / 取消。
+    if (entry.view.status !== 'pending') return
     const stillPending = this.pending.get(entry.view.id) === entry
     if (stillPending) this.pending.delete(entry.view.id)
     entry.view.status = 'cancelled'
@@ -764,7 +813,9 @@ export class ProposalService {
       status: view.status,
       createdAt: view.createdAt,
       resolvedAt: view.resolvedAt,
-      resultText: view.resultText
+      resultText: view.resultText,
+      confirmText: view.confirmText ?? null,
+      hasSecret: payloadCarriedSecret(payload)
     })
   }
 
@@ -790,6 +841,18 @@ export class ProposalService {
 
     const settled: ProposalView[] = []
     for (const record of records) {
+      if (this.isOrphanConversation(record.conversationId)) {
+        // 任务 / 团队已经不在了：这张卡永远不会再有入口，清掉避免留孤儿行。
+        try {
+          this.repo.deleteProposal(record.id)
+          console.log(
+            `[raya:org] dropped orphan proposal id=${record.id} conversation=${record.conversationId}`
+          )
+        } catch (error) {
+          console.error(`[raya:org] drop orphan proposal failed id=${record.id}`, error)
+        }
+        continue
+      }
       const view = viewFromRecord(record)
       // 重启后仍要拦住「同一任务重复投递同一变更」：已生效的尝试从库里重建。
       if (record.status === 'applied') {
@@ -830,6 +893,27 @@ export class ProposalService {
         continue
       }
 
+      if (record.hasSecret) {
+        // 密钥从不落盘：重启后这条卡已经无法按原样执行，继续确认会静默丢掉密钥。
+        view.status = 'failed'
+        view.resolvedAt = view.resolvedAt ?? new Date().toISOString()
+        view.resultText = '应用重启后这次密钥变更已失效（密钥不会保存到磁盘），请重新发起。'
+        view.retryable = false
+        try {
+          this.repo.upsertProposal({
+            ...record,
+            status: view.status,
+            resolvedAt: view.resolvedAt,
+            resultText: view.resultText
+          })
+        } catch (error) {
+          console.error(`[raya:org] mark secret proposal failed id=${view.id}`, error)
+        }
+        settled.push(view)
+        console.warn(`[raya:org] invalidated pending secret proposal id=${view.id}`)
+        continue
+      }
+
       this.pending.set(view.id, {
         view,
         payload,
@@ -853,6 +937,21 @@ export class ProposalService {
     console.log(
       `[raya:org] restored proposals pending=${this.pending.size} recent=${this.recent.length}`
     )
+  }
+
+  /**
+   * 这条卡所属会话是否已经不存在（任务被删、团队被删）。
+   * 系统管家会话与界面确认框不算孤儿：前者永远存在，后者由界面自己收口。
+   */
+  private isOrphanConversation(conversationId: string): boolean {
+    if (isTaskConversationId(conversationId)) {
+      return this.repo.getTaskByConversation(conversationId) === null
+    }
+    if (conversationId.startsWith('chief:')) {
+      const organizationId = organizationIdFromConversation(conversationId)
+      return !organizationId || this.repo.getOrganization(organizationId) === null
+    }
+    return false
   }
 
   private buildPreview(payload: ProposalPayload): Preview {
@@ -1340,12 +1439,14 @@ export class ProposalService {
     if (!target) throw new Error('目标团队不存在。')
     assertNotSystemTeam(target, '作为成员复制的目标团队')
     const name = requireText(input.name, '新成员名称')
-    const duplicate = target.bots.some((item) => item.name === name)
+    if (target.bots.some((item) => item.name === name)) {
+      // 出卡前就拦下：否则用户会白确认一次，到执行时才失败。
+      throw new Error(`「${target.name}」里已有同名成员「${name}」，请换一个名称再复制。`)
+    }
     const warnings = [
       '会在目标团队生成一名新成员，不带走任务。',
       '只复制角色资料，不会复制会话或任务。'
     ]
-    if (duplicate) warnings.unshift(`「${target.name}」里已有同名成员「${name}」，可以改名后再复制。`)
 
     return {
       title: `复制成员：${bot.name}`,
@@ -1415,6 +1516,15 @@ export class ProposalService {
     assertNotSystemTeam(organization, '删除')
     const names = organization.bots.map((bot) => bot.name).join('、')
     const tasks = this.repo.listTasks().filter((task) => task.organizationId === organization.id)
+    const unarchived = tasks.filter((task) => task.status !== 'archived').length
+    const warnings = [
+      '删除后无法恢复：成员、对话、任务、归档和磁盘上的工作区文件都会被删除。',
+      '若还想留下某个成员，请先移动或复制出去。'
+    ]
+    // 不拦截，但必须让用户看见「还有活着的任务会被一起抹掉」。
+    if (unarchived > 0) {
+      warnings.unshift(`还有 ${unarchived} 项未归档任务会被一并删除，确认前请先确认这些工作可以丢弃。`)
+    }
     return {
       title: `删除团队：${organization.name}`,
       summary: `解散「${organization.name}」，成员、任务和工作区一起去掉。`,
@@ -1427,10 +1537,9 @@ export class ProposalService {
         },
         { label: '工作区', before: null, after: '一并移除' }
       ],
-      warnings: [
-        '删除后无法恢复。若还想留下某个成员，请先移动或复制出去。',
-        '确认后才会写入本地 SQLite，拒绝不会修改任何数据。'
-      ]
+      warnings,
+      // 不可恢复：界面上要求原样输入团队名才放开「确认」。
+      confirmText: organization.name
     }
   }
 
@@ -1459,14 +1568,47 @@ export class ProposalService {
     return this.repo.getOrganization(organizationId)?.name ?? '未知团队'
   }
 
+  /**
+   * 每一次变更都要在系统管家的会话里留下一条结果通知：
+   * 重启后遗留的卡片被确认时没有命令在等它，只有这条通知能让它知道结果。
+   */
+  private mainNotice(text: string): SystemNotice[] {
+    return [{ conversationId: MAIN_CONVERSATION_ID, text }]
+  }
+
+  /** 删除团队后真正清掉磁盘上的工作区目录；失败时返回可读原因。 */
+  private async removeOrganizationFiles(organizationId: string): Promise<string | null> {
+    const root = this.options?.workspaceRoot
+    if (!root) return null
+    const directory = join(root, 'orgs', organizationId)
+    try {
+      await rm(directory, { recursive: true, force: true })
+      return null
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error(`[raya:org] remove organization files failed org=${organizationId}`, error)
+      return detail
+    }
+  }
+
+  /** bot / 团队消失后，把它的「单独模型设置」一并清掉，避免残留。 */
+  private pruneModelOverrides(): void {
+    try {
+      this.modelSettings?.pruneOverrides()
+    } catch (error) {
+      console.error('[raya:org] prune model overrides failed', error)
+    }
+  }
+
   private async applyPayload(payload: ProposalPayload): Promise<AppliedProposal & { text: string }> {
     switch (payload.kind) {
       case 'create_bot': {
         const bot = this.repo.createBot(payload.input)
+        const text = `已创建 bot「${bot.name}」（${bot.title}），所属团队：${this.organizationName(bot.organizationId)}。`
         return {
-          text: `已创建 bot「${bot.name}」（${bot.title}），所属团队：${this.organizationName(bot.organizationId)}。`,
+          text,
           affectedOrganizationIds: bot.organizationId ? [bot.organizationId] : [],
-          notices: []
+          notices: this.mainNotice(text)
         }
       }
       case 'update_bot': {
@@ -1475,10 +1617,11 @@ export class ProposalService {
         const affected = [before?.organizationId ?? null, bot.organizationId].filter(
           (id): id is string => Boolean(id)
         )
+        const text = `已更新 bot「${bot.name}」：${bot.title}；所属团队：${this.organizationName(bot.organizationId)}。`
         return {
-          text: `已更新 bot「${bot.name}」：${bot.title}；所属团队：${this.organizationName(bot.organizationId)}。`,
+          text,
           affectedOrganizationIds: Array.from(new Set(affected)),
-          notices: []
+          notices: this.mainNotice(text)
         }
       }
       case 'delete_bot': {
@@ -1487,10 +1630,12 @@ export class ProposalService {
         const organizationId = bot?.organizationId ?? null
         const organizationName = this.organizationName(organizationId)
         this.repo.deleteBot(payload.input)
+        this.pruneModelOverrides()
+        const text = organizationId
+          ? `已从「${organizationName}」删除成员 ${name}。`
+          : `已删除 bot「${name}」。`
         return {
-          text: organizationId
-            ? `已从「${organizationName}」删除成员 ${name}。`
-            : `已删除 bot「${name}」。`,
+          text,
           affectedOrganizationIds: organizationId ? [organizationId] : [],
           notices: organizationId
             ? [
@@ -1498,30 +1643,29 @@ export class ProposalService {
                   conversationId: `chief:${organizationId}`,
                   text: `${name} 已从本团队删除。`
                 },
-                {
-                  conversationId: MAIN_CONVERSATION_ID,
-                  text: `已从「${organizationName}」删除成员 ${name}。`
-                }
+                ...this.mainNotice(text)
               ]
-            : []
+            : this.mainNotice(text)
         }
       }
       case 'create_organization': {
         const organization = this.repo.createOrganization(payload.input)
         const chief = organization.bots.find((bot) => bot.isChief)
+        const text = `已创建团队「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个。`
         return {
-          text: `已创建团队「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个。`,
+          text,
           affectedOrganizationIds: [],
-          notices: []
+          notices: this.mainNotice(text)
         }
       }
       case 'update_organization': {
         const organization = this.repo.updateOrganization(payload.input)
         const chief = organization.bots.find((bot) => bot.isChief)
+        const text = `已更新团队「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个。`
         return {
-          text: `已更新团队「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个。`,
+          text,
           affectedOrganizationIds: [organization.id],
-          notices: []
+          notices: this.mainNotice(text)
         }
       }
       case 'move_member': {
@@ -1556,10 +1700,11 @@ export class ProposalService {
         const bot = this.repo.getBot(payload.input.botId)
         if (!bot) throw new Error('要复制的成员已不存在。')
         const created = this.repo.copyMember(payload.input)
+        const text = `已将「${bot.name}」复制到「${this.organizationName(created.organizationId)}」，新成员名为「${created.name}」。`
         return {
-          text: `已将「${bot.name}」复制到「${this.organizationName(created.organizationId)}」，新成员名为「${created.name}」。`,
+          text,
           affectedOrganizationIds: created.organizationId ? [created.organizationId] : [],
-          notices: []
+          notices: this.mainNotice(text)
         }
       }
       case 'delete_member': {
@@ -1569,19 +1714,22 @@ export class ProposalService {
         const organizationId = bot.organizationId
         const organizationName = this.organizationName(organizationId)
         this.repo.deleteMember(payload.input)
+        this.pruneModelOverrides()
+        const text = organizationId
+          ? `已从「${organizationName}」删除成员 ${name}。`
+          : `已删除 bot「${name}」。`
         return {
-          text: `已从「${organizationName}」删除成员 ${name}。`,
+          text,
           affectedOrganizationIds: organizationId ? [organizationId] : [],
-          notices: [
-            {
-              conversationId: `chief:${organizationId ?? ''}`,
-              text: `${name} 已从本团队删除。`
-            },
-            {
-              conversationId: MAIN_CONVERSATION_ID,
-              text: `已从「${organizationName}」删除成员 ${name}。`
-            }
-          ]
+          notices: organizationId
+            ? [
+                {
+                  conversationId: `chief:${organizationId}`,
+                  text: `${name} 已从本团队删除。`
+                },
+                ...this.mainNotice(text)
+              ]
+            : this.mainNotice(text)
         }
       }
       case 'copy_organization': {
@@ -1604,40 +1752,42 @@ export class ProposalService {
         if (!organization) throw new Error('要删除的团队已不存在。')
         const name = organization.name
         this.repo.deleteOrganization(payload.input)
+        this.pruneModelOverrides()
+        const cleanupError = await this.removeOrganizationFiles(payload.input.organizationId)
+        const text = cleanupError
+          ? `已删除团队「${name}」的成员、对话与任务记录；但磁盘上的工作区文件清理失败：${cleanupError}。请手动删除残留目录。`
+          : `已删除团队「${name}」，成员、对话、任务、归档与磁盘上的工作区文件均已移除。`
         return {
-          text: `已删除团队「${name}」，成员、对话、任务和工作区均已移除。`,
+          text,
           affectedOrganizationIds: [],
-          notices: [
-            {
-              conversationId: MAIN_CONVERSATION_ID,
-              text: `已删除团队「${name}」，成员、对话、任务和工作区均已移除。`
-            }
-          ]
+          notices: this.mainNotice(text)
         }
       }
       case 'model_settings': {
         if (!this.modelSettings) throw new Error('模型设置服务尚未初始化。')
         const text = await this.modelSettings.apply(payload.input)
-        return { text, affectedOrganizationIds: [], notices: [] }
+        return { text, affectedOrganizationIds: [], notices: this.mainNotice(text) }
       }
       case 'grant_app': {
         const app = this.resolveAppRef(payload.input.appId)
         const bot = this.resolveBotRef(payload.input.botId)
         this.repo.grantApp(app.id, bot.id, 'proposal')
+        const text = `已给「${bot.name}」开通应用「${app.name}」（${app.command}）。`
         return {
-          text: `已给「${bot.name}」开通应用「${app.name}」（${app.command}）。`,
+          text,
           affectedOrganizationIds: [],
-          notices: []
+          notices: this.mainNotice(text)
         }
       }
       case 'revoke_app': {
         const app = this.resolveAppRef(payload.input.appId)
         const bot = this.resolveBotRef(payload.input.botId)
         this.repo.revokeApp(app.id, bot.id, 'proposal')
+        const text = `已取消「${bot.name}」对应用「${app.name}」（${app.command}）的注册。`
         return {
-          text: `已取消「${bot.name}」对应用「${app.name}」（${app.command}）的注册。`,
+          text,
           affectedOrganizationIds: [],
-          notices: []
+          notices: this.mainNotice(text)
         }
       }
     }

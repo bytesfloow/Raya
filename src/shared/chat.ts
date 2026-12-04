@@ -49,7 +49,8 @@ export type ChatToolStatus = 'running' | 'ok' | 'error'
  * 一次工具调用在界面上的最小描述。
  *
  * 只承载「看得懂过程」需要的信息：动作名、参数摘要、结果文本（都已在 runtime
- * 脱敏并限长）。它属于内存态：会话重启后不恢复，重新只保留助手正文。
+ * 脱敏并限长）。用户会话（系统管家 / Chief）随消息落库，重启后仍能看到；
+ * 任务会话不落库。
  */
 export interface ChatToolCall {
   /** PI 的 toolCallId；同一条消息里按它幂等 upsert。 */
@@ -81,7 +82,7 @@ export interface ChatMessage {
    * 为空表示这一轮没有思考内容或模型不支持，界面自然不渲染思考块。
    */
   reasoning?: string
-  /** 本轮助手发起的工具调用，按发生顺序排列。内存态，不落库。 */
+  /** 本轮助手发起的工具调用，按发生顺序排列。用户会话随消息落库，重启后仍可见。 */
   tools?: ChatToolCall[]
 }
 

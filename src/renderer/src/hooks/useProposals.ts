@@ -12,7 +12,7 @@ export interface ProposalsState {
   /** 按 proposalId 隔离的错误：新卡片不会带上上一张卡的错误。 */
   proposalErrors: Record<string, string>
   clearProposalErrors: () => void
-  confirmProposal: (proposal: ProposalView) => Promise<void>
+  confirmProposal: (proposal: ProposalView, confirmText?: string) => Promise<void>
   rejectProposal: (proposal: ProposalView) => Promise<void>
 }
 
@@ -49,11 +49,11 @@ export function useProposals({ setSnapshot }: ProposalsOptions): ProposalsState 
   }, [])
 
   const confirmProposal = useCallback(
-    async (proposal: ProposalView): Promise<void> => {
+    async (proposal: ProposalView, confirmText?: string): Promise<void> => {
       setBusy(proposal.id, true)
       dropError(proposal.id)
       try {
-        const next = await window.raya.org.confirmProposal(proposal.id)
+        const next = await window.raya.org.confirmProposal(proposal.id, confirmText)
         setSnapshot(next)
       } catch (error) {
         putError(proposal.id, humanizeIpcError(error))

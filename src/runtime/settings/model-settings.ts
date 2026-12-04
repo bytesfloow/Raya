@@ -962,6 +962,25 @@ export class ModelSettingsService {
     return notes.length > 0 ? `${result}${notes.join('')}` : result
   }
 
+  private describeOperationLabel(op: ModelSettingsOperation): string {
+    switch (op.kind) {
+      case 'bind_provider':
+        return `绑定供应商「${this.providerName(op.providerId)}」`
+      case 'set_preselected':
+        return `更新「${this.providerName(op.providerId)}」的预选模型`
+      case 'set_default':
+        return '设置默认模型'
+      case 'set_override':
+        return `设置「${this.botById(op.botId)?.name ?? op.botId}」的模型覆盖`
+      case 'save_key':
+        return `保存「${this.providerName(op.providerId)}」的密钥`
+      case 'remove_key':
+        return `移除「${this.providerName(op.providerId)}」的密钥`
+      case 'remove_provider':
+        return `移除「${this.providerName(op.providerId)}」的绑定`
+    }
+  }
+
   private describeOperationResult(op: ModelSettingsOperation): string {
     switch (op.kind) {
       case 'bind_provider':
@@ -1074,12 +1093,36 @@ export class ModelSettingsService {
     }
   }
 
+  /** bot / 团队被删除后，把指向已不存在 bot 的模型覆盖清掉，避免残留。 */
+  pruneOverrides(): void {
+    const settings = this.readStored()
+    const stale = Object.keys(settings.overrides).filter((botId) => !this.botById(botId))
+    if (stale.length === 0) return
+    const overrides = { ...settings.overrides }
+    for (const botId of stale) delete overrides[botId]
+    this.commit({ ...settings, overrides, updatedAt: new Date().toISOString() })
+    console.log(`[raya:models] pruned ${stale.length} stale model override(s)`)
+  }
+
   /** 兼容旧卡片；新交互一律走 applyOperation。 */
   async apply(input: ModelSettingsInput): Promise<string> {
     if (input.operations) {
-      const results: string[] = []
-      for (const op of input.operations) results.push(await this.applyOperation(op))
-      return results.join('\n')
+      // 多动作没有事务：中途失败时前面的动作已经落盘。绝不能笼统说「数据没有变化」，
+      // 必须如实列出哪些已生效、哪些没生效。
+      const done: string[] = []
+      let failure: string | null = null
+      for (const op of input.operations) {
+        try {
+          done.push(await this.applyOperation(op))
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error)
+          failure = `${this.describeOperationLabel(op)}：${detail}`
+          break
+        }
+      }
+      if (!failure) return done.join('\n')
+      const doneText = done.length > 0 ? `\n已生效：\n${done.map((item) => `- ${item}`).join('\n')}` : '\n已生效：无'
+      return `这次变更只完成了一部分。${doneText}\n未生效：\n- ${failure}\n请重新发起未生效的那部分。`
     }
     this.validate(input)
     const keys = { ...this.keyCache }

@@ -349,7 +349,9 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     () => emitSnapshot(),
     (payload: ProposalPayload, applied: AppliedProposal) =>
       manager?.handleProposalApplied(payload, applied),
-    modelSettings
+    modelSettings,
+    // 删除团队时要真正清掉磁盘上的工作区目录。
+    { workspaceRoot }
   )
   taskStore = createTaskStoreService({
     repo: activeRepo,
@@ -524,7 +526,7 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'org-confirm-proposal': {
       try {
         if (!proposals) throw new Error('变更服务尚未初始化。')
-        const view = await proposals.confirm(message.proposalId)
+        const view = await proposals.confirm(message.proposalId, message.confirmText)
         const snapshot = buildSnapshot()
         emitSnapshot()
         if (view.status === 'failed') {

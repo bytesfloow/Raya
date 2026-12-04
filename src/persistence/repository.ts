@@ -153,6 +153,7 @@ export interface OrganizationRepository {
   upsertProposal(record: ProposalRecord): void
   listProposals(conversationId?: string): ProposalRecord[]
   getProposal(id: string): ProposalRecord | null
+  deleteProposal(id: string): void
   clearProposals(conversationId: string): void
 
   /* ------------------------------- 应用注册 ------------------------------- */

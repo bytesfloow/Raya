@@ -111,7 +111,8 @@ export interface RayaApi {
   org: {
     getSnapshot: () => Promise<OrganizationSnapshot>
     setCurrentOrganization: (organizationId: string) => Promise<OrganizationSnapshot>
-    confirmProposal: (proposalId: string) => Promise<OrganizationSnapshot>
+    /** 确认一张待确认卡片；不可逆变更需要带上用户输入的确认短语。 */
+    confirmProposal: (proposalId: string, confirmText?: string) => Promise<OrganizationSnapshot>
     rejectProposal: (proposalId: string) => Promise<OrganizationSnapshot>
     /** 界面操作发起提案；校验、确认与生效逻辑和 Main bot 共用。 */
     proposeUi: (payload: ProposalPayload) => Promise<ProposalView>

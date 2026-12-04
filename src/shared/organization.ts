@@ -78,6 +78,11 @@ export interface ProposalView {
   summary: string
   changes: ProposalChange[]
   warnings: string[]
+  /**
+   * 不可逆变更的二次确认短语（目前只有删除团队）：界面上要求用户原样输入后才放开「确认」。
+   * 为空表示不需要二次确认。
+   */
+  confirmText?: string | null
   status: ProposalStatus
   createdAt: string
   resolvedAt: string | null

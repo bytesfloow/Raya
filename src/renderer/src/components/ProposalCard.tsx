@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import type { ProposalChange, ProposalKind, ProposalView } from '@shared/organization'
 import { formatStamp } from '../lib/format'
@@ -6,7 +7,7 @@ interface ProposalCardProps {
   proposal: ProposalView
   busy?: boolean
   error?: string | null
-  onConfirm?: (proposal: ProposalView) => void
+  onConfirm?: (proposal: ProposalView, confirmText?: string) => void
   onReject?: (proposal: ProposalView) => void
 }
 
@@ -81,9 +82,8 @@ function fieldValue(proposal: ProposalView, labels: string[]): string | null {
 }
 
 function settledText(proposal: ProposalView): string {
-  if (proposal.resultText && proposal.resultText.trim()) {
-    // Prefer a compact design-style sentence when we can compose one.
-  }
+  // 有结果文案就以它为准：它可能带着「后续处理失败」「只完成了一部分」这类必须让用户看见的信息。
+  if (proposal.resultText && proposal.resultText.trim()) return proposal.resultText.trim()
   const name =
     fieldValue(proposal, ['团队名称', '名称', 'Bot 名称']) ??
     proposal.title.replace(/^[^：:]*[：:]/, '').trim()
@@ -95,7 +95,7 @@ function settledText(proposal: ProposalView): string {
   if (proposal.kind === 'create_organization') {
     if (applied) {
       const memberPart = members && members !== '（仅 Chief）' ? `，成员为${members}` : ''
-      const chiefPart = chief ? `Chief 为入口` : ''
+      const chiefPart = chief ? `Chief 为${chief}` : ''
       return `已创建团队「${name}」。${chiefPart}${memberPart}。`.replace('。。', '。')
     }
     if (cancelled) return `未创建团队「${name}」。没有任何变更。`
@@ -116,15 +116,34 @@ function settledText(proposal: ProposalView): string {
     if (applied) return `已删除 bot「${name}」。`
     if (cancelled) return `未删除 bot「${name}」。没有任何变更。`
   }
-  return proposal.resultText?.trim() || proposal.summary
+  return proposal.summary
 }
 
-function kickerFor(status: ProposalView['status']): string {
-  if (status === 'pending') return '待确认'
-  if (status === 'applied') return '已确认'
-  if (status === 'rejected' || status === 'cancelled') return '已取消'
-  if (status === 'failed') return '未生效'
-  return '变更'
+function ChangesList({ proposal }: { proposal: ProposalView }): JSX.Element | null {
+  const changes = visibleChanges(proposal.changes)
+  if (changes.length === 0) return null
+  return (
+    <dl className="kv">
+      {changes.map((change, index) => (
+        <div key={`${change.label}-${index}`} style={{ display: 'contents' }}>
+          <dt>{displayLabel(change.label)}</dt>
+          <dd>{change.before ? `${change.before} → ${changeValue(change)}` : changeValue(change)}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** 风险提示必须看得见：删除后无法恢复、还有多少未归档任务会被一并删除等。 */
+function WarningList({ warnings }: { warnings: string[] }): JSX.Element | null {
+  if (warnings.length === 0) return null
+  return (
+    <ul className="card-warnings" data-proposal-warnings>
+      {warnings.map((warning, index) => (
+        <li key={index}>{warning}</li>
+      ))}
+    </ul>
+  )
 }
 
 export function ProposalCard({
@@ -137,6 +156,10 @@ export function ProposalCard({
   const pending = proposal.status === 'pending'
   const failed = proposal.status === 'failed'
   const stamp = formatStamp(proposal.resolvedAt ?? proposal.createdAt)
+  const [phrase, setPhrase] = useState('')
+  useEffect(() => {
+    setPhrase('')
+  }, [proposal.id, proposal.status])
 
   if (!pending) {
     const resultText = settledText(proposal)
@@ -157,6 +180,8 @@ export function ProposalCard({
         <div className={failed ? 'result is-error' : 'result'} data-proposal-result>
           {resultText}
         </div>
+        {/* 已处理的卡片也保留变更明细，方便回溯当时到底改了什么。 */}
+        <ChangesList proposal={proposal} />
         {extraError ? (
           <div className="card-error" data-proposal-error>
             {extraError}
@@ -171,7 +196,7 @@ export function ProposalCard({
               onClick={() => onConfirm?.(proposal)}
               disabled={busy}
             >
-              {busy ? '正在重试…' : '重试'}
+              {busy ? '正在重新校验…' : '重新确认'}
             </button>
           </div>
         ) : null}
@@ -179,6 +204,9 @@ export function ProposalCard({
       </div>
     )
   }
+
+  const required = proposal.confirmText ?? null
+  const phraseOk = !required || phrase.trim() === required
 
   return (
     <div
@@ -192,16 +220,21 @@ export function ProposalCard({
     >
       <div className="kicker">待确认</div>
       <h2>{KIND_TITLE[proposal.kind]}</h2>
-      <dl className="kv">
-        {visibleChanges(proposal.changes).map((change, index) => (
-          <div key={`${change.label}-${index}`} style={{ display: 'contents' }}>
-            <dt>{displayLabel(change.label)}</dt>
-            <dd>
-              {change.before ? `${change.before} → ${changeValue(change)}` : changeValue(change)}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <ChangesList proposal={proposal} />
+      <WarningList warnings={proposal.warnings} />
+      {required ? (
+        <label className="card-phrase">
+          <span>这是不可恢复的操作：请原样输入「{required}」后才能确认。</span>
+          <input
+            type="text"
+            value={phrase}
+            placeholder={required}
+            disabled={busy}
+            data-proposal-phrase
+            onChange={(event) => setPhrase(event.target.value)}
+          />
+        </label>
+      ) : null}
       {error ? <div className="card-error">{error}</div> : null}
       <div className="card-actions">
         <button
@@ -217,12 +250,20 @@ export function ProposalCard({
           className="btn btn-primary"
           type="button"
           data-action="confirm"
-          onClick={() => onConfirm?.(proposal)}
-          disabled={busy}
+          onClick={() => onConfirm?.(proposal, required ? phrase : undefined)}
+          disabled={busy || !phraseOk}
         >
           {busy ? '正在写入…' : CONFIRM_LABEL[proposal.kind]}
         </button>
       </div>
     </div>
   )
+}
+
+function kickerFor(status: ProposalView['status']): string {
+  if (status === 'pending') return '待确认'
+  if (status === 'applied') return '已确认'
+  if (status === 'rejected' || status === 'cancelled') return '已取消'
+  if (status === 'failed') return '未生效'
+  return '变更'
 }

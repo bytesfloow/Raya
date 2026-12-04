@@ -130,6 +130,8 @@ export interface OrgConfirmProposalRequest {
   type: 'org-confirm-proposal'
   requestId: string
   proposalId: string
+  /** 不可逆变更的二次确认短语（用户原样输入的内容）。 */
+  confirmText?: string
 }
 
 export interface OrgRejectProposalRequest {

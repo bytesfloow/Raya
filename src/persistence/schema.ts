@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -13,19 +13,52 @@ function migrate(db: DatabaseSync, databasePath: string): void {
     (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version ?? 0
   )
   if (version === SCHEMA_VERSION) return
+  if (version > SCHEMA_VERSION) {
+    throw new Error(
+      `数据库结构比本程序新：${databasePath} 的 user_version 为 ${version}，本程序只认到 ${SCHEMA_VERSION}。请升级程序后再启动。`
+    )
+  }
 
   const tableCount = db
     .prepare(
       "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
     )
     .get() as { count: number }
-  if (version !== 0 || tableCount.count > 0) {
-    throw new Error(
-      `数据库结构不匹配：${databasePath} 的 user_version 为 ${version}，本程序要求 ${SCHEMA_VERSION}。请删除该数据库文件后重启。`
-    )
+  if (version === 0 && tableCount.count === 0) {
+    createSchema(db)
+    return
   }
 
-  createSchema(db)
+  // 老库：只补增量列，绝不删数据，也不再要求用户删库重建。
+  applyAdditiveMigrations(db)
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
+  console.log(`[raya:db] schema upgraded ${version} -> ${SCHEMA_VERSION} (${databasePath})`)
+}
+
+/** 增量列：老库缺列就补，已有则跳过；可重复执行。 */
+function applyAdditiveMigrations(db: DatabaseSync): void {
+  // 工具调用记录：重启后历史对话里仍能看到当时做了什么。
+  addColumnIfMissing(db, 'conversation_messages', 'tools_json', 'tools_json TEXT')
+  // 不可逆变更的二次确认短语。
+  addColumnIfMissing(db, 'proposals', 'confirm_text', 'confirm_text TEXT')
+  // 载荷里是否带过密钥（密钥本身不落盘）：重启后据此作废，避免静默丢密钥。
+  addColumnIfMissing(db, 'proposals', 'has_secret', 'has_secret INTEGER NOT NULL DEFAULT 0')
+}
+
+function addColumnIfMissing(
+  db: DatabaseSync,
+  table: string,
+  column: string,
+  ddl: string
+): void {
+  const exists = db
+    .prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { hit: number } | undefined
+  if (!exists) return
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+  if (columns.some((item) => item.name === column)) return
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`)
+  console.log(`[raya:db] added column ${table}.${column}`)
 }
 
 function createSchema(db: DatabaseSync): void {
@@ -164,6 +197,7 @@ function createSchema(db: DatabaseSync): void {
         role TEXT NOT NULL,
         text TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL,
+        tools_json TEXT,
         created_at TEXT NOT NULL
       );
 
@@ -190,7 +224,9 @@ function createSchema(db: DatabaseSync): void {
         )),
         created_at TEXT NOT NULL,
         resolved_at TEXT,
-        result_text TEXT
+        result_text TEXT,
+        confirm_text TEXT,
+        has_secret INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE INDEX IF NOT EXISTS ix_proposals_conv

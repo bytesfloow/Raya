@@ -28,11 +28,13 @@ import type {
 } from '../../shared/organization'
 import { nowIso, type OrganizationRepository } from '../../persistence'
 import type { AppliedProposal, ProposalPayload, ProposalService } from '../organization/proposals'
+import { UI_PROPOSAL_CONVERSATION_ID } from '../organization/proposals'
 import type { SessionBackend } from './backend'
 import { interruptedTurnNotice } from './interrupted'
 import { buildChiefSystemPrompt, buildTaskSystemPrompt } from './prompts'
 import { ConversationService } from './service'
 import { buildMainBotSystemPrompt } from '../main-bot/prompt'
+import { renderMainBotOverview } from '../main-bot/overview'
 import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { AppCatalogService } from '../apps/catalog'
@@ -308,6 +310,12 @@ export class ConversationManager {
       await this.applyModelToLiveServices().catch((error: unknown) => {
         console.error('[raya:chat] apply model settings to live sessions failed', error)
       })
+      // 系统管家的提示词里带着「系统现状」快照：模型变了就重建它的会话刷新概览
+      // （历史消息与会话文件都保留，只是换一份提示词与工具集）。
+      await this.rebuildSessionsForBots([this.repo.getSnapshotBase().mainBot.id], '模型设置已变更，系统现状概览需要刷新。')
+      for (const notice of applied.notices) {
+        this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
+      }
       return
     }
 
@@ -320,6 +328,13 @@ export class ConversationManager {
     }
     // 删除类变更会让团队 / 任务从库里消失：挂在它们下面的会话不能再沿用旧角色。
     await this.discardSessionsOfVanishedSubjects()
+
+    // 系统管家的提示词里带着「系统现状」快照：结构性变更后重建它的会话，让概览跟着更新。
+    // 历史消息与会话文件都保留，只是换一份提示词与工具集；正在生成时自动推迟到回合结束。
+    await this.rebuildSessionsForBots(
+      [this.repo.getSnapshotBase().mainBot.id],
+      '团队或成员已变更，系统现状概览需要刷新。'
+    )
 
     for (const notice of applied.notices) {
       this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
@@ -1209,6 +1224,15 @@ export class ConversationManager {
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'main', null)
       const apps = this.appCatalog.listForBot(mainBot.id)
+      // 系统现状随提示词一起注入：省掉一轮「先查再答」，也避免它按旧记忆回答。
+      const overview = renderMainBotOverview({
+        repo: this.repo,
+        modelSettings: this.modelSettings,
+        pendingProposalTitles: this.proposals
+          .getPendingViews()
+          .filter((view) => view.conversationId !== UI_PROPOSAL_CONVERSATION_ID)
+          .map((view) => view.title)
+      })
       // 系统管家是单体：不派发任务，系统级变更走系统 CLI（raya-*）。
       const role = agentRoleForBot(mainBot)
       const identity: AgentIdentity = {
@@ -1233,7 +1257,7 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: buildMainBotSystemPrompt(apps, this.customApps?.userRoot),
+        systemPrompt: buildMainBotSystemPrompt(apps, this.customApps?.userRoot, overview),
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,

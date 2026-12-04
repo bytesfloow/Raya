@@ -34,9 +34,22 @@ function resolveTeam(snapshot, ref) {
 }
 
 function resolveBot(snapshot, ref) {
-  const found = collectBots(snapshot).find((bot) => matches(bot, ref))
-  if (found) return found
-  const names = collectBots(snapshot).map((bot) => bot.name).join('、')
+  const text = String(ref || '').trim().toLowerCase()
+  const all = collectBots(snapshot)
+  // id 唯一，优先按 id 命中；名字只在团队内唯一，跨团队可能重名。
+  const byId = all.find((bot) => String(bot.id || '').toLowerCase() === text)
+  if (byId) return byId
+  const byName = all.filter((bot) => String(bot.name || '').toLowerCase() === text)
+  if (byName.length > 1) {
+    const candidates = byName
+      .map((bot) => `${bot.name}（${teamLabel(snapshot, bot)}，id=${bot.id}）`)
+      .join('、')
+    throw new Error(
+      `有多个同名 bot「${ref}」：${candidates}。为避免操作错对象，请改用 id 指定。`
+    )
+  }
+  if (byName.length === 1) return byName[0]
+  const names = all.map((bot) => bot.name).join('、')
   throw new Error(`找不到 bot「${ref}」。现有 bot：${names}。`)
 }
 

@@ -65,11 +65,13 @@ function query(kind, input) {
 function propose(kind, input, options = {}) {
   const response = send('propose', kind, input)
   const message = response.data && response.data.message ? response.data.message : ''
+  const code = response.code ?? null
   if (options.json) {
     console.log(
       JSON.stringify({
         ok: response.ok,
         outcome: response.outcome ?? null,
+        code,
         message,
         proposalId: response.data ? response.data.proposalId : null,
         error: response.error ?? null
@@ -80,7 +82,8 @@ function propose(kind, input, options = {}) {
   } else if (response.outcome === 'rejected') {
     console.log(message || '用户取消了这次变更，数据没有变化。')
   } else {
-    console.error(`变更失败：${response.error || message || '未知原因'}`)
+    // 带上稳定错误码，调用方才能区分「有卡未处理 / 已生效过 / 被拦下 / 真失败」。
+    console.error(`变更失败${code ? `[${code}]` : ''}：${response.error || message || '未知原因'}`)
   }
   return response.outcome === 'applied' ? 0 : 1
 }

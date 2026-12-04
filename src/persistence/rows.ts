@@ -63,6 +63,8 @@ export interface TaskMessageRow {
   role: ChatMessage['role']
   text: string
   status: ChatMessage['status']
+  /** 只有 conversation_messages 有这一列：工具调用记录（已脱敏限长）。 */
+  tools_json?: string | null
   created_at: string
 }
 
@@ -135,6 +137,8 @@ export interface ProposalRow {
   created_at: string
   resolved_at: string | null
   result_text: string | null
+  confirm_text: string | null
+  has_secret: number
 }
 
 export interface ConversationRecord {
@@ -159,6 +163,10 @@ export interface ProposalRecord {
   createdAt: string
   resolvedAt: string | null
   resultText: string | null
+  /** 不可逆变更的二次确认短语；为空表示不需要。 */
+  confirmText: string | null
+  /** 落盘前载荷里是否带过密钥（密钥本身不写盘）。 */
+  hasSecret: boolean
 }
 
 export function rowToBot(row: BotRow): BotRecord {
@@ -261,7 +269,9 @@ export function rowToProposal(row: ProposalRow): ProposalRecord {
     status: row.status,
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
-    resultText: row.result_text
+    resultText: row.result_text,
+    confirmText: row.confirm_text ?? null,
+    hasSecret: row.has_secret === 1
   }
 }
 

@@ -28,10 +28,14 @@ const HELP = `raya-org —— 团队与成员
   raya-org bot copy <bot> --to <团队> --name <新名称>
   raya-org bot delete <bot> [--reason <原因>]
 
+  raya-org tasks [--team <团队>]
+
 规则：
 - 团队必须有且只有一个 Chief；新建团队时用 --chief 或 --chief-bot 指定。
 - 变更会生成确认卡片，用户确认后才生效；被拒绝时数据不变。
 - 系统管家不是团队成员，不能被移动、复制或删除。
+- tasks 只给任务的数量与状态分布，不含任务内容、对话与交付物。
+- bot 名称只在团队内唯一：跨团队重名时必须用 id 指定，否则会直接报错。
 
 通用：所有 list / show 支持 --json 输出结构化结果；团队参数可用 id、名称或 default（当前团队）。
 退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
@@ -45,7 +49,8 @@ function main(argv) {
   const [group, action, ...rest] = positional
   if (group === 'team') return teamAction(action, rest, flags)
   if (group === 'bot') return botAction(action, rest, flags)
-  throw new UsageError(`未知对象「${group}」：只有 team / bot。用 --help 看用法。`)
+  if (group === 'tasks') return tasksAction(flags)
+  throw new UsageError(`未知对象「${group}」：只有 team / bot / tasks。用 --help 看用法。`)
 }
 
 function snapshot() {
@@ -167,6 +172,49 @@ function botAction(action, rest, flags) {
 
 function jsonOpt(flags) {
   return { json: has(flags, 'json') }
+}
+
+/** 任务概况：只读，只有数量与状态分布。 */
+function tasksAction(flags) {
+  assertKnown(flags, ['team'])
+  const asJson = has(flags, 'json')
+  const teamRef = text(flags, 'team')
+  const summary = query('task.summary', {})
+  const rows = teamRef
+    ? summary.organizations.filter((row) => {
+        const organization = resolveTeam(snapshot(), teamRef)
+        return row.organizationId === organization.id
+      })
+    : summary.organizations
+  const scoped = teamRef
+    ? {
+        total: rows.reduce((sum, row) => sum + row.total, 0),
+        unarchived: rows.reduce((sum, row) => sum + row.unarchived, 0),
+        working: rows.reduce((sum, row) => sum + row.working, 0),
+        reported: rows.reduce((sum, row) => sum + row.reported, 0),
+        failed: rows.reduce((sum, row) => sum + row.failed, 0),
+        archived: rows.reduce((sum, row) => sum + row.archived, 0),
+        organizations: rows
+      }
+    : summary
+  if (asJson) {
+    console.log(JSON.stringify(scoped, null, 2))
+    return 0
+  }
+  if (scoped.total === 0) {
+    console.log('当前没有任何任务。')
+    return 0
+  }
+  console.log(
+    `任务概况：共 ${scoped.total} 项；未归档 ${scoped.unarchived} 项（进行中 ${scoped.working}、已汇报未归档 ${scoped.reported}、失败未归档 ${scoped.failed}）；已归档 ${scoped.archived} 项。`
+  )
+  if (teamRef) return 0
+  for (const row of scoped.organizations) {
+    console.log(
+      `- ${row.organizationName}：共 ${row.total} 项，未归档 ${row.unarchived} 项（进行中 ${row.working}、已汇报未归档 ${row.reported}、失败未归档 ${row.failed}），已归档 ${row.archived} 项`
+    )
+  }
+  return 0
 }
 
 function listTeams(asJson) {

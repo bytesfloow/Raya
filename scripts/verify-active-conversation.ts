@@ -1,9 +1,9 @@
 /**
  * 上次活动会话的回归（BUG-NAV-3）：
- * - 选中任务会话后写入 app_state，重启（重开 SQLite）后仍解析出同一个会话 id；
- * - 只保存可验证的 id：main / 不存在的任务不会被记录；
- * - 任务或成员删除后快照回落到当前团队 Chief；团队也删光时回落到 null；
- * - 0 团队的库重启后仍然是 0 团队 / 当前团队 null / 活动会话 null，启动不抛异常。
+ * - 系统管家会话与业务团队的 Chief 会话会被记住，重启（重开 SQLite）后仍解析出同一个会话 id；
+ * - 只保存可验证的 id：任务会话（只读弹窗）不会被记录；
+ * - 团队删除后快照回落到当前团队 Chief；团队也删光时回落到 null；
+ * - 0 团队的库重启后仍然是 0 团队 / 当前团队 null，启动不抛异常。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * 使用项目内 tmp/verify-active-conversation/runtime-tmp 下的隔离 SQLite。
@@ -22,6 +22,7 @@ import {
   recordActiveConversation,
   resolveActiveConversation
 } from '../src/runtime/navigation/active-conversation.ts'
+import { MAIN_CONVERSATION_ID } from '../src/shared/chat.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-active-conversation')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
@@ -55,38 +56,32 @@ async function main(): Promise<void> {
       newChief: { name: '会话首席', title: '总指挥', responsibilities: '协调' },
       newMembers: [{ name: '会话执行', title: '执行', responsibilities: '执行任务' }]
     })
-    const member = team.bots.find((bot) => !bot.isChief)!
-    const taskId = 'task-verify-active'
-    const conversationId = `task:${taskId}`
-    repo.createTask({
-      id: taskId,
-      organizationId: team.id,
-      parentTaskId: null,
-      dispatcherKind: 'user',
-      dispatcherBotId: null,
-      dispatcherName: '用户',
-      executorBotId: member.id,
-      executorName: member.name,
-      title: '被记住的任务会话',
-      instructions: '',
-      conversationId
-    })
+    const chiefConversation = `chief:${team.id}`
 
     record(
-      'unverifiable-conversations-are-ignored',
-      recordActiveConversation(repo, 'main') === false &&
-        recordActiveConversation(repo, 'task:task-does-not-exist') === false &&
+      'task-conversations-are-ignored',
+      recordActiveConversation(repo, 'task:task-does-not-exist') === false &&
         repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) === null,
       `stored=${repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) ?? '(none)'}`
     )
 
-    const changed = recordActiveConversation(repo, conversationId)
+    // 系统管家会话永远存在：可以被记住，重启后回到它。
+    const mainChanged = recordActiveConversation(repo, MAIN_CONVERSATION_ID)
     record(
-      'task-conversation-is-persisted',
+      'main-conversation-is-persisted',
+      mainChanged === true && resolveActiveConversation(repo) === MAIN_CONVERSATION_ID,
+      `changed=${mainChanged} resolved=${String(resolveActiveConversation(repo))}`
+    )
+
+    const changed = recordActiveConversation(repo, chiefConversation)
+    record(
+      'chief-conversation-is-persisted',
       changed === true &&
-        resolveActiveConversation(repo) === conversationId &&
-        (repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) ?? '').includes(taskId),
-      `resolved=${resolveActiveConversation(repo)} stored=${repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) ?? '(none)'}`
+        resolveActiveConversation(repo) === chiefConversation &&
+        (repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) ?? '').includes(chiefConversation),
+      `resolved=${String(resolveActiveConversation(repo))} stored=${
+        repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) ?? '(none)'
+      }`
     )
 
     // 重启：重开同一个数据库，快照字段应一致。
@@ -95,72 +90,32 @@ async function main(): Promise<void> {
     await repo.open()
     record(
       'restart-restores-active-conversation',
-      resolveActiveConversation(repo) === conversationId,
-      `afterRestart=${resolveActiveConversation(repo)} expected=${conversationId}`
+      resolveActiveConversation(repo) === chiefConversation,
+      `afterRestart=${String(resolveActiveConversation(repo))} expected=${chiefConversation}`
     )
 
-    // 会话删除后回落到当前团队 Chief，并写回回落结果。
-    repo.deleteTask(taskId)
-    const afterTaskDelete = resolveActiveConversation(repo)
+    // 团队删除后回落到当前团队 Chief；当前团队也没了就回落成 null，并写回回落结果。
+    repo.deleteOrganization({ organizationId: team.id })
     record(
-      'deleted-task-falls-back-to-chief',
-      afterTaskDelete === `chief:${team.id}` &&
-        (repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) ?? '').includes(`chief:${team.id}`),
-      `fallback=${String(afterTaskDelete)} stored=${repo.getAppStateValue(ACTIVE_CONVERSATION_KEY) ?? '(none)'}`
+      'deleted-team-falls-back-to-null',
+      repo.listOrganizations().length === 0 && resolveActiveConversation(repo) === null,
+      `teams=${repo.listOrganizations().length} resolved=${String(resolveActiveConversation(repo))}`
     )
 
-    // 成员删除（任务执行者被置空）同样视为会话失效。
-    const secondTaskId = 'task-verify-active-second'
-    const secondConversation = `task:${secondTaskId}`
-    repo.createTask({
-      id: secondTaskId,
-      organizationId: team.id,
-      parentTaskId: null,
-      dispatcherKind: 'user',
-      dispatcherBotId: null,
-      dispatcherName: '用户',
-      executorBotId: member.id,
-      executorName: member.name,
-      title: '成员删除后失效',
-      instructions: '',
-      conversationId: secondConversation
-    })
-    recordActiveConversation(repo, secondConversation)
-    repo.updateTask(secondTaskId, { status: 'archived' })
-    repo.deleteMember({ botId: member.id })
-    record(
-      'deleted-member-conversation-falls-back',
-      resolveActiveConversation(repo) === `chief:${team.id}`,
-      `resolved=${String(resolveActiveConversation(repo))}`
-    )
-
-    // 团队也删光（含脚本自建的探针团队）：0 团队时当前团队与活动会话都必须是 null，
-    // 不能报错，也不能留一个指向已删团队的假 id。
-    for (const organization of repo.listOrganizations()) {
-      repo.deleteOrganization({ organizationId: organization.id })
-    }
-    record(
-      'no-business-team-falls-back-to-null',
-      repo.listOrganizations().length === 0 &&
-        repo.getCurrentOrganizationId() === null &&
-        resolveActiveConversation(repo) === null,
-      `teams=${repo.listOrganizations().length} current=${String(
-        repo.getCurrentOrganizationId()
-      )} resolved=${String(resolveActiveConversation(repo))}`
-    )
-
-    // 强化：0 团队的库重启后依然 0 团队、当前团队 null、活动会话 null，启动不报错。
+    // 0 团队时系统管家会话仍然可记：重启后回到系统管家，而不是 null。
+    recordActiveConversation(repo, MAIN_CONVERSATION_ID)
     await repo.close()
     repo = createOrganizationRepository(DB_PATH)
+    await repo.open()
     const reopenedHealth = await repo.open()
     const reopened = repo.getSnapshotBase()
     record(
-      'restart-with-zero-teams-keeps-everything-null',
+      'restart-with-zero-teams-restores-main',
       reopenedHealth.status === 'ready' &&
         reopened.organizations.length === 0 &&
         reopened.currentOrganizationId === null &&
         reopened.mainBot.isMain === true &&
-        resolveActiveConversation(repo) === null,
+        resolveActiveConversation(repo) === MAIN_CONVERSATION_ID,
       `status=${reopenedHealth.status} teams=${reopened.organizations.length} ` +
         `current=${String(reopened.currentOrganizationId)} ` +
         `resolved=${String(resolveActiveConversation(repo))}`

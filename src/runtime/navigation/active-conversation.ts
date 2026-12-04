@@ -8,6 +8,7 @@
  */
 import type { OrganizationRepository } from '../../persistence'
 import {
+  MAIN_CONVERSATION_ID,
   chiefConversationId,
   isChiefConversationId,
   organizationIdFromConversation
@@ -41,11 +42,12 @@ function parseRecord(raw: string | null): ActiveConversationRecord | null {
   }
 }
 
-/** 会话 id 现在仍然有效吗？只认仍存在的业务团队 Chief 会话。 */
+/** 会话 id 现在仍然有效吗？系统管家会话与仍存在的业务团队 Chief 会话都算。 */
 export function isValidActiveConversation(
   repo: OrganizationRepository,
   conversationId: string
 ): boolean {
+  if (conversationId === MAIN_CONVERSATION_ID) return true
   if (isChiefConversationId(conversationId)) {
     const organizationId = organizationIdFromConversation(conversationId)
     if (!organizationId) return false
@@ -61,7 +63,7 @@ function persist(repo: OrganizationRepository, record: ActiveConversationRecord)
 
 /**
  * 记录用户当前所在的会话。返回是否真的写入了状态（用于决定是否广播快照）。
- * 无法验证的 id（main / 任务会话）一律忽略，绝不写入脏 id。
+ * 无法验证的 id（任务会话）一律忽略，绝不写入脏 id。
  */
 export function recordActiveConversation(
   repo: OrganizationRepository,

@@ -64,10 +64,11 @@ const api: RayaApi = {
         IPC_CHANNELS.orgSetCurrent,
         organizationId
       ) as Promise<OrganizationSnapshot>,
-    confirmProposal: (proposalId) =>
+    confirmProposal: (proposalId, confirmText) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.orgConfirmProposal,
-        proposalId
+        proposalId,
+        confirmText
       ) as Promise<OrganizationSnapshot>,
     rejectProposal: (proposalId) =>
       ipcRenderer.invoke(

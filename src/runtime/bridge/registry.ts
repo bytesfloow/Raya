@@ -8,6 +8,7 @@ import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { AgentIdentity } from '../agent-tools/support'
 import type { ProposalService } from '../organization/proposals'
+import { summarizeTasks } from '../organization/task-summary'
 import { listAppAdminViews } from '../apps/service'
 
 export interface BridgeContext {
@@ -59,7 +60,12 @@ export const QUERY_KINDS: Record<string, (input: unknown, ctx: BridgeContext) =>
   'model.settings': (_input, ctx) => {
     if (!ctx.modelSettings) throw new Error('模型设置服务尚未初始化。')
     return ctx.modelSettings.getView()
-  }
+  },
+  /**
+   * 任务概况：只给数量与状态分布，不给任何任务正文、对话或交付物。
+   * 系统管家据此在删除团队 / 成员前把影响面讲清楚。
+   */
+  'task.summary': (_input, ctx) => summarizeTasks(ctx.repo)
 }
 
 export const PROPOSAL_KINDS: readonly ProposalKind[] = [

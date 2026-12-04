@@ -215,6 +215,11 @@ export function createShellTool(options: ShellToolOptions): unknown {
       type: 'object',
       properties: {
         command: { type: 'string', description: '要执行的 PowerShell 命令。' },
+        purpose: {
+          type: 'string',
+          description:
+            '一句话说明这一步在做什么，给用户看的，不超过 30 个字，例如「读取团队清单」「提交删除团队的变更」。'
+        },
         timeout: {
           type: 'integer',
           description: '可选。超时毫秒数，默认 120000，最多 600000。'

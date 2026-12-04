@@ -293,8 +293,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.orgSetCurrent, (_event, organizationId: unknown) =>
     requireSupervisor().setCurrentOrganization(requireString(organizationId, '团队标识'))
   )
-  ipcMain.handle(IPC_CHANNELS.orgConfirmProposal, (_event, proposalId: unknown) =>
-    requireSupervisor().confirmProposal(requireString(proposalId, '变更标识'))
+  ipcMain.handle(IPC_CHANNELS.orgConfirmProposal, (_event, proposalId: unknown, confirmText: unknown) =>
+    requireSupervisor().confirmProposal(
+      requireString(proposalId, '变更标识'),
+      typeof confirmText === 'string' ? confirmText : undefined
+    )
   )
   ipcMain.handle(IPC_CHANNELS.orgRejectProposal, (_event, proposalId: unknown) =>
     requireSupervisor().rejectProposal(requireString(proposalId, '变更标识'))

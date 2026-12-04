@@ -1,4 +1,5 @@
 import {
+  MAIN_CONVERSATION_ID,
   chiefConversationId,
   isChiefConversationId,
   organizationIdFromConversation
@@ -58,6 +59,7 @@ export function fallbackView(snapshot: OrganizationSnapshot | null): FallbackVie
 export function restoredView(snapshot: OrganizationSnapshot | null): ActiveView | null {
   const conversationId = snapshot?.activeConversationId ?? null
   if (!snapshot || !conversationId) return null
+  if (conversationId === MAIN_CONVERSATION_ID) return { kind: 'main' }
   if (isChiefConversationId(conversationId)) {
     const organizationId = organizationIdFromConversation(conversationId)
     const organization =
