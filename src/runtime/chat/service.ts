@@ -76,8 +76,6 @@ export interface ConversationServiceOptions {
     status: 'complete' | 'cancelled' | 'error'
     finalText: string
   }) => void
-  /** 用户取消生成时释放待确认变更，避免工具一直挂起。 */
-  onCancel?: () => void
   /** 新对话或配置重置时清空已持久化的消息与会话文件索引；返回清空时间。 */
   onResetHistory?: () => string | null
   /** 从持久化恢复的上次清空上下文时间。 */
@@ -174,7 +172,6 @@ export class ConversationService {
     status: 'complete' | 'cancelled' | 'error'
     finalText: string
   }) => void
-  private readonly onCancel?: () => void
   private readonly onResetHistory?: () => string | null
   private readonly model?: unknown
   private readonly modelRuntime?: unknown
@@ -214,7 +211,6 @@ export class ConversationService {
     this.onSessionFile = options.onSessionFile
     this.onMessage = options.onMessage
     this.onRunSettled = options.onRunSettled
-    this.onCancel = options.onCancel
     this.onResetHistory = options.onResetHistory
     this.model = options.model
     this.modelRuntime = options.modelRuntime
@@ -329,7 +325,7 @@ export class ConversationService {
     }
   }
 
-  /** 模型设置确认后切换已打开会话的模型；未创建的会话下次创建时自动使用新模型。 */
+  /** 模型设置生效后切换已打开会话的模型；未创建的会话下次创建时自动使用新模型。 */
   async applyModel(model: unknown, label: string): Promise<void> {
     if (!this.session?.setModel) return
     try {
@@ -439,13 +435,6 @@ export class ConversationService {
       phase: 'cancelling',
       statusText: '正在取消生成…'
     })
-
-    // 先让待确认的变更以「已取消」收口，避免工具调用挂住。
-    try {
-      this.onCancel?.()
-    } catch (error) {
-      console.error('[raya:chat] onCancel failed', error)
-    }
 
     try {
       await this.session?.cancel()
@@ -595,7 +584,7 @@ export class ConversationService {
 
   /**
    * 追加一条系统回执：既显示在会话里，也写进模型上下文，下一轮不会再说「数据没变」。
-   * 不触发模型生成（例如变更已生效的确认）。
+   * 不触发模型生成。
    */
   appendAgentNotice(text: string): void {
     this.appendVisibleNotice(text)

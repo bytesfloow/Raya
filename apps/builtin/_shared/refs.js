@@ -1,6 +1,6 @@
 /**
  * 团队 / bot 的引用解析：按 id 或名称，大小写不敏感。
- * 提案接口里多数字段要求稳定 id（团队、bot），所以 CLI 先解析再提交。
+ * 变更接口里多数字段要求稳定 id（团队、bot），所以 CLI 先解析再提交。
  */
 function collectBots(snapshot) {
   return [

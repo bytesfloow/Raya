@@ -5,7 +5,7 @@
  * 看不到它，就会沿用旧的失败汇报说「没成功、数据没变」。
  *
  * 场景（不启动 Electron、不调用真实模型）：
- * 1. 组织管理员对成员 delete_member 出卡 → 用户确认 → 数据真的删除；
+ * 1. 系统管家直接执行 delete_member → 数据真的删除；
  * 2. Main 会话收到系统回执；此时 Main 还没有底层会话，回执先排队；
  * 3. Main 下一次发言创建会话后，回执被补进模型上下文（appendContext）；
  * 4. 回执同时保留在 Main 的可见消息里，重启后仍可读。
@@ -19,7 +19,7 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
-import { ProposalService } from '../src/runtime/organization/proposals.ts'
+import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { CustomAppService } from '../src/runtime/apps/custom.ts'
@@ -66,8 +66,8 @@ async function main(): Promise<void> {
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService(APPS_ROOT)
-  await customApps.ensureRoot()
+  const customApps = new CustomAppService({ userRoot: APPS_ROOT, builtinRoot: join(APPS_ROOT, 'builtin'), binRoot: join(APPS_ROOT, 'bin') })
+  await customApps.ensureRoots()
 
   const contexts: string[] = []
   const sends: string[] = []
@@ -91,16 +91,16 @@ async function main(): Promise<void> {
   }
 
   let manager: ConversationManager | null = null
-  const proposals = new ProposalService(
+  const actions = new SystemActionService(
     repo,
     () => undefined,
-    (payload, applied) => manager?.handleProposalApplied(payload, applied),
+    (action, applied) => manager?.handleActionApplied(action, applied),
     undefined,
     customApps
   )
   manager = new ConversationManager({
     repo,
-    proposals,
+    actions,
     tasks: createTaskStoreService({
       repo,
       workspaceRoot: WORKSPACE_ROOT,
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
     }),
     backend,
     workspaceRoot: WORKSPACE_ROOT,
-    appsRoot: APPS_ROOT,
+    appBinDir: join(APPS_ROOT, 'bin'),
     emitChat: () => undefined,
     customApps
   })
@@ -122,23 +122,17 @@ async function main(): Promise<void> {
     })
     const member = team.bots.find((bot) => bot.name === '待删成员')!
 
-    /* ---------------- 1. 出卡 → 确认：数据真的删除 ---------------- */
-    const pending = proposals.propose(
-      { kind: 'delete_member', input: { botId: member.id, reason: 'FIX-4 回归' } },
-      undefined,
-      MAIN_CONVERSATION_ID
-    )
-    const view = await waitFor(() => proposals.getPendingViews()[0])
-    record('delete-member-card-created', Boolean(view), `proposalId=${view?.id ?? '(none)'}`)
-    const confirmed = await proposals.confirm(view!.id)
+    /* ---------------- 1. 直接执行：数据真的删除 ---------------- */
+    const outcome = await actions.execute({
+      kind: 'delete_member',
+      input: { botId: member.id, reason: 'FIX-4 回归' }
+    })
     record(
       'delete-member-really-applied',
-      confirmed.status === 'applied' &&
+      outcome.status === 'applied' &&
         repo.getOrganization(team.id)?.bots.every((bot) => bot.id !== member.id) === true,
-      `status=${confirmed.status} result=${confirmed.resultText ?? ''}`
+      `status=${outcome.status} result=${outcome.message}`
     )
-    // propose 的 Promise 由确认收口；不 await 的话这里吞掉即可。
-    void pending.catch(() => undefined)
 
     /* ---------------- 2. 回执出现在 Main 可见消息里 ---------------- */
     let notice: { role: string; text: string } | null = null

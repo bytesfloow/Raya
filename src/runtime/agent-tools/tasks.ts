@@ -1,7 +1,7 @@
 /**
  * Chief / worker 的任务域工具：派发、汇报、查看、归档、读归档与任务工作区。
  *
- * 这些是角色日常操作，直接写入并返回结构化结果，不走 ProposalService 的确认卡片。
+ * 这些是角色日常操作，直接写入并返回结构化结果。
  * 权限与写入路径仍然只有 ConversationManager / TaskStoreService 一条。
  */
 import type { ArchiveDetail, ArchiveView, TaskStatus } from '../../shared/organization'

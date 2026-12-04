@@ -13,35 +13,31 @@ const cdp = (command, ...args) =>
     maxBuffer: 4 * 1024 * 1024
   })
 const save = (name, text) => writeFileSync(`${dir}/${name}`, text, 'utf8')
-const confirm = () =>
-  cdp(
-    'eval',
-    "(() => { const b=[...document.querySelectorAll('[data-action=confirm]')].find(x=>x.closest('[data-proposal-status=pending]')); if(!b) return 'none'; b.click(); return 'clicked'; })()"
-  )
+const settle = () => new Promise((resolve) => setTimeout(resolve, 800))
 
-// 确认当前在 Main bot 对话、无待确认卡片
-console.log(cdp('eval', "(() => ({main: !!document.querySelector('.nav-main.active'), pending: document.querySelectorAll('[data-proposal-status=pending]').length}))()").trim())
+// 确认当前在 Main bot 对话；夹具写入后会直接执行
+console.log(cdp('eval', "(() => ({main: !!document.querySelector('.nav-main.active')}))()").trim())
 
-save('state-b1-card.json', cdp('fixture', `@${fixtures}/fixture-bind-zai.json`))
-confirm()
-save('state-b1-confirmed.json', cdp('snapshot'))
+save('state-b1-action.json', cdp('fixture', `@${fixtures}/fixture-bind-zai.json`))
+await settle()
+save('state-b1-applied.json', cdp('snapshot'))
 
-save('state-b2-card.json', cdp('fixture', `@${fixtures}/fixture-preselect-google.json`))
-confirm()
+save('state-b2-action.json', cdp('fixture', `@${fixtures}/fixture-preselect-google.json`))
+await settle()
 
-save('state-b3-card.json', cdp('fixture', `@${fixtures}/fixture-default-override.json`))
-confirm()
+save('state-b3-action.json', cdp('fixture', `@${fixtures}/fixture-default-override.json`))
+await settle()
 save('state-b3-applied.json', cdp('settings'))
 
-save('state-b4-save-key-card.json', cdp('fixture', `@${fixtures}/fixture-save-key-zai.json`))
-confirm()
-save('state-b4-clear-key-card.json', cdp('fixture', `@${fixtures}/fixture-clear-key-zai.json`))
-confirm()
-save('state-b4-save-key-card2.json', cdp('fixture', `@${fixtures}/fixture-save-key-zai.json`))
-confirm()
+save('state-b4-save-key-action.json', cdp('fixture', `@${fixtures}/fixture-save-key-zai.json`))
+await settle()
+save('state-b4-clear-key-action.json', cdp('fixture', `@${fixtures}/fixture-clear-key-zai.json`))
+await settle()
+save('state-b4-save-key-action2.json', cdp('fixture', `@${fixtures}/fixture-save-key-zai.json`))
+await settle()
 
-save('state-b5-remove-card.json', cdp('fixture', `@${fixtures}/fixture-remove-zai.json`))
-confirm()
+save('state-b5-remove-action.json', cdp('fixture', `@${fixtures}/fixture-remove-zai.json`))
+await settle()
 
 // 恢复默认与覆盖（与 UI 同一条生效路径）
 cdp('apply', `@${fixtures}/op-restore-default.json`)

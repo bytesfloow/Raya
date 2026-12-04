@@ -90,8 +90,6 @@ const stateExpression = `({
   saveConfirmText: document.querySelector('[data-settings-save-confirm]')?.innerText ?? null,
   leaveConfirm: Boolean(document.querySelector('[data-settings-leave-confirm]')),
   leaveConfirmText: document.querySelector('[data-settings-leave-confirm]')?.innerText ?? null,
-  pendingCards: document.querySelectorAll('[data-proposal-status=pending]').length,
-  proposalKinds: [...document.querySelectorAll('[data-proposal-kind]')].map((el) => el.getAttribute('data-proposal-kind')),
   accountClickable: Boolean(document.querySelector('[data-foot-account]'))
 })`
 
@@ -106,7 +104,7 @@ const commands = {
     return evaluate(`window.raya.settings.getCatalog().then((c) => ({ source: c.source, error: c.error, providers: c.providers.map((p) => ({ id: p.id, name: p.name, keyRequired: p.keyRequired, configured: p.configured, modelCount: p.models.length })) }))`)
   },
   async snapshot() {
-    return evaluate(`window.raya.org.getSnapshot().then((s) => ({ orgs: s.organizations.map((o) => o.name), tasks: s.tasks.map((t) => t.title), pending: s.pendingProposals.map((p) => ({ id: p.id, kind: p.kind, title: p.title, summary: p.summary, changes: p.changes })), recent: s.recentProposals.slice(0, 4).map((p) => ({ kind: p.kind, status: p.status, resultText: p.resultText })) }))`)
+    return evaluate(`window.raya.org.getSnapshot().then((s) => ({ orgs: s.organizations.map((o) => o.name), tasks: s.tasks.map((t) => t.title) }))`)
   },
   async click() {
     const ok = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(arg)}); if (!el) return false; el.click(); return true; })()`)
@@ -136,7 +134,8 @@ const commands = {
     const raw = arg.startsWith('@') ? await readFile(arg.slice(1), 'utf8') : arg
     const payload = JSON.parse(raw)
     await writeFixture(payload)
-    await waitFor(`document.querySelector('[data-proposal-status="pending"]')`, 12000)
+    // 夹具现在直接执行；给运行时一点落库与快照推送时间。
+    await new Promise((r) => setTimeout(r, 800))
     return commands.state()
   },
   async wait() {

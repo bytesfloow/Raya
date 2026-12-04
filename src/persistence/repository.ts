@@ -23,7 +23,7 @@ import type {
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
-import type { ConversationRecord, ProposalRecord } from './rows'
+import type { ConversationRecord } from './rows'
 
 export interface CreateTaskRecordInput {
   /** 可选：任务 id 由上层生成，便于与任务会话 id 对齐。 */
@@ -149,12 +149,6 @@ export interface OrganizationRepository {
   lastConversationPreviewMessage(conversationId: string): ChatMessage | null
   upsertConversationMessage(conversationId: string, message: ChatMessage): void
   clearConversationMessages(conversationId: string): void
-
-  upsertProposal(record: ProposalRecord): void
-  listProposals(conversationId?: string): ProposalRecord[]
-  getProposal(id: string): ProposalRecord | null
-  deleteProposal(id: string): void
-  clearProposals(conversationId: string): void
 
   /* ------------------------------- 应用注册 ------------------------------- */
 

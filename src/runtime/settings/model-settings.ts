@@ -4,9 +4,8 @@
  * - 提供商 / 模型目录：只从本机 PI SDK 的 ModelRuntime 只读探查，不在 Raya 里另造体系；
  * - 非密钥设置：复用 SQLite app_state 保存（与团队数据同一份持久化）；
  * - 密钥：单独写入工作目录下的 raya-model-keys.json，用 Electron safeStorage 加密，
- *   明文只短暂存在于内存，绝不进入提案 payload、聊天、通知或日志；
- * - 界面与 Main bot 共用 validateOperation / previewOperation / applyOperation：
- *   UI 校验后立即生效，Main bot 先出确认卡片，确认后走同一个 applyOperation。
+ *   明文只短暂存在于内存，绝不进入数据库、聊天、通知或日志；
+ * - 界面与 Main bot 共用 validateOperation / applyOperation，校验通过后立即生效。
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -21,8 +20,7 @@ import type {
 import type { OrganizationRepository } from '../../persistence'
 import type {
   BotRecord,
-  OrganizationView,
-  ProposalChange
+  OrganizationView
 } from '../../shared/organization'
 import type {
   BoundProvider,
@@ -32,7 +30,6 @@ import type {
   ModelCatalogProvider,
   ModelCatalogView,
   ModelRef,
-  ModelSettingsInput,
   ModelSettingsOperation,
   ModelSettingsView
 } from '../../shared/model-settings'
@@ -54,14 +51,7 @@ interface KeyFile {
   keys: Record<string, string>
 }
 
-export interface ModelSettingsPreview {
-  title: string
-  summary: string
-  changes: ProposalChange[]
-  warnings: string[]
-}
-
-/** 预选 / 移除被引用时的拦截：调用方只展示说明，不给会失败的确认按钮。 */
+/** 预选 / 移除被引用时的拦截：调用方只展示说明，不执行会失败的变更。 */
 export class ModelSettingsBlockedError extends Error {
   constructor(readonly info: ModelBlockInfo) {
     super(info.text)
@@ -538,14 +528,6 @@ export class ModelSettingsService {
     return base.unassignedBots.find((bot) => bot.id === botId) ?? null
   }
 
-  private assertModel(providerId: string, modelId: string): void {
-    const provider = this.providerById(providerId)
-    if (!provider) throw new Error(`本机 PI 不支持提供商「${providerId}」。`)
-    if (!provider.models.some((model) => model.id === modelId)) {
-      throw new Error(`本机 PI 的「${provider.name}」不支持模型「${modelId}」。`)
-    }
-  }
-
   private botTeamName(bot: BotRecord): string {
     if (!bot.organizationId) return '系统'
     return this.repo.getOrganization(bot.organizationId)?.name ?? bot.organizationId
@@ -620,7 +602,7 @@ export class ModelSettingsService {
     }
   }
 
-  /** 校验失败直接抛错，提案服务不会生成卡片；被引用时抛 ModelSettingsBlockedError。 */
+  /** 校验失败直接抛错，变更不会执行；被引用时抛 ModelSettingsBlockedError。 */
   validateOperation(op: ModelSettingsOperation): void {
     const catalog = this.getCatalog()
     const provider = (id: string): ModelCatalogProvider => {
@@ -725,120 +707,6 @@ export class ModelSettingsService {
         if (info) throw new ModelSettingsBlockedError(info)
         return
       }
-    }
-  }
-
-  private keyChangeLabel(key: string | null | undefined): string {
-    return key && key.length > 0 ? '已配置' : '未配置'
-  }
-
-  previewOperation(op: ModelSettingsOperation): ModelSettingsPreview {
-    this.validateOperation(op)
-    const changes: ProposalChange[] = []
-    switch (op.kind) {
-      case 'bind_provider': {
-        changes.push({ label: '绑定供应商', before: null, after: this.providerName(op.providerId) })
-        changes.push({
-          label: '预选模型',
-          before: null,
-          after: op.preselected.length
-            ? op.preselected.map((id) => this.modelName(op.providerId, id)).join('、')
-            : '尚未预选模型'
-        })
-        changes.push({
-          label: `${this.providerName(op.providerId)} 密钥`,
-          before: '未配置',
-          after: this.keyChangeLabel(op.apiKey)
-        })
-        break
-      }
-      case 'set_preselected': {
-        const before = this.cachedSettings.boundProviders
-          .find((item) => item.providerId === op.providerId)!
-          .preselected.map((id) => this.modelName(op.providerId, id))
-          .join('、')
-        changes.push({
-          label: `${this.providerName(op.providerId)} 预选模型`,
-          before: before || '尚未预选模型',
-          after: op.preselected.length
-            ? op.preselected.map((id) => this.modelName(op.providerId, id)).join('、')
-            : '尚未预选模型'
-        })
-        break
-      }
-      case 'set_default': {
-        const label = `${this.providerName(op.providerId)} / ${this.modelName(op.providerId, op.modelId)}`
-        const before = this.cachedSettings.defaultProviderId
-          ? `${this.providerName(this.cachedSettings.defaultProviderId)} / ${this.modelName(
-              this.cachedSettings.defaultProviderId,
-              this.cachedSettings.defaultModelId
-            )}`
-          : '本机 PI 默认'
-        changes.push({ label: '应用默认模型', before, after: label })
-        break
-      }
-      case 'set_override': {
-        const bot = this.botById(op.botId)!
-        const before = this.cachedSettings.overrides[op.botId]
-          ? `${this.providerName(this.cachedSettings.overrides[op.botId].providerId)} / ${this.modelName(
-              this.cachedSettings.overrides[op.botId].providerId,
-              this.cachedSettings.overrides[op.botId].modelId
-            )}`
-          : '使用系统默认'
-        const after = op.ref
-          ? `${this.providerName(op.ref.providerId)} / ${this.modelName(op.ref.providerId, op.ref.modelId)}`
-          : '使用系统默认'
-        changes.push({ label: `${bot.name} 的模型`, before, after })
-        break
-      }
-      case 'save_key': {
-        // 空值 = 不修改，预览里也不描述成「未配置」。
-        if (this.isBlankKey(op.apiKey)) break
-        const before = this.keyCache[op.providerId] ? '已配置' : '未配置'
-        const after = this.keyChangeLabel(op.apiKey)
-        if (before !== after) {
-          changes.push({ label: `${this.providerName(op.providerId)} 密钥`, before, after })
-        }
-        break
-      }
-      case 'remove_key': {
-        changes.push({
-          label: `${this.providerName(op.providerId)} 密钥`,
-          before: '已配置',
-          after: '移除（之后该供应商的模型不可作为默认）'
-        })
-        break
-      }
-      case 'remove_provider': {
-        changes.push({
-          label: '供应商绑定',
-          before: this.providerName(op.providerId),
-          after: '已解除绑定（含预选模型与密钥）'
-        })
-        break
-      }
-    }
-    return {
-      title: '保存供应商与模型设置',
-      summary: '确认后生效。密钥只会加密保存，不会出现在这条确认里。',
-      changes,
-      warnings: [
-        '预选、默认模型和覆盖确认后立即生效；新会话使用新模型，已打开的会话会切换。',
-        '取消不会改变任何供应商、模型或密钥。'
-      ]
-    }
-  }
-
-  previewOperations(operations: ModelSettingsOperation[]): ModelSettingsPreview {
-    if (!Array.isArray(operations) || operations.length === 0) {
-      throw new Error('没有需要确认的供应商或模型变更。')
-    }
-    const previews = operations.map((op) => this.previewOperation(op))
-    return {
-      title: '保存供应商与模型设置',
-      summary: '确认后生效。密钥只会加密保存，不会出现在这条确认里。',
-      changes: previews.flatMap((item) => item.changes),
-      warnings: previews[0].warnings
     }
   }
 
@@ -1006,93 +874,6 @@ export class ModelSettingsService {
     }
   }
 
-  /** 兼容旧卡片；新交互一律走 applyOperation。 */
-  validate(input: ModelSettingsInput): void {
-    if (input.operations) {
-      for (const op of input.operations) this.validateOperation(op)
-      return
-    }
-    this.assertModel(input.defaultProviderId, input.defaultModelId)
-    for (const [botId, ref] of Object.entries(input.overrides ?? {})) {
-      const bot = this.botById(botId)
-      if (!bot) throw new Error(`找不到 bot「${botId}」，无法设置模型覆盖。`)
-      if (!ref) continue
-      this.assertModel(ref.providerId, ref.modelId)
-    }
-    const catalog = this.getCatalog()
-    for (const [providerId, key] of Object.entries(input.apiKeys ?? {})) {
-      const provider = catalog.providers.find((item) => item.id === providerId)
-      if (!provider) throw new Error(`本机 PI 不支持提供商「${providerId}」，无法填写密钥。`)
-      if (!provider.keyRequired) {
-        throw new Error(`「${provider.name}」不需要在此填写密钥。`)
-      }
-      if (key !== null && key !== undefined && key.length > 4096) {
-        throw new Error(`「${provider.name}」的密钥过长。`)
-      }
-    }
-  }
-
-  /** 兼容旧卡片；新交互一律走 previewOperation(s)。 */
-  preview(input: ModelSettingsInput): ModelSettingsPreview {
-    if (input.operations) return this.previewOperations(input.operations)
-    this.validate(input)
-    const catalog = this.getCatalog()
-    const current = this.getView()
-    const providerName = (id: string): string =>
-      catalog.providers.find((item) => item.id === id)?.name ?? id
-    const modelName = (providerId: string, modelId: string): string =>
-      catalog.providers
-        .find((item) => item.id === providerId)
-        ?.models.find((model) => model.id === modelId)?.name ?? modelId
-
-    const changes: ProposalChange[] = []
-    const nextDefault = `${providerName(input.defaultProviderId)} / ${modelName(
-      input.defaultProviderId,
-      input.defaultModelId
-    )}`
-    const previousDefault = current.customized
-      ? `${providerName(current.defaultProviderId)} / ${modelName(
-          current.defaultProviderId,
-          current.defaultModelId
-        )}`
-      : '本机 PI 默认'
-    changes.push({ label: '应用默认模型', before: previousDefault, after: nextDefault })
-
-    for (const [botId, ref] of Object.entries(input.overrides ?? {})) {
-      const bot = this.botById(botId)
-      if (!bot) continue
-      const before = current.overrides[botId]
-      const beforeText = before
-        ? `${providerName(before.providerId)} / ${modelName(before.providerId, before.modelId)}`
-        : '使用系统默认'
-      const afterText = ref
-        ? `${providerName(ref.providerId)} / ${modelName(ref.providerId, ref.modelId)}`
-        : '使用系统默认'
-      changes.push({ label: `${bot.name} 的模型`, before: beforeText, after: afterText })
-    }
-
-    for (const [providerId, key] of Object.entries(input.apiKeys ?? {})) {
-      // 空串与 null 都表示不改动；删除只能走显式 remove_key。
-      if (key === null || key === undefined || key.length === 0) continue
-      // 只写布尔状态，绝不把密钥字符串放进任何可见字段。
-      const before = current.keyConfigured[providerId] ? '已配置' : '未配置'
-      const after = '已配置'
-      if (before !== after) {
-        changes.push({ label: `${providerName(providerId)} 密钥`, before, after })
-      }
-    }
-
-    return {
-      title: '保存模型设置',
-      summary: '将更新默认模型和按 bot 的覆盖。已填写的密钥只会保存，不会出现在这条确认里。',
-      changes,
-      warnings: [
-        '确认后才会写入本地设置；取消不会改变任何模型或密钥。',
-        '新会话使用这里的模型；已打开的会话会在确认后切换到新模型。'
-      ]
-    }
-  }
-
   /** bot / 团队被删除后，把指向已不存在 bot 的模型覆盖清掉，避免残留。 */
   pruneOverrides(): void {
     const settings = this.readStored()
@@ -1104,64 +885,27 @@ export class ModelSettingsService {
     console.log(`[raya:models] pruned ${stale.length} stale model override(s)`)
   }
 
-  /** 兼容旧卡片；新交互一律走 applyOperation。 */
-  async apply(input: ModelSettingsInput): Promise<string> {
-    if (input.operations) {
-      // 多动作没有事务：中途失败时前面的动作已经落盘。绝不能笼统说「数据没有变化」，
-      // 必须如实列出哪些已生效、哪些没生效。
-      const done: string[] = []
-      let failure: string | null = null
-      for (const op of input.operations) {
-        try {
-          done.push(await this.applyOperation(op))
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error)
-          failure = `${this.describeOperationLabel(op)}：${detail}`
-          break
-        }
-      }
-      if (!failure) return done.join('\n')
-      const doneText = done.length > 0 ? `\n已生效：\n${done.map((item) => `- ${item}`).join('\n')}` : '\n已生效：无'
-      return `这次变更只完成了一部分。${doneText}\n未生效：\n- ${failure}\n请重新发起未生效的那部分。`
+  /** 批量执行模型设置操作；中途失败时如实列出哪些已生效、哪些没生效。 */
+  async applyOperations(operations: ModelSettingsOperation[]): Promise<string> {
+    if (!Array.isArray(operations) || operations.length === 0) {
+      throw new Error('没有需要保存的供应商或模型变更。')
     }
-    this.validate(input)
-    const keys = { ...this.keyCache }
-    const plainKeys = { ...this.plainKeys }
-    let keyChanges = 0
-    if (input.apiKeys) {
-      for (const [providerId, key] of Object.entries(input.apiKeys)) {
-        // 空串 = 不修改：旧入口同样不得把空值当删除。
-        if (key === null || key === undefined || key.length === 0) continue
-        keys[providerId] = await this.crypto.encrypt(key)
-        plainKeys[providerId] = key
-        keyChanges += 1
+    // 多动作没有事务：中途失败时前面的动作已经落盘。绝不能笼统说「数据没有变化」，
+    // 必须如实列出哪些已生效、哪些没生效。
+    const done: string[] = []
+    let failure: string | null = null
+    for (const op of operations) {
+      try {
+        done.push(await this.applyOperation(op))
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        failure = `${this.describeOperationLabel(op)}：${detail}`
+        break
       }
     }
-
-    const overrides: Record<string, ModelRef> = { ...this.cachedSettings.overrides }
-    for (const [botId, ref] of Object.entries(input.overrides ?? {})) {
-      if (ref) overrides[botId] = { ...ref }
-      else delete overrides[botId]
-    }
-    this.commit({
-      ...this.cachedSettings,
-      defaultProviderId: input.defaultProviderId,
-      defaultModelId: input.defaultModelId,
-      overrides,
-      updatedAt: new Date().toISOString()
-    })
-    if (keyChanges > 0) {
-      this.writeKeyFile(keys)
-      this.keyCache = keys
-      this.plainKeys = plainKeys
-      this.catalogCache = null
-    }
-    const provider = this.getCatalog().providers.find((item) => item.id === input.defaultProviderId)
-    const model = provider?.models.find((item) => item.id === input.defaultModelId)
-    const keyNote = input.apiKeys ? `，更新了 ${keyChanges} 项密钥（仅加密保存）` : ''
-    return `已保存模型设置：默认 ${provider?.name ?? input.defaultProviderId} / ${
-      model?.name ?? input.defaultModelId
-    }${keyNote}。`
+    if (!failure) return done.join('\n')
+    const doneText = done.length > 0 ? `\n已生效：\n${done.map((item) => `- ${item}`).join('\n')}` : '\n已生效：无'
+    return `这次变更只完成了一部分。${doneText}\n未生效：\n- ${failure}\n请重新发起未生效的那部分。`
   }
 
   /** 指定 bot 应使用的模型；未保存过设置时返回 null，沿用本机 PI 默认。 */

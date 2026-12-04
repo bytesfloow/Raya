@@ -3,7 +3,7 @@ import type {
   BotRecord,
   OrganizationSnapshot,
   OrganizationView,
-  ProposalPayload
+  SystemAction
 } from '@shared/organization'
 import type { ManagementRequest, UnarchivedBreakdown } from '../components/ManagementModals'
 import { humanizeIpcError } from '../lib/ipc-error'
@@ -23,10 +23,10 @@ export interface TeamManagementState {
     organization: OrganizationView
   ) => void
   cancelManagement: () => void
-  confirmManagement: (payload: ProposalPayload, confirmText?: string) => Promise<void>
+  applyManagement: (action: SystemAction) => Promise<void>
 }
 
-/** 成员 / 团队管理弹窗：纸面确认框仍然要走 ProposalService 的校验。 */
+/** 成员 / 团队管理弹窗：提交后直接执行。 */
 export function useTeamManagement({
   snapshot,
   setSnapshot
@@ -87,14 +87,13 @@ export function useTeamManagement({
     setManagementError(null)
   }, [managementBusy])
 
-  const confirmManagement = useCallback(
-    async (payload: ProposalPayload, confirmText?: string): Promise<void> => {
+  const applyManagement = useCallback(
+    async (action: SystemAction): Promise<void> => {
       setManagementBusy(true)
       setManagementError(null)
       try {
-        // 界面纸面确认框与 Main bot 确认卡片共用 ProposalService 的校验与生效逻辑。
-        const proposal = await window.raya.org.proposeUi(payload)
-        const next = await window.raya.org.confirmProposal(proposal.id, confirmText)
+        // 界面与 Main bot 的系统命令共用同一条校验与执行路径。
+        const next = await window.raya.org.apply(action)
         setSnapshot(next)
         setManagement(null)
       } catch (error) {
@@ -113,6 +112,6 @@ export function useTeamManagement({
     openMemberAction,
     openOrganizationAction,
     cancelManagement,
-    confirmManagement
+    applyManagement
   }
 }

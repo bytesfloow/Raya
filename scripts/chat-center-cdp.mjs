@@ -115,7 +115,7 @@ const measureExpression = `(() => {
     otherBubbles: [...document.querySelectorAll('.msg:not(.you) .bubble')].map(rect),
     composerBox: rect(document.querySelector('.composer .box')),
     composerPlaceholder: document.querySelector('.composer textarea')?.placeholder ?? null,
-    proposals: [...document.querySelectorAll('[data-proposal-id]')].map(rect)
+    notices: [...document.querySelectorAll('[data-system-notice]')].map(rect)
   }
 })()`
 

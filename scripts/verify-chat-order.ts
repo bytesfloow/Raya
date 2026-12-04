@@ -2,7 +2,7 @@
  * 聊天消息顺序回归验收：
  * - 模拟一轮完整对话（用户发送 → 助手回复完成），断言落库后 user 在前、assistant 在后；
  * - 断言两条消息的 created_at 不相等且 assistant 更晚（占位时间在完成时被更新）；
- * - 断言渲染层 timeline 排序：同一时间戳的消息 / 确认卡片 / 任务事件保持推入顺序。
+ * - 断言渲染层 timeline 排序：同一时间戳的消息 / 任务事件保持推入顺序。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * 使用项目内 tmp/verify-chat-order/runtime-tmp 下的隔离 SQLite 与 workspace。
@@ -15,7 +15,7 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
-import { ProposalService } from '../src/runtime/organization/proposals.ts'
+import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { CustomAppService } from '../src/runtime/apps/custom.ts'
@@ -53,9 +53,9 @@ async function main(): Promise<void> {
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService(APPS_ROOT)
-  await customApps.ensureRoot()
-  const proposals = new ProposalService(repo, () => undefined, () => undefined, undefined, customApps)
+  const customApps = new CustomAppService({ userRoot: APPS_ROOT, builtinRoot: join(APPS_ROOT, 'builtin'), binRoot: join(APPS_ROOT, 'bin') })
+  await customApps.ensureRoots()
+  const actions = new SystemActionService(repo, () => undefined, () => undefined, undefined, customApps)
   const tasks = createTaskStoreService({
     repo,
     workspaceRoot: WORKSPACE_ROOT,
@@ -79,11 +79,11 @@ async function main(): Promise<void> {
   }
   const manager = new ConversationManager({
     repo,
-    proposals,
+    actions,
     tasks,
     backend,
     workspaceRoot: WORKSPACE_ROOT,
-    appsRoot: APPS_ROOT,
+    appBinDir: join(APPS_ROOT, 'bin'),
     emitChat: () => undefined,
     customApps
   })
@@ -132,12 +132,11 @@ async function main(): Promise<void> {
     )
 
     // 渲染层：同一时间戳下按推入顺序稳定排列。
-    type Entry = { key: string; at: string; kind: 'message' | 'proposal' | 'task' }
+    type Entry = { key: string; at: string; kind: 'message' | 'task' }
     const sameAt = '2026-12-01T12:31:33.114Z'
     const pushed: Entry[] = [
       { key: 'msg:user-1', at: sameAt, kind: 'message' },
       { key: 'msg:assistant-1', at: sameAt, kind: 'message' },
-      { key: 'proposal:1', at: sameAt, kind: 'proposal' },
       { key: 'task-event:1', at: sameAt, kind: 'task' },
       { key: 'msg:user-2', at: '2026-12-01T12:31:34.114Z', kind: 'message' }
     ]

@@ -17,7 +17,7 @@ import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/work
 import type { AppRecord } from '../../shared/apps'
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
-import type { ProposalService } from '../organization/proposals'
+import type { SystemActionService } from '../organization/actions'
 import type { TaskToolContext } from '../tasks/context'
 import type { CustomAppService } from '../apps/custom'
 import { ToolArgumentError } from './result'
@@ -90,7 +90,7 @@ export interface TaskGateway {
 /** 运行时注入给工具的服务集合；只包一层既有服务，不另建写入路径。 */
 export interface AgentServices {
   repo: OrganizationRepository
-  proposals: ProposalService
+  actions: SystemActionService
   modelSettings?: ModelSettingsService
   tasks?: TaskGateway
   /** 受控应用目录服务：扫描目录、登记应用、生成命令入口。 */

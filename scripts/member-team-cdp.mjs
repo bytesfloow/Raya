@@ -90,16 +90,13 @@ const commands = {
         (el) => el.getAttribute('data-org-name')
       ),
       // 0 团队时侧栏团队区只剩一行空文案（旧的 data-no-teams 标记已删）。
-      teamEmptyText: document.querySelector('[data-team-empty]')?.innerText ?? null,
-      pendingCards: document.querySelectorAll('[data-proposal-status="pending"]').length
+      teamEmptyText: document.querySelector('[data-team-empty]')?.innerText ?? null
     })`)
   },
   async snapshot() {
     return evaluate(`window.raya.org.getSnapshot().then((s) => ({
       current: s.currentOrganizationId,
       orgs: s.organizations.map((o) => ({ id: o.id, name: o.name, bots: o.bots.map((b) => ({ id: b.id, name: b.name, chief: b.isChief })) })),
-      pending: s.pendingProposals.map((p) => ({ id: p.id, kind: p.kind, title: p.title })),
-      recent: s.recentProposals.slice(0, 6).map((p) => ({ id: p.id, kind: p.kind, title: p.title, status: p.status })),
       tasks: s.tasks.length,
       unarchivedByBot: Object.fromEntries(s.organizations.flatMap((o) => o.bots).map((b) => [b.name, s.tasks.filter((t) => t.executorBotId === b.id && t.status !== 'archived').length]))
     }))`)
@@ -155,7 +152,8 @@ const commands = {
     const raw = arg.startsWith('@') ? await readFile(arg.slice(1), 'utf8') : arg
     const payload = JSON.parse(raw)
     await writeFixture(payload)
-    await waitFor(`document.querySelector('[data-proposal-status="pending"]')`, 12000)
+    // 夹具现在直接执行；给运行时一点落库与快照推送时间。
+    await new Promise((r) => setTimeout(r, 800))
     return commands.state()
   },
   async uiConfirm() {
@@ -168,9 +166,8 @@ const commands = {
     await new Promise((r) => setTimeout(r, 200))
     return commands.state()
   },
+  /** 兼容旧调用：确认卡已移除，夹具写入后已经直接生效。 */
   async cardConfirm() {
-    await evaluate(`document.querySelector('[data-action="confirm"]')?.click()`)
-    await waitFor(`!document.querySelector('[data-proposal-status="pending"]')`, 15000)
     return commands.state()
   },
   async wait() {

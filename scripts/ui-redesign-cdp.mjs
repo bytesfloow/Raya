@@ -1,5 +1,5 @@
 ﻿/**
- * UI 改版验收：通过 CDP 切换画面并触发确认卡片。
+ * UI 改版验收：通过 CDP 切换画面并触发系统变更。
  * 用法: node scripts/ui-redesign-cdp.mjs <command> [arg]
  */
 const port = Number(process.env.RAYA_CDP_PORT ?? 9222)
@@ -68,17 +68,10 @@ const commands = {
         kind: document.querySelector('[data-agent-kind]')?.getAttribute('data-agent-kind') ?? null,
         conversationId: document.querySelector('[data-conversation-id]')?.getAttribute('data-conversation-id') ?? null,
         messageCount: Number(document.querySelector('[data-message-count]')?.getAttribute('data-message-count') ?? 0),
-        pendingProposals: Number(document.querySelector('[data-pending-proposals]')?.getAttribute('data-pending-proposals') ?? 0),
         taskMenu: Boolean(document.querySelector('[data-team-menu]')),
         newTaskMenu: Boolean(document.querySelector('[data-new-task-menu]')),
         drawer: Boolean(document.querySelector('[data-task-drawer]')),
         archiveId: document.querySelector('[data-archive-id]')?.getAttribute('data-archive-id') ?? null,
-        proposal: document.querySelector('[data-proposal-id]') ? {
-          id: document.querySelector('[data-proposal-id]').getAttribute('data-proposal-id'),
-          kind: document.querySelector('[data-proposal-id]').getAttribute('data-proposal-kind'),
-          status: document.querySelector('[data-proposal-id]').getAttribute('data-proposal-status'),
-          text: document.querySelector('[data-proposal-card],.card')?.innerText ?? ''
-        } : null,
         head: document.querySelector('.chat-head h1')?.innerText ?? document.querySelector('.doc h1')?.innerText ?? null,
         team: document.querySelector('.team-name')?.innerText ?? null,
         hasArchiveButton: Boolean(document.querySelector('[data-user-archive]')),
@@ -157,16 +150,6 @@ const commands = {
     if (open) await evaluate(`document.querySelector('[data-task-toggle]')?.click()`)
     return commands.state()
   },
-  async confirm() {
-    await evaluate(`document.querySelector('[data-action="confirm"]')?.click()`)
-    await waitFor(`document.querySelector('[data-proposal-status="applied"]')`, 12000)
-    return commands.state()
-  },
-  async reject() {
-    await evaluate(`document.querySelector('[data-action="reject"]')?.click()`)
-    await waitFor(`document.querySelector('[data-proposal-status="rejected"],[data-proposal-status="cancelled"]')`, 12000)
-    return commands.state()
-  },
   async openArchive() {
     const id = arg
     if (!id) throw new Error('需要 archive id')
@@ -218,8 +201,6 @@ const commands = {
     return evaluate(`window.raya.org.getSnapshot().then((s) => ({
       current: s.currentOrganizationId,
       orgs: s.organizations.map((o) => ({ id: o.id, name: o.name })),
-      pending: s.pendingProposals.map((p) => ({ id: p.id, kind: p.kind, title: p.title, status: p.status })),
-      recent: s.recentProposals.slice(0, 5).map((p) => ({ id: p.id, kind: p.kind, title: p.title, status: p.status })),
       tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, dispatcherKind: t.dispatcherKind, canOpen: t.canOpen, canArchiveByUser: t.canArchiveByUser })),
       archives: s.archives.map((a) => ({ id: a.id, title: a.title, taskId: a.taskId }))
     }))`)

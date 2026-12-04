@@ -1,14 +1,14 @@
 /**
  * 桥的宿主侧：在一条 shell 命令执行期间轮询请求目录，逐条处理并写回结果。
  *
- * - 串行处理：保持 CLI 的调用顺序，也避免同一会话同时出两张确认卡；
- * - propose 会一直等到用户在卡片上确认，`isWaitingForUser()` 供 shell 暂停超时计时；
- * - 命令结束（进程退出 / 取消）时仍在等确认的提案会被取消，响应缺失由 CLI 自己超时兜底。
+ * - 串行处理：保持 CLI 的调用顺序；
+ * - apply 直接校验并执行，命令拿到结果即可继续；
+ * - 命令结束（进程退出 / 取消）时停止轮询并清理临时目录。
  */
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import type { ProposalPayload } from '../../shared/organization'
+import type { SystemAction } from '../../shared/organization'
 import type { AgentIdentity } from '../agent-tools/support'
 import {
   MAX_REQUEST_BYTES,
@@ -20,40 +20,24 @@ import {
 } from './protocol'
 import {
   QUERY_KINDS,
-  canPropose,
+  canApply,
   canQuery,
-  parseProposal,
+  parseAction,
   type BridgeCaller
 } from './registry'
 import type { BridgeContext } from './registry'
-import {
-  ProposalAlreadyAppliedError,
-  ProposalAttemptBlockedError,
-  ProposalConflictError
-} from '../organization/proposals'
 
 const POLL_INTERVAL_MS = 100
-
-/** 提案层的稳定错误码：调用方（CLI / 模型）据此区分「有卡未处理 / 已生效过 / 被拦下 / 真失败」。 */
-function proposalErrorCode(error: unknown): string {
-  if (error instanceof ProposalConflictError) return 'proposal_pending_conflict'
-  if (error instanceof ProposalAttemptBlockedError) return 'proposal_attempt_blocked'
-  if (error instanceof ProposalAlreadyAppliedError) return 'proposal_already_applied'
-  return 'failed'
-}
 
 export interface BridgeHostOptions {
   linkDir: string
   ctx: BridgeContext
   caller: BridgeCaller
-  signal?: AbortSignal
 }
 
 export interface BridgeHost {
   start(): void
   stop(): Promise<void>
-  /** 有提案正在等用户确认：shell 用它暂停命令超时。 */
-  isWaitingForUser(): boolean
 }
 
 export function createBridgeHost(options: BridgeHostOptions): BridgeHost {
@@ -61,21 +45,14 @@ export function createBridgeHost(options: BridgeHostOptions): BridgeHost {
   const requestsDir = path.join(linkDir, REQUESTS_DIR)
   const responsesDir = path.join(linkDir, RESPONSES_DIR)
   const handled = new Set<string>()
-  const internal = new AbortController()
   let timer: NodeJS.Timeout | null = null
   let stopped = false
-  let waiting = 0
   let queue: Promise<void> = Promise.resolve()
-
-  const onAbort = (): void => {
-    internal.abort()
-  }
 
   return {
     start(): void {
       void mkdir(requestsDir, { recursive: true })
       void mkdir(responsesDir, { recursive: true })
-      options.signal?.addEventListener('abort', onAbort, { once: true })
       timer = setInterval(() => {
         void drain()
       }, POLL_INTERVAL_MS)
@@ -86,14 +63,8 @@ export function createBridgeHost(options: BridgeHostOptions): BridgeHost {
       stopped = true
       if (timer) clearInterval(timer)
       timer = null
-      options.signal?.removeEventListener('abort', onAbort)
-      internal.abort()
       await queue.catch(() => undefined)
       await rm(linkDir, { recursive: true, force: true }).catch(() => undefined)
-    },
-
-    isWaitingForUser(): boolean {
-      return waiting > 0
     }
   }
 
@@ -175,7 +146,7 @@ export function createBridgeHost(options: BridgeHostOptions): BridgeHost {
       return
     }
 
-    if (!canPropose(caller)) {
+    if (!canApply(caller)) {
       await respond({
         id,
         ok: false,
@@ -187,9 +158,9 @@ export function createBridgeHost(options: BridgeHostOptions): BridgeHost {
       return
     }
 
-    let payload: ProposalPayload
+    let action: SystemAction
     try {
-      payload = parseProposal(request.input)
+      action = parseAction(request.input)
     } catch (error) {
       await respond({
         id,
@@ -200,30 +171,20 @@ export function createBridgeHost(options: BridgeHostOptions): BridgeHost {
       return
     }
 
-    waiting += 1
     try {
-      const outcome = await ctx.proposals.propose(payload, internal.signal, ctx.identity.conversationId)
+      const outcome = await ctx.actions.execute(action)
       await respond({
         id,
-        ok: outcome.status === 'applied' || outcome.status === 'rejected',
-        code: outcome.status === 'failed' || outcome.status === 'cancelled' ? outcome.status : undefined,
-        error: outcome.status === 'failed' || outcome.status === 'cancelled' ? outcome.message : undefined,
-        outcome: outcome.status,
-        data: {
-          proposalId: outcome.proposal.id,
-          title: outcome.proposal.title,
-          message: outcome.message
-        }
+        ok: true,
+        data: { message: outcome.message }
       })
     } catch (error) {
       await respond({
         id,
         ok: false,
-        code: proposalErrorCode(error),
+        code: 'failed',
         error: error instanceof Error ? error.message : String(error)
       })
-    } finally {
-      waiting -= 1
     }
   }
 

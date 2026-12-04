@@ -8,7 +8,6 @@ import type {
   BotRecord,
   OrganizationSnapshot,
   OrganizationView,
-  ProposalView,
   TaskView
 } from '@shared/organization'
 
@@ -136,16 +135,4 @@ export function visibleTasks(
 ): TaskView[] {
   if (!snapshot || !organization) return []
   return snapshot.tasks.filter((task) => task.organizationId === organization.id)
-}
-
-export function visibleProposals(snapshot: OrganizationSnapshot | null): ProposalView[] {
-  if (!snapshot) return []
-  const seen = new Set<string>()
-  const list: ProposalView[] = []
-  for (const proposal of [...snapshot.pendingProposals, ...snapshot.recentProposals]) {
-    if (seen.has(proposal.id)) continue
-    seen.add(proposal.id)
-    list.push(proposal)
-  }
-  return list
 }

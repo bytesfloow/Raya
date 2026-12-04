@@ -1,20 +1,9 @@
 /**
  * Agent 工具的统一结果层。
  *
- * 两条语义必须分开，不要在每个工具里各拼一份：
- * - 用户拒绝确认卡片（status=rejected）是有效决策，不是工具故障，isError 必须为 false；
- * - 参数不合法、目标不存在、权限不够、确认后执行失败，才是 isError: true。
- * 返回体只回必要字段：状态、变更是否生效、可读说明，不回显整块组织快照。
+ * 参数不合法、目标不存在、权限不够、执行失败都归为工具错误；
+ * 返回体只回必要字段：状态、可读说明，不回显整块组织快照。
  */
-
-import type { ProposalStatus } from '../../shared/organization'
-
-export interface ProposalOutcome {
-  status: ProposalStatus
-  proposalId?: string
-  message?: string
-  changesApplied: boolean
-}
 
 export interface TextPart {
   type: 'text'
@@ -41,43 +30,11 @@ export class ToolArgumentError extends Error {
   }
 }
 
-const OUTCOME_HINT: Record<ProposalStatus, string> = {
-  applied: '变更已写入本地数据。',
-  rejected: '用户拒绝属于正常结果，不是工具故障；不要重复提交同一变更，先和用户确认接下来要做什么。',
-  cancelled: '确认前被取消，数据没有变化。',
-  failed: '确认后执行失败，数据没有变化；把原因如实告诉用户。',
-  pending: '变更仍在等待用户确认。'
-}
-
 export function textResult(text: string, details: Record<string, unknown> = {}): ToolResult {
   return { content: [{ type: 'text', text }], details: { ok: true, ...details } }
 }
 
-/** 写操作统一用这一层收口：状态永远出现在结果里，只有 failed 才算工具错误。 */
-export function proposalOutcomeResult(outcome: ProposalOutcome): ToolResult {
-  const message = outcome.message?.trim() || OUTCOME_HINT[outcome.status]
-  const head = [
-    `status=${outcome.status}`,
-    `changesApplied=${outcome.changesApplied}`,
-    outcome.proposalId ? `proposalId=${outcome.proposalId}` : null
-  ]
-    .filter(Boolean)
-    .join(' ')
-  const lines = [head, message]
-  if (outcome.status !== 'applied') lines.push(OUTCOME_HINT[outcome.status])
-  return {
-    content: [{ type: 'text', text: lines.join('\n') }],
-    details: {
-      ok: outcome.status !== 'failed',
-      status: outcome.status,
-      proposalId: outcome.proposalId ?? null,
-      changesApplied: outcome.changesApplied
-    },
-    isError: outcome.status === 'failed'
-  }
-}
-
-/** 非提案类工具的失败出口：details.error 永远是稳定 code，人话放正文。 */
+/** 工具失败出口：details.error 永远是稳定 code，人话放正文。 */
 export function failureResult(
   text: string,
   error: string,

@@ -8,8 +8,7 @@ import type { GeneralSettingsView } from './general-settings'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
-  ProposalPayload,
-  ProposalView
+  SystemAction
 } from './organization'
 import type {
   ListWorkspaceInput,
@@ -42,9 +41,7 @@ export const IPC_CHANNELS = {
   chatEvent: 'chat:event',
   orgGetSnapshot: 'org:get-snapshot',
   orgSetCurrent: 'org:set-current',
-  orgConfirmProposal: 'org:confirm-proposal',
-  orgRejectProposal: 'org:reject-proposal',
-  orgProposeUi: 'org:propose-ui',
+  orgApply: 'org:apply',
   orgSnapshot: 'org:snapshot',
   taskGetArchive: 'task:get-archive',
   taskListWorkspace: 'task:list-workspace',
@@ -111,11 +108,8 @@ export interface RayaApi {
   org: {
     getSnapshot: () => Promise<OrganizationSnapshot>
     setCurrentOrganization: (organizationId: string) => Promise<OrganizationSnapshot>
-    /** 确认一张待确认卡片；不可逆变更需要带上用户输入的确认短语。 */
-    confirmProposal: (proposalId: string, confirmText?: string) => Promise<OrganizationSnapshot>
-    rejectProposal: (proposalId: string) => Promise<OrganizationSnapshot>
-    /** 界面操作发起提案；校验、确认与生效逻辑和 Main bot 共用。 */
-    proposeUi: (payload: ProposalPayload) => Promise<ProposalView>
+    /** 界面直接执行系统变更；校验与生效逻辑和 Main bot 的系统命令共用。 */
+    apply: (action: SystemAction) => Promise<OrganizationSnapshot>
     onSnapshot: (listener: (snapshot: OrganizationSnapshot) => void) => () => void
   }
   tasks: {

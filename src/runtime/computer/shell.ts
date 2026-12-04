@@ -4,7 +4,7 @@
  * - agent 直接按命令名调用应用：PATH 最前面是应用 bin 目录，命令由生成的 .cmd 入口转发；
  * - cwd 是当前会话工作区，命令不限制在工作区内（权限由用户创建应用时自行兜底）；
  * - 有超时、输出上限，取消或超时会连同子进程树一起结束；
- * - 注入桥环境变量，并在执行期间轮询 CLI 的请求（等待用户确认时不计时）。
+ * - 注入桥环境变量，并在执行期间轮询 CLI 的请求。
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -179,18 +179,8 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
         return
       }
 
-      // 等用户确认卡片的时间不计入命令超时：否则 120 秒一到就会把进程杀掉、卡还挂着。
-      let pausedAccum = 0
-      let lastTick = Date.now()
       timer = setInterval(() => {
-        const now = Date.now()
-        if (host?.isWaitingForUser()) {
-          pausedAccum += now - lastTick
-          lastTick = now
-          return
-        }
-        lastTick = now
-        if (now - startedAt - pausedAccum < timeoutMs) return
+        if (Date.now() - startedAt < timeoutMs) return
         timedOut = true
         killTree(child.pid)
         finish(null)
@@ -218,7 +208,7 @@ export function createShellTool(options: ShellToolOptions): unknown {
         purpose: {
           type: 'string',
           description:
-            '一句话说明这一步在做什么，给用户看的，不超过 30 个字，例如「读取团队清单」「提交删除团队的变更」。'
+            '一句话说明这一步在做什么，给用户看的，不超过 30 个字，例如「读取团队清单」「删除团队」。'
         },
         timeout: {
           type: 'integer',

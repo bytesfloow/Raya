@@ -89,8 +89,8 @@ export interface ModelCatalogView {
 
 /**
  * 界面 / Main bot 共用的最小操作单元。
- * UI 校验后立即生效；Main bot 先生成确认卡片，确认后调用同一个 applyOperation。
- * 密钥只在内存中随载荷流转，绝不落进提案 JSON。
+ * UI 与系统命令都直接调用 applyOperation，不存在待确认状态。
+ * 密钥只在内存中随载荷流转，绝不写入数据库或日志。
  */
 export type ModelSettingsOperation =
   | { kind: 'bind_provider'; providerId: string; apiKey?: string | null; preselected: string[] }
@@ -106,16 +106,7 @@ export type ModelSettingsOperation =
   | { kind: 'remove_key'; providerId: string }
   | { kind: 'remove_provider'; providerId: string }
 
-/** 界面 / Main bot 共用的待确认载荷；密钥只在内存中随载荷流转。 */
-
-
+/** 系统命令与界面共用的模型设置载荷；密钥只在内存中随载荷流转。 */
 export interface ModelSettingsInput {
-  defaultProviderId: string
-  defaultModelId: string
-  /** botId -> 覆盖；null 表示取消该 bot 的覆盖。 */
-  overrides: Record<string, ModelRef | null>
-  /** providerId -> 密钥；null 与空串都表示不改动（删除请用 remove_key）。仅在内存里存在。 */
-  apiKeys?: Record<string, string | null>
-  /** 新交互的操作列表；存在时优先走操作路径。旧卡片没有这个字段。 */
-  operations?: ModelSettingsOperation[]
+  operations: ModelSettingsOperation[]
 }

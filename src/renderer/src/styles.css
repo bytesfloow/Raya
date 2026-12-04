@@ -1357,58 +1357,6 @@ button.system-task-line:hover {
   cursor: default;
 }
 
-/* Confirm card */
-.card {
-  max-width: 720px;
-  margin-left: 40px;
-  background: var(--bg-elev);
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  padding: 18px 20px 16px;
-}
-
-.card.settled {
-  border-color: var(--line);
-  background: transparent;
-}
-
-.card .kicker {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-3);
-  letter-spacing: 0.04em;
-  margin-bottom: 6px;
-}
-
-.card h2 {
-  font-size: 16px;
-  font-weight: 600;
-  margin-bottom: 14px;
-}
-
-.kv {
-  display: grid;
-  grid-template-columns: 108px 1fr;
-  gap: 8px 16px;
-  font-size: 13px;
-}
-
-.kv dt {
-  color: var(--text-3);
-  white-space: nowrap;
-}
-
-.kv dd {
-  color: var(--text);
-}
-
-.card-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 18px;
-}
-
 .btn {
   height: 32px;
   padding: 0 14px;
@@ -1454,27 +1402,6 @@ button.system-task-line:hover {
   background: #2e2c28;
 }
 
-.card.settled h2 {
-  margin-bottom: 0;
-}
-
-.card.settled .result {
-  font-size: 14px;
-  color: var(--text);
-  line-height: 1.65;
-}
-
-/* 失败卡：错误正文用与提示一致的危险色，重试入口沿用卡片主按钮。 */
-.card.settled .result.is-error {
-  color: var(--danger);
-}
-
-.stamp {
-  font-size: 12px;
-  color: var(--text-3);
-  margin-top: 10px;
-}
-
 /* 认证 / 密钥类失败：比普通提示更醒目，并带一枚可读标记。 */
 .hint-line.is-auth {
   border-left: 3px solid var(--danger);
@@ -1491,57 +1418,6 @@ button.system-task-line:hover {
   line-height: 16px;
   color: var(--danger);
   white-space: nowrap;
-}
-
-.card-error {
-  margin-top: 12px;
-  font-size: 13px;
-  color: var(--danger);
-}
-
-/* 风险提示：删除后无法恢复、还有多少未归档任务会被一并删除等，必须看得见。 */
-.card-warnings {
-  margin: 12px 0 0;
-  padding: 10px 12px 10px 28px;
-  border-radius: 8px;
-  background: var(--danger-soft, #fdeceb);
-  color: var(--danger, #c0362c);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.card-warnings li + li {
-  margin-top: 4px;
-}
-
-/* 不可逆变更的二次确认：原样输入名称才放开「确认」。 */
-.card-phrase {
-  display: block;
-  margin-top: 12px;
-  font-size: 13px;
-  color: var(--ink-2, #4a5462);
-}
-
-.card-phrase span {
-  display: block;
-  margin-bottom: 6px;
-}
-
-.card-phrase input {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--line, #e2e6ec);
-  border-radius: 6px;
-  font: inherit;
-  font-size: 14px;
-  background: #fff;
-  color: var(--ink, #1c2128);
-}
-
-.card-phrase input:focus {
-  outline: none;
-  border-color: var(--accent, #2f6fed);
-  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.14);
 }
 
 /* Empty state */
@@ -1667,15 +1543,6 @@ button.system-task-line:hover {
   max-width: 720px;
   margin: 0 0 8px;
   font-size: 11px;
-  color: var(--text-2);
-}
-
-/* 审批门禁：输入区上方的常驻提示，确认 / 取消后立即消失。 */
-.approval-gate-notice {
-  max-width: 720px;
-  margin: 0 0 8px;
-  font-size: 12px;
-  line-height: 1.55;
   color: var(--text-2);
 }
 

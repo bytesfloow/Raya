@@ -8,7 +8,7 @@ interface ConfirmClearContextProps {
   onConfirm: () => void
 }
 
-/** 清空当前对话框上下文前的确认；清空后历史消息与待确认卡片都不可恢复。 */
+/** 清空当前对话框上下文前的确认；清空后历史消息不可恢复。 */
 export function ConfirmClearContext({
   conversationName,
   busy,
@@ -41,7 +41,7 @@ export function ConfirmClearContext({
       >
         <h2 id="clear-context-title">清空与「{conversationName}」的上下文？</h2>
         <p className="lead">
-          当前对话的历史消息、模型上下文和待确认卡片都会被清空，且无法恢复。
+          当前对话的历史消息与模型上下文都会被清空，且无法恢复。
         </p>
         {error ? <div className="compose-error">{error}</div> : null}
         <div className="compose-actions">

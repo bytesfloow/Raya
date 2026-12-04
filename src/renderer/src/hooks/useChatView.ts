@@ -4,7 +4,6 @@ import type {
   BotRecord,
   OrganizationSnapshot,
   OrganizationView,
-  ProposalView,
   TaskEventView,
   TaskView
 } from '@shared/organization'
@@ -15,7 +14,6 @@ import {
   fallbackView,
   isBusinessOrganization,
   restoredView,
-  visibleProposals as collectVisibleProposals,
   visibleTasks as tasksInOrganization,
   type ActiveView,
   type ChatKind,
@@ -44,7 +42,6 @@ export interface ChatViewState {
   showWorkspace: boolean
   subject: ChatSubject | null
   visibleTasks: TaskView[]
-  visibleProposals: ProposalView[]
   taskEvents: TaskEventView[]
   selectMain: () => void
   selectOrganization: (organizationId: string) => Promise<void>
@@ -131,8 +128,6 @@ export function useChatView({
     [snapshot, activeOrganization]
   )
 
-  const visibleProposals = useMemo(() => collectVisibleProposals(snapshot), [snapshot])
-
   return {
     activeView,
     activeViewRef,
@@ -148,7 +143,6 @@ export function useChatView({
     showWorkspace: Boolean(showWorkspace),
     subject,
     visibleTasks,
-    visibleProposals,
     taskEvents: snapshot?.taskEvents ?? [],
     selectMain,
     selectOrganization

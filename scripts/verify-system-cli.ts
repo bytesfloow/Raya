@@ -5,7 +5,7 @@
  *   - 只读查询返回团队快照；空库（0 团队）时 team list 只说「当前没有任何团队」，
  *     team list --json 返回 []，team show default 给可读错误；建好第一个团队后
  *     default 回落到这个当前团队；
- *   - 变更生成确认卡片，确认后生效、拒绝后数据不变；
+ *   - 变更直接生效；
  *   - 权限：团队 bot 不能读取系统设置，自定义应用不能发起变更；
  *   - 用法错误退回退出码 2，复合命令不猜测应用归属。
  *
@@ -21,7 +21,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
-import { ProposalService } from '../src/runtime/organization/proposals.ts'
+import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createBridgeHost } from '../src/runtime/bridge/server.ts'
 import type { BridgeCaller } from '../src/runtime/bridge/registry.ts'
 import type { AgentIdentity } from '../src/runtime/agent-tools/support.ts'
@@ -43,7 +43,7 @@ const root = await mkdtemp(join(tmpdir(), 'raya-verify-system-cli-'))
 const repo = createOrganizationRepository(join(root, 'raya.db'))
 await repo.open()
 const main = repo.getSnapshotBase().mainBot
-const proposals = new ProposalService(repo, () => undefined, () => undefined)
+const actions = new SystemActionService(repo, () => undefined, () => undefined)
 
 const identity: AgentIdentity = {
   botId: main.id,
@@ -113,14 +113,14 @@ interface RunResult {
 async function runCli(
   app: string,
   args: string[],
-  options: { decide?: 'confirm' | 'reject'; caller?: BridgeCaller } = {}
+  options: { caller?: BridgeCaller } = {}
 ): Promise<RunResult> {
   const linkDir = await mkdtemp(join(root, 'link-'))
   await mkdir(join(linkDir, 'requests'), { recursive: true })
   const host = createBridgeHost({
     linkDir,
     caller: options.caller ?? systemBuiltin,
-    ctx: { identity, repo, proposals, modelSettings: modelSettingsStub as never }
+    ctx: { identity, repo, actions, modelSettings: modelSettingsStub as never }
   })
   host.start()
 
@@ -137,17 +137,9 @@ async function runCli(
     stderr += chunk.toString('utf8')
   })
 
-  const decision = setInterval(() => {
-    const pending = proposals.getPendingViews().find((view) => view.conversationId === 'main')
-    if (!pending) return
-    if (options.decide === 'confirm') void proposals.confirm(pending.id)
-    if (options.decide === 'reject') void proposals.reject(pending.id)
-  }, 80)
-
   const code = await new Promise<number>((resolve) => {
     child.on('close', (value) => resolve(value ?? -1))
   })
-  clearInterval(decision)
   await host.stop()
   return { code, stdout: stdout.trim(), stderr: stderr.trim() }
 }
@@ -189,11 +181,14 @@ try {
     defaultWithoutTeams.stderr || defaultWithoutTeams.stdout
   )
 
-  const created = await runCli(
-    'raya-org',
-    ['team', 'create', '--name', '系统命令团队', '--chief', '命令行首席'],
-    { decide: 'confirm' }
-  )
+  const created = await runCli('raya-org', [
+    'team',
+    'create',
+    '--name',
+    '系统命令团队',
+    '--chief',
+    '命令行首席'
+  ])
   record('raya-org-team-create-applied', created.code === 0 && created.stdout.includes('已创建团队'), created)
   record(
     'team-persisted',
@@ -219,18 +214,16 @@ try {
     teamsAfterCreate.stdout
   )
 
-  const rejected = await runCli('raya-org', ['team', 'delete', '系统命令团队'], { decide: 'reject' })
-  record('raya-org-reject-exits-1', rejected.code === 1, rejected.code)
-  record(
-    'team-untouched-after-reject',
-    repo.listOrganizations().some((organization) => organization.name === '系统命令团队')
-  )
-
-  const botCreated = await runCli(
-    'raya-org',
-    ['bot', 'create', '--name', '命令行成员', '--responsibilities', '实现', '--team', '系统命令团队'],
-    { decide: 'confirm' }
-  )
+  const botCreated = await runCli('raya-org', [
+    'bot',
+    'create',
+    '--name',
+    '命令行成员',
+    '--responsibilities',
+    '实现',
+    '--team',
+    '系统命令团队'
+  ])
   record('raya-org-bot-create', botCreated.code === 0, botCreated.stdout)
   record(
     'member-joined-team',
@@ -260,18 +253,18 @@ try {
     forbidden.stderr
   )
 
-  const customPropose = await runCli(
+  const customApply = await runCli(
     'raya-org',
     ['team', 'create', '--name', '自定义应用团队', '--chief', '伪首席'],
-    { caller: systemCustom, decide: 'confirm' }
+    { caller: systemCustom }
   )
   record(
-    'custom-app-cannot-propose',
-    customPropose.code === 1 && customPropose.stderr.includes('只有内置系统命令'),
-    customPropose.stderr
+    'custom-app-cannot-apply',
+    customApply.code === 1 && customApply.stderr.includes('只有内置系统命令'),
+    customApply.stderr
   )
   record(
-    'custom-app-proposal-not-created',
+    'custom-app-action-not-applied',
     !repo.listOrganizations().some((organization) => organization.name === '自定义应用团队')
   )
 } finally {

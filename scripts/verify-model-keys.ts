@@ -2,7 +2,7 @@
  * 密钥语义回归（BUG-SET-1）：
  * - 清空密钥后保存（空串 / 纯空白）= 不修改，密钥仍已配置；
  * - 删除必须走显式 remove_key，且没有密钥时会被拒绝；
- * - 确认卡片里的 save_key 空值同样不删密钥。
+ * - 系统命令里的 save_key 空值同样不删密钥。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
  * 使用项目内 tmp/verify-model-keys/runtime-tmp 下的隔离 SQLite。
@@ -16,10 +16,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
-import { ProposalService } from '../src/runtime/organization/proposals.ts'
+import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { ModelSettingsService } from '../src/runtime/settings/model-settings.ts'
 import { requireModelOperation } from '../src/main/ipc-validation.ts'
-import { MAIN_CONVERSATION_ID } from '../src/shared/chat.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-model-keys')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
@@ -39,8 +38,6 @@ function record(name: string, ok: boolean, detail: string, extra?: unknown): voi
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}: ${detail}`)
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
@@ -48,7 +45,7 @@ async function main(): Promise<void> {
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
   const modelSettings = await ModelSettingsService.create(repo, DB_PATH)
-  const proposals = new ProposalService(repo, () => undefined, () => undefined, modelSettings)
+  const actions = new SystemActionService(repo, () => undefined, () => undefined, modelSettings)
 
   // 测试专用注入口：直接写内存里的加密串，避免依赖 Electron safeStorage。
   const internals = modelSettings as unknown as {
@@ -123,48 +120,19 @@ async function main(): Promise<void> {
       )
     }
 
-    /* -------- 2. 旧入口（apiKeys 空串）也不删除 -------- */
-    const legacy = await modelSettings.apply({
-      defaultProviderId: configuredView.defaultProviderId,
-      defaultModelId: configuredView.defaultModelId,
-      overrides: {},
-      apiKeys: { [provider.id]: '' }
+    /* -------- 2. 系统命令里的空值同样不删密钥 -------- */
+    const outcome = await actions.execute({
+      kind: 'model_settings',
+      input: {
+        operations: [{ kind: 'save_key', providerId: provider.id, apiKey: '' }]
+      }
     })
     record(
-      'legacy-apply-empty-key-keeps-key',
-      modelSettings.getView().keyConfigured[provider.id] === true && Boolean(legacy),
-      `keyConfigured=${String(modelSettings.getView().keyConfigured[provider.id])}`
-    )
-
-    /* -------- 3. 确认卡片里的空值同样不删密钥 -------- */
-    const pendingCall = proposals.propose(
-      {
-        kind: 'model_settings',
-        input: {
-          defaultProviderId: configuredView.defaultProviderId,
-          defaultModelId: configuredView.defaultModelId,
-          overrides: {},
-          operations: [{ kind: 'save_key', providerId: provider.id, apiKey: '' }]
-        }
-      },
-      undefined,
-      MAIN_CONVERSATION_ID
-    )
-    let pending = proposals.getPendingViews()[0]
-    const deadline = Date.now() + 2000
-    while (!pending && Date.now() < deadline) {
-      await sleep(10)
-      pending = proposals.getPendingViews()[0]
-    }
-    if (!pending) throw new Error('模型设置提案没有进入待确认状态。')
-    const confirmed = await proposals.confirm(pending.id)
-    const outcome = await pendingCall
-    record(
-      'proposal-empty-key-keeps-key',
-      confirmed.status === 'applied' &&
+      'action-empty-key-keeps-key',
+      outcome.status === 'applied' &&
         /保持不变/.test(outcome.message) &&
         modelSettings.getView().keyConfigured[provider.id] === true,
-      `status=${confirmed.status} message=${outcome.message}`
+      `status=${outcome.status} message=${outcome.message}`
     )
 
     /* -------- 4. 显式 remove_key 才删除 -------- */

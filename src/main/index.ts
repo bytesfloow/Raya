@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
 import type { AppInfo } from '../shared/ipc'
-import type { ProposalPayload } from '../shared/organization'
+import type { SystemAction } from '../shared/organization'
 import type { ListWorkspaceInput, ReadWorkspaceFileInput } from '../shared/workspace'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { requireModelOperation } from './ipc-validation'
@@ -189,7 +189,7 @@ function requireReadWorkspaceInput(value: unknown): ReadWorkspaceFileInput {
   }
 }
 
-const PROPOSAL_KINDS = new Set([
+const SYSTEM_ACTION_KINDS = new Set([
   'create_bot',
   'update_bot',
   'delete_bot',
@@ -202,19 +202,17 @@ const PROPOSAL_KINDS = new Set([
   'delete_organization',
   'model_settings',
   'grant_app',
-  'revoke_app',
-  'create_app',
-  'update_app'
+  'revoke_app'
 ])
 
-function requireProposalPayload(value: unknown): ProposalPayload {
+function requireSystemAction(value: unknown): SystemAction {
   if (!value || typeof value !== 'object') throw new Error('变更参数无效。')
-  const payload = value as Record<string, unknown>
-  if (typeof payload.kind !== 'string' || !PROPOSAL_KINDS.has(payload.kind)) {
+  const action = value as Record<string, unknown>
+  if (typeof action.kind !== 'string' || !SYSTEM_ACTION_KINDS.has(action.kind)) {
     throw new Error('不支持的变更类型。')
   }
-  if (!payload.input || typeof payload.input !== 'object') throw new Error('变更参数无效。')
-  return value as ProposalPayload
+  if (!action.input || typeof action.input !== 'object') throw new Error('变更参数无效。')
+  return value as SystemAction
 }
 
 function registerIpcHandlers(): void {
@@ -293,17 +291,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.orgSetCurrent, (_event, organizationId: unknown) =>
     requireSupervisor().setCurrentOrganization(requireString(organizationId, '团队标识'))
   )
-  ipcMain.handle(IPC_CHANNELS.orgConfirmProposal, (_event, proposalId: unknown, confirmText: unknown) =>
-    requireSupervisor().confirmProposal(
-      requireString(proposalId, '变更标识'),
-      typeof confirmText === 'string' ? confirmText : undefined
-    )
-  )
-  ipcMain.handle(IPC_CHANNELS.orgRejectProposal, (_event, proposalId: unknown) =>
-    requireSupervisor().rejectProposal(requireString(proposalId, '变更标识'))
-  )
-  ipcMain.handle(IPC_CHANNELS.orgProposeUi, (_event, payload: unknown) =>
-    requireSupervisor().proposeUi(requireProposalPayload(payload))
+  ipcMain.handle(IPC_CHANNELS.orgApply, (_event, action: unknown) =>
+    requireSupervisor().applySystemAction(requireSystemAction(action))
   )
 
   ipcMain.handle(IPC_CHANNELS.taskGetArchive, (_event, archiveId: unknown) =>

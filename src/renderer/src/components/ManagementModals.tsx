@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type JSX } from 'react'
 import type {
   BotRecord,
   OrganizationView,
-  ProposalPayload,
+  SystemAction,
   TaskView
 } from '@shared/organization'
 
@@ -33,7 +33,7 @@ interface ManagementModalsProps {
   busy: boolean
   error: string | null
   onCancel: () => void
-  onConfirm: (payload: ProposalPayload, confirmText?: string) => void
+  onApply: (action: SystemAction) => void
 }
 
 function unarchivedDetail(breakdown: UnarchivedBreakdown): string {
@@ -44,7 +44,7 @@ function unarchivedDetail(breakdown: UnarchivedBreakdown): string {
   return parts.length > 0 ? `（${parts.join('，')}）` : ''
 }
 
-/** 成员 / 团队管理的纸面确认框。所有操作最终都通过 ProposalService 生效。 */
+/** 成员 / 团队管理表单。提交后直接执行，不再经过确认卡。 */
 export function ManagementModals({
   request,
   organizations,
@@ -52,7 +52,7 @@ export function ManagementModals({
   busy,
   error,
   onCancel,
-  onConfirm
+  onApply
 }: ManagementModalsProps): JSX.Element {
   const isMemberRequest =
     request.kind === 'move_member' ||
@@ -68,8 +68,6 @@ export function ManagementModals({
   )
   const [targetOrgId, setTargetOrgId] = useState('')
   const [newName, setNewName] = useState('')
-  // 删除团队不可恢复：要求原样输入团队名才放开「删除」。
-  const [phrase, setPhrase] = useState('')
 
   // 只在打开新弹窗时预填一次。快照刷新会让 candidates 每次都是新数组引用，
   // 若跟着它重置，用户正在输入的名称会被持续覆盖。
@@ -81,7 +79,6 @@ export function ManagementModals({
     if (request.kind === 'copy_organization') {
       setNewName(`${request.organization.name}（副本）`)
     }
-    setPhrase('')
   }, [request])
 
   useEffect(() => {
@@ -96,7 +93,7 @@ export function ManagementModals({
     if (busy) return
     if (request.kind === 'move_member') {
       if (!targetOrgId) return
-      onConfirm({
+      onApply({
         kind: 'move_member',
         input: { botId: request.bot.id, toOrganizationId: targetOrgId }
       })
@@ -104,7 +101,7 @@ export function ManagementModals({
     }
     if (request.kind === 'copy_member') {
       if (!targetOrgId || !newName.trim()) return
-      onConfirm({
+      onApply({
         kind: 'copy_member',
         input: {
           botId: request.bot.id,
@@ -115,25 +112,22 @@ export function ManagementModals({
       return
     }
     if (request.kind === 'delete_member') {
-      onConfirm({ kind: 'delete_member', input: { botId: request.bot.id } })
+      onApply({ kind: 'delete_member', input: { botId: request.bot.id } })
       return
     }
     if (request.kind === 'copy_organization') {
       if (!newName.trim()) return
-      onConfirm({
+      onApply({
         kind: 'copy_organization',
         input: { organizationId: request.organization.id, name: newName.trim() }
       })
       return
     }
     if (request.kind === 'delete_organization') {
-      onConfirm(
-        {
-          kind: 'delete_organization',
-          input: { organizationId: request.organization.id }
-        },
-        phrase
-      )
+      onApply({
+        kind: 'delete_organization',
+        input: { organizationId: request.organization.id }
+      })
     }
   }
 
@@ -173,9 +167,6 @@ export function ManagementModals({
     request.kind === 'delete_organization'
       ? deleteOrgTasks.filter((task) => task.status !== 'archived').length
       : 0
-  const phraseMissing =
-    request.kind === 'delete_organization' &&
-    phrase.trim() !== request.organization.name
   const confirmLabel =
     request.kind === 'move_member'
       ? '移动'
@@ -327,16 +318,6 @@ export function ManagementModals({
               </p>
             ) : null}
             <p className="mgmt-note">若还想留下某个成员，请先移动或复制出去。</p>
-            <label className="compose-field">
-              <span>请原样输入「{request.organization.name}」后再删除</span>
-              <input
-                data-mgmt-phrase
-                value={phrase}
-                placeholder={request.organization.name}
-                disabled={busy}
-                onChange={(event) => setPhrase(event.target.value)}
-              />
-            </label>
           </>
         ) : null}
 
@@ -372,7 +353,7 @@ export function ManagementModals({
                 type="button"
                 data-mgmt-confirm
                 onClick={confirm}
-                disabled={busy || nameMissing || targetMissing || phraseMissing}
+                disabled={busy || nameMissing || targetMissing}
               >
                 {busy ? '处理中…' : confirmLabel}
               </button>

@@ -17,13 +17,12 @@ import * as appState from './app-state-store'
 import * as apps from './app-store'
 import * as conversations from './conversation-store'
 import * as orgs from './organization-store'
-import * as proposals from './proposal-store'
 import * as tasks from './task-store'
 import type {
   CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
   PersistenceOpenResult, SnapshotBase, TaskRecordPatch, UpsertConversationInput
 } from './repository'
-import type { ConversationRecord, ProposalRecord } from './rows'
+import type { ConversationRecord } from './rows'
 import { initializeDatabase } from './schema'
 
 export { SCHEMA_VERSION } from './schema'
@@ -33,7 +32,7 @@ export type {
   CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
   PersistenceOpenResult, SnapshotBase, TaskRecordPatch, UpsertConversationInput
 } from './repository'
-export type { ConversationRecord, ProposalRecord }
+export type { ConversationRecord }
 
 class SqliteOrganizationRepository implements OrganizationRepository {
   readonly driver = DRIVER
@@ -269,16 +268,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
   clearConversationMessages(conversationId: string): void {
     conversations.clearConversationMessages(this.conn, conversationId)
-  }
-
-  /* ------------------------------ 确认卡片 ------------------------------ */
-
-  upsertProposal(record: ProposalRecord): void { proposals.upsertProposal(this.conn, record) }
-  listProposals(conversationId?: string): ProposalRecord[] { return proposals.listProposals(this.conn, conversationId) }
-  getProposal(id: string): ProposalRecord | null { return proposals.getProposal(this.conn, id) }
-  deleteProposal(id: string): void { proposals.deleteProposal(this.conn, id) }
-  clearProposals(conversationId: string): void {
-    proposals.deleteProposalsForConversation(this.conn, conversationId)
   }
 
   /* ------------------------------ 应用注册 ------------------------------ */

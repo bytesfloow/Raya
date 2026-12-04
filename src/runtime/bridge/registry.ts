@@ -1,20 +1,20 @@
 /**
  * 桥的能力注册表：新增一条只读能力 = 加一个 query 分支；
- * 新增一种变更能力 = 复用 ProposalPayload 的 kind（预览与执行仍在 ProposalService）。
+ * 新增一种变更能力 = 复用 SystemAction 的 kind（校验与执行仍在 SystemActionService）。
  */
 import type { AppAdminView, AppRecord } from '../../shared/apps'
-import type { BotRecord, OrganizationView, ProposalKind, ProposalPayload } from '../../shared/organization'
+import type { BotRecord, OrganizationView, SystemAction, SystemActionKind } from '../../shared/organization'
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { AgentIdentity } from '../agent-tools/support'
-import type { ProposalService } from '../organization/proposals'
+import type { SystemActionService } from '../organization/actions'
 import { summarizeTasks } from '../organization/task-summary'
 import { listAppAdminViews } from '../apps/service'
 
 export interface BridgeContext {
   identity: AgentIdentity
   repo: OrganizationRepository
-  proposals: ProposalService
+  actions: SystemActionService
   modelSettings?: ModelSettingsService
 }
 
@@ -68,7 +68,7 @@ export const QUERY_KINDS: Record<string, (input: unknown, ctx: BridgeContext) =>
   'task.summary': (_input, ctx) => summarizeTasks(ctx.repo)
 }
 
-export const PROPOSAL_KINDS: readonly ProposalKind[] = [
+export const ACTION_KINDS: readonly SystemActionKind[] = [
   'create_bot',
   'update_bot',
   'delete_bot',
@@ -98,7 +98,7 @@ function botView(bot: BotRecord): Record<string, unknown> {
 }
 
 /** 变更能力只对系统管家开放，且必须由内置系统命令发起。 */
-export function canPropose(caller: BridgeCaller): boolean {
+export function canApply(caller: BridgeCaller): boolean {
   return caller.role === 'system' && caller.app?.kind === 'builtin'
 }
 
@@ -107,18 +107,18 @@ export function canQuery(caller: BridgeCaller): boolean {
   return caller.role === 'system'
 }
 
-export function parseProposal(input: unknown): ProposalPayload {
+export function parseAction(input: unknown): SystemAction {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('propose 的 input 必须是对象：{ kind, input }。')
+    throw new Error('apply 的 input 必须是对象：{ kind, input }。')
   }
   const record = input as Record<string, unknown>
   const kind = typeof record.kind === 'string' ? record.kind : ''
-  if (!PROPOSAL_KINDS.includes(kind as ProposalKind)) {
-    throw new Error(`不支持的变更类型「${kind}」。可用类型：${PROPOSAL_KINDS.join('、')}。`)
+  if (!ACTION_KINDS.includes(kind as SystemActionKind)) {
+    throw new Error(`不支持的变更类型「${kind}」。可用类型：${ACTION_KINDS.join('、')}。`)
   }
   const payload = record.input
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('propose 的 input.input 必须是变更载荷对象。')
+    throw new Error('apply 的 input.input 必须是变更载荷对象。')
   }
-  return { kind: kind as ProposalKind, input: payload as ProposalPayload['input'] } as ProposalPayload
+  return { kind: kind as SystemActionKind, input: payload as SystemAction['input'] } as SystemAction
 }

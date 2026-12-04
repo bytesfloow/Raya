@@ -14,7 +14,6 @@ import { TaskConversationModal } from './components/TaskConversationModal'
 import { useArchive } from './hooks/useArchive'
 import { useChatView } from './hooks/useChatView'
 import { useGeneralSettings } from './hooks/useGeneralSettings'
-import { useProposals } from './hooks/useProposals'
 import { useSettings } from './hooks/useSettings'
 import { useSnapshot } from './hooks/useSnapshot'
 import { useTasks } from './hooks/useTasks'
@@ -26,7 +25,6 @@ export default function App(): JSX.Element {
   const { snapshot, setSnapshot, snapshotError, loadSnapshot } = useSnapshot()
   const archive = useArchive()
   const chat = useChatView({ snapshot, setSnapshot, closeArchive: archive.closeArchive })
-  const proposals = useProposals({ setSnapshot })
   const team = useTeamManagement({ snapshot, setSnapshot })
   const tasks = useTasks({
     activeView: chat.activeView,
@@ -120,13 +118,6 @@ export default function App(): JSX.Element {
           chiefBotId={chat.subject.chiefBotId}
           tasks={chat.visibleTasks}
           taskEvents={chat.taskEvents}
-          proposals={chat.visibleProposals}
-          proposalBusy={proposals.proposalBusy}
-          proposalErrors={proposals.proposalErrors}
-          onConfirmProposal={(proposal, confirmText) =>
-            void proposals.confirmProposal(proposal, confirmText)
-          }
-          onRejectProposal={(proposal) => void proposals.rejectProposal(proposal)}
           onOpenTaskConversation={(taskId) => void tasks.openTaskConversation(taskId)}
           debugMode={general.debugMode}
           prefillDraft={chat.mainPrefill}
@@ -156,7 +147,7 @@ export default function App(): JSX.Element {
           busy={team.managementBusy}
           error={team.managementError}
           onCancel={team.cancelManagement}
-          onConfirm={(payload, confirmText) => void team.confirmManagement(payload, confirmText)}
+          onApply={(action) => void team.applyManagement(action)}
         />
       ) : null}
 

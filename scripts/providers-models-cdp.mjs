@@ -111,9 +111,7 @@ const stateExpression = `(() => {
     removeConfirm: q('[data-settings-remove-confirm]')?.innerText ?? null,
     removeButtons: [...document.querySelectorAll('[data-settings-remove-confirm] button')].map((el) => ({ text: el.innerText, danger: el.classList.contains('btn-danger') })),
     keyUnsaved: q('[data-settings-key-unsaved]')?.innerText ?? null,
-    keyUnsavedButtons: [...document.querySelectorAll('[data-settings-key-unsaved] button')].map((el) => ({ text: el.innerText, disabled: el.disabled })),
-    pendingCards: document.querySelectorAll('[data-proposal-status="pending"]').length,
-    proposalKinds: attrs('[data-proposal-kind]', 'data-proposal-kind')
+    keyUnsavedButtons: [...document.querySelectorAll('[data-settings-key-unsaved] button')].map((el) => ({ text: el.innerText, disabled: el.disabled }))
   }
 })()`
 
@@ -128,7 +126,7 @@ const commands = {
     return evaluate(`window.raya.settings.getCatalog().then((c) => ({ source: c.source, error: c.error, providers: c.providers.filter((p) => ['deepseek','google','zai','openai'].includes(p.id)).map((p) => ({ id: p.id, name: p.name, keyRequired: p.keyRequired, configured: p.configured, models: p.models.slice(0, 10) })) }))`)
   },
   async snapshot() {
-    return evaluate(`window.raya.org.getSnapshot().then((s) => ({ orgs: s.organizations.map((o) => o.name), tasks: s.tasks.length, pending: s.pendingProposals.map((p) => ({ id: p.id, kind: p.kind, title: p.title, summary: p.summary, changes: p.changes })), recent: s.recentProposals.slice(0, 8).map((p) => ({ kind: p.kind, status: p.status, title: p.title, resultText: p.resultText })) }))`)
+    return evaluate(`window.raya.org.getSnapshot().then((s) => ({ orgs: s.organizations.map((o) => o.name), tasks: s.tasks.length }))`)
   },
   async click() {
     const ok = await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(arg)}); if (!el) return false; el.click(); return true; })()`)
@@ -188,10 +186,11 @@ const commands = {
     const raw = arg.startsWith('@') ? await readFile(arg.slice(1), 'utf8') : arg
     const payload = JSON.parse(raw)
     await writeFixture(payload)
-    await waitFor(`document.querySelector('[data-proposal-status="pending"]')`, 12000)
+    // 夹具现在直接执行；给运行时一点落库与快照推送时间。
+    await new Promise((r) => setTimeout(r, 800))
     return commands.snapshot()
   },
-  /** 注入夹具但不等待卡片：用于验证安全失败时不产生卡片。 */
+  /** 注入夹具但不等待结果：用于验证安全失败时数据不变。 */
   async fixturepush() {
     const raw = arg.startsWith('@') ? await readFile(arg.slice(1), 'utf8') : arg
     const payload = JSON.parse(raw)

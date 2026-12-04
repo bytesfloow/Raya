@@ -16,7 +16,7 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
-import { ProposalService } from '../src/runtime/organization/proposals.ts'
+import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { CustomAppService } from '../src/runtime/apps/custom.ts'
@@ -58,9 +58,9 @@ async function main(): Promise<void> {
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService(APPS_ROOT)
-  await customApps.ensureRoot()
-  const proposals = new ProposalService(repo, () => undefined, () => undefined, undefined, customApps)
+  const customApps = new CustomAppService({ userRoot: APPS_ROOT, builtinRoot: join(APPS_ROOT, 'builtin'), binRoot: join(APPS_ROOT, 'bin') })
+  await customApps.ensureRoots()
+  const actions = new SystemActionService(repo, () => undefined, () => undefined, undefined, customApps)
   const tasks = createTaskStoreService({
     repo,
     workspaceRoot: WORKSPACE_ROOT,
@@ -97,11 +97,11 @@ async function main(): Promise<void> {
   const chatEvents: ChatEvent[] = []
   const manager = new ConversationManager({
     repo,
-    proposals,
+    actions,
     tasks,
     backend,
     workspaceRoot: WORKSPACE_ROOT,
-    appsRoot: APPS_ROOT,
+    appBinDir: join(APPS_ROOT, 'bin'),
     emitChat: (event) => {
       chatEvents.push(event)
       if (event.type === 'state' && event.state.conversationId === MAIN_CONVERSATION_ID) {

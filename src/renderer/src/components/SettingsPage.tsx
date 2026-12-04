@@ -514,7 +514,7 @@ export function SettingsPage({
               <div className="settings-inner">
                 <h2>通用</h2>
                 <p className="settings-lead">
-                  所有会话共用的基础设置。这里的改动会立即生效，不需要确认卡片。
+                  所有会话共用的基础设置。这里的改动会立即生效。
                 </p>
                 <div className="set-section">
                   <div className="setting-toggle-row">

@@ -1,7 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ChatMessage, ChatToolCall } from '../shared/chat'
 import { nowIso } from './db'
-import { deleteProposalsForConversation } from './proposal-store'
 import type { UpsertConversationInput } from './repository'
 import { rowToConversation } from './rows'
 import type { ConversationRecord, ConversationRow, TaskMessageRow } from './rows'
@@ -139,7 +138,6 @@ export function upsertConversationMessage(
 
 export function clearConversationMessages(db: DatabaseSync, conversationId: string): void {
   db.prepare('DELETE FROM conversation_messages WHERE conversation_id = ?').run(conversationId)
-  deleteProposalsForConversation(db, conversationId)
   const existing = getConversation(db, conversationId)
   if (existing) {
     db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(

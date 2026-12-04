@@ -4,9 +4,6 @@ import type {
   ArchiveRecord,
   BotRecord,
   OrganizationRecord,
-  ProposalChange,
-  ProposalKind,
-  ProposalStatus,
   TaskEventKind,
   TaskEventView,
   TaskRecord,
@@ -124,23 +121,6 @@ export interface AppRegistrationRow {
   revoked_by: string | null
 }
 
-export interface ProposalRow {
-  id: string
-  conversation_id: string
-  kind: ProposalKind
-  title: string
-  summary: string
-  changes_json: string
-  warnings_json: string
-  payload_json: string
-  status: ProposalStatus
-  created_at: string
-  resolved_at: string | null
-  result_text: string | null
-  confirm_text: string | null
-  has_secret: number
-}
-
 export interface ConversationRecord {
   id: string
   kind: ChatKind
@@ -148,25 +128,6 @@ export interface ConversationRecord {
   sessionFile: string | null
   createdAt: string
   updatedAt: string
-}
-
-export interface ProposalRecord {
-  id: string
-  conversationId: string
-  kind: ProposalKind
-  title: string
-  summary: string
-  changes: ProposalChange[]
-  warnings: string[]
-  payloadJson: string
-  status: ProposalStatus
-  createdAt: string
-  resolvedAt: string | null
-  resultText: string | null
-  /** 不可逆变更的二次确认短语；为空表示不需要。 */
-  confirmText: string | null
-  /** 落盘前载荷里是否带过密钥（密钥本身不写盘）。 */
-  hasSecret: boolean
 }
 
 export function rowToBot(row: BotRow): BotRecord {
@@ -244,34 +205,6 @@ export function rowToArchive(row: ArchiveRow): ArchiveRecord {
     archivedByUserId: row.archived_by_user === 1,
     archivedByBotId: row.archived_by_bot_id,
     createdAt: row.created_at
-  }
-}
-
-export function parseJsonArray<T>(raw: string, _label: string): T[] {
-  try {
-    const value = JSON.parse(raw) as unknown
-    return Array.isArray(value) ? (value as T[]) : []
-  } catch {
-    return []
-  }
-}
-
-export function rowToProposal(row: ProposalRow): ProposalRecord {
-  return {
-    id: row.id,
-    conversationId: row.conversation_id,
-    kind: row.kind,
-    title: row.title,
-    summary: row.summary,
-    changes: parseJsonArray<ProposalChange>(row.changes_json, '确认卡片变更列表'),
-    warnings: parseJsonArray<string>(row.warnings_json, '确认卡片提示'),
-    payloadJson: row.payload_json,
-    status: row.status,
-    createdAt: row.created_at,
-    resolvedAt: row.resolved_at,
-    resultText: row.result_text,
-    confirmText: row.confirm_text ?? null,
-    hasSecret: row.has_secret === 1
   }
 }
 

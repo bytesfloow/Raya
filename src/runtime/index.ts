@@ -6,7 +6,7 @@
  * 1. runtime-ready 握手与 ping/pong 健康检查；
  * 2. 在该进程内创建 / 驱动 Main bot 与各团队 Chief 的 PI 会话；
  * 3. 打开 SQLite，维护团队 / bot 结构；
- * 4. 承载 Main bot 的团队管理工具与用户确认流程；
+ * 4. 执行系统命令与界面发起的系统变更；
  * 5. 把会话状态、团队快照和流式增量通过 parentPort 推给主进程。
  *
  * 会话实现通过 ConversationManager + SessionBackend 封装；以后换成
@@ -38,11 +38,10 @@ import { SdkSessionBackend } from './chat/sdk-backend'
 import { openPrimaryStorage } from './storage/primary'
 import { ConversationManager } from './chat/manager'
 import {
-  ProposalService,
-  UI_PROPOSAL_CONVERSATION_ID,
-  type AppliedProposal,
-  type ProposalPayload
-} from './organization/proposals'
+  SystemActionService,
+  type AppliedAction,
+  type SystemAction
+} from './organization/actions'
 import { startAcceptFixtures } from './accept-fixtures'
 import { createTaskStoreService, type TaskStoreService } from './tasks/store'
 import { ModelSettingsService } from './settings/model-settings'
@@ -76,7 +75,7 @@ const builtinAppsRoot = resolve(
 const appBinDir = resolve(process.env.RAYA_APP_BIN_DIR ?? join(workspaceRoot, 'bin'))
 
 let repo: OrganizationRepository | null = null
-let proposals: ProposalService | null = null
+let actions: SystemActionService | null = null
 let manager: ConversationManager | null = null
 let taskStore: TaskStoreService | null = null
 let modelSettings: ModelSettingsService | null = null
@@ -86,22 +85,6 @@ let storageMessage = 'SQLite 尚未初始化。'
 /** 存储打不开时的可读说明；有值时所有需要数据库的请求都直接把它报给界面。 */
 let storageFailure: string | null = null
 let warmupStarted = false
-
-/**
- * 界面提案：propose-ui 的 requestId → proposalId。
- * 主进程的应答超时后拿不到 proposalId，用它把那条隐形待确认提案回滚掉。只留最近几十条。
- */
-const uiProposalByRequest = new Map<string, string>()
-const UI_PROPOSAL_REQUEST_MEMORY = 32
-
-function rememberUiProposal(requestId: string, proposalId: string): void {
-  uiProposalByRequest.set(requestId, proposalId)
-  while (uiProposalByRequest.size > UI_PROPOSAL_REQUEST_MEMORY) {
-    const oldest = uiProposalByRequest.keys().next().value
-    if (oldest === undefined) break
-    uiProposalByRequest.delete(oldest)
-  }
-}
 
 function post(message: unknown): void {
   try {
@@ -130,12 +113,6 @@ function buildSnapshot(): OrganizationSnapshot {
   const base = activeRepo.getSnapshotBase()
   return {
     ...base,
-    pendingProposals: (proposals?.getPendingViews() ?? []).filter(
-      (view) => view.conversationId !== UI_PROPOSAL_CONVERSATION_ID
-    ),
-    recentProposals: (proposals?.getRecentViews() ?? []).filter(
-      (view) => view.conversationId !== UI_PROPOSAL_CONVERSATION_ID
-    ),
     tasks: taskStore?.listTaskViews() ?? [],
     taskEvents: visibleTaskEvents(),
     archives: taskStore?.listArchiveViews() ?? [],
@@ -151,7 +128,7 @@ function buildSnapshot(): OrganizationSnapshot {
 }
 
 function emitSnapshot(): void {
-  if (!repo || !proposals) return
+  if (!repo || !actions) return
   try {
     const message: OrgSnapshotMessage = { type: 'org-snapshot', snapshot: buildSnapshot() }
     post(message)
@@ -246,10 +223,9 @@ function postOrgAck(
   requestId: string,
   ok: boolean,
   error?: string,
-  snapshot?: OrganizationSnapshot,
-  proposal?: import('../shared/organization').ProposalView
+  snapshot?: OrganizationSnapshot
 ): void {
-  const message: OrgAckMessage = { type: 'org-ack', requestId, ok, error, snapshot, proposal }
+  const message: OrgAckMessage = { type: 'org-ack', requestId, ok, error, snapshot }
   post(message)
 }
 
@@ -333,8 +309,6 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     console.error(`[raya:runtime] 创建工作目录失败 path=${workspaceRoot}`, error)
   })
 
-  // 界面纸面确认框的提案只在本次会话内有效；重启后不恢复幽灵弹窗。
-  activeRepo.clearProposals(UI_PROPOSAL_CONVERSATION_ID)
   customApps = new CustomAppService({ userRoot: appsRoot, builtinRoot: builtinAppsRoot, binRoot: appBinDir })
   await customApps.ensureRoots().catch((error: unknown) => {
     console.error(`[raya:runtime] 创建应用目录失败 path=${appsRoot}`, error)
@@ -344,11 +318,11 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   })
   activeRepo.syncBuiltinAppGrants()
   modelSettings = await ModelSettingsService.create(activeRepo, databasePath)
-  proposals = new ProposalService(
+  actions = new SystemActionService(
     activeRepo,
     () => emitSnapshot(),
-    (payload: ProposalPayload, applied: AppliedProposal) =>
-      manager?.handleProposalApplied(payload, applied),
+    (action: SystemAction, applied: AppliedAction) =>
+      manager?.handleActionApplied(action, applied),
     modelSettings,
     // 删除团队时要真正清掉磁盘上的工作区目录。
     { workspaceRoot }
@@ -362,7 +336,7 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   taskStore.purgeUserDirectTasks()
   manager = new ConversationManager({
     repo: activeRepo,
-    proposals,
+    actions,
     tasks: taskStore,
     backend: new SdkSessionBackend(),
     workspaceRoot,
@@ -371,7 +345,7 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     modelSettings,
     customApps
   })
-  startAcceptFixtures(proposals)
+  startAcceptFixtures(actions)
 }
 
 /** 第一次 ping/pong 之后预热 Main bot 会话，避免 SDK 首次加载影响启动健康检查。 */
@@ -523,69 +497,15 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       return
     }
 
-    case 'org-confirm-proposal': {
+    case 'org-apply': {
       try {
-        if (!proposals) throw new Error('变更服务尚未初始化。')
-        const view = await proposals.confirm(message.proposalId, message.confirmText)
-        const snapshot = buildSnapshot()
-        emitSnapshot()
-        if (view.status === 'failed') {
-          postOrgAck(message.requestId, false, view.resultText ?? '变更执行失败。', snapshot)
-        } else {
-          postOrgAck(message.requestId, true, undefined, snapshot)
-        }
-      } catch (error) {
-        console.error('[raya:runtime] confirm proposal failed', error)
-        postOrgAck(message.requestId, false, errorText(error))
-      }
-      return
-    }
-
-    case 'org-reject-proposal': {
-      try {
-        if (!proposals) throw new Error('变更服务尚未初始化。')
-        await proposals.reject(message.proposalId)
+        if (!actions) throw new Error('系统变更服务尚未初始化。')
+        await actions.execute(message.action)
         const snapshot = buildSnapshot()
         emitSnapshot()
         postOrgAck(message.requestId, true, undefined, snapshot)
       } catch (error) {
-        console.error('[raya:runtime] reject proposal failed', error)
-        postOrgAck(message.requestId, false, errorText(error))
-      }
-      return
-    }
-
-    case 'org-propose-ui': {
-      try {
-        if (!proposals) throw new Error('变更服务尚未初始化。')
-        const view = proposals.proposeFromUi(message.payload)
-        rememberUiProposal(message.requestId, view.id)
-        postOrgAck(message.requestId, true, undefined, undefined, view)
-      } catch (error) {
-        console.error('[raya:runtime] propose ui failed', error)
-        postOrgAck(message.requestId, false, errorText(error))
-      }
-      return
-    }
-
-    case 'org-discard-ui-proposal': {
-      try {
-        if (!proposals) throw new Error('变更服务尚未初始化。')
-        // 应答没送到主进程 = 界面上永远不会出现这张卡：先把这次界面提案收口，
-        // 否则它会一直占着界面确认槽位，之后从界面发起的变更只能重启才能继续。
-        const proposalId =
-          message.proposalId ??
-          (message.proposalRequestId ? uiProposalByRequest.get(message.proposalRequestId) : undefined)
-        if (proposalId) {
-          proposals.cancelUiPending(
-            proposalId,
-            '界面没有收到确认结果，这次变更已取消（数据没有变化），可以重新发起。'
-          )
-          if (message.proposalRequestId) uiProposalByRequest.delete(message.proposalRequestId)
-        }
-        postOrgAck(message.requestId, true, undefined, buildSnapshot())
-      } catch (error) {
-        console.error('[raya:runtime] discard ui proposal failed', error)
+        console.error('[raya:runtime] apply system action failed', error)
         postOrgAck(message.requestId, false, errorText(error))
       }
       return
@@ -699,7 +619,7 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       try {
         if (!modelSettings) throw new Error('模型设置服务尚未初始化。')
         await modelSettings.applyOperation(message.operation)
-        // 与确认卡片路径共用同一套「已打开会话切换模型」逻辑。
+        // 设置页与系统命令共用同一套「已打开会话切换模型」逻辑。
         await manager?.refreshModelsForSettingsChange().catch((error: unknown) => {
           console.error('[raya:settings] refresh live models failed', error)
         })
@@ -764,9 +684,6 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     }
 
     case 'runtime-close': {
-      // 待确认卡片已写入 SQLite；退出时不得取消或自动应用，重启后仍待用户确认。
-      // 关闭会话会 abort 正在等确认的工具调用，先标记退出，避免把卡片写成「已取消」。
-      proposals?.beginShutdown()
       await manager?.closeAll().catch((error: unknown) => {
         console.error('[raya:runtime] close all conversations failed', error)
       })
@@ -800,8 +717,6 @@ function errorText(error: unknown): string {
 
 function shutdown(reason: string): void {
   console.log(`[raya:runtime] shutdown reason=${reason}`)
-  // 与 runtime-close 同一语义：待确认卡不在退出路径上被静默取消。
-  proposals?.beginShutdown()
   const forceExit = setTimeout(() => process.exit(0), 1_500)
   forceExit.unref()
   void (manager?.closeAll() ?? Promise.resolve())

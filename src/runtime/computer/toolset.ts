@@ -13,7 +13,7 @@ import { createTaskTools } from '../agent-tools/tasks'
 import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
 import { firstCommandWord } from '../bridge/attribution'
 import { BRIDGE_ENV } from '../bridge/protocol'
-import { canPropose, canQuery, type BridgeCaller } from '../bridge/registry'
+import { canApply, canQuery, type BridgeCaller } from '../bridge/registry'
 import { createBridgeHost } from '../bridge/server'
 
 export interface RayaToolsetOptions {
@@ -49,18 +49,17 @@ function createShell(
       [BRIDGE_ENV.role]: identity.role,
       [BRIDGE_ENV.workspaceDir]: workspaceDir
     },
-    bridge: (linkDir, command, signal) => {
+    bridge: (linkDir, command) => {
       const caller = resolveCaller(services, identity, command)
       // 两边都没权限时不必起桥，省掉每 100ms 的轮询。
-      if (!canQuery(caller) && !canPropose(caller)) return null
+      if (!canQuery(caller) && !canApply(caller)) return null
       return createBridgeHost({
         linkDir,
-        signal,
         caller,
         ctx: {
           identity,
           repo: services.repo,
-          proposals: services.proposals,
+          actions: services.actions,
           modelSettings: services.modelSettings
         }
       })

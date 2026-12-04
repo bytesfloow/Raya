@@ -3,15 +3,14 @@
  *
  * 本轮升级为多会话 + 团队管理：
  * - chat-*：Main bot 与各团队 Chief 的会话控制；
- * - org-*：团队快照、当前团队、待确认变更的确认 / 拒绝。
+ * - org-*：团队快照、当前团队、系统变更的直接执行。
  * 消息只使用可结构化克隆的普通对象，不依赖 PI SDK 或 Electron 类型。
  */
 import type { ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from './chat'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
-  ProposalPayload,
-  ProposalView
+  SystemAction
 } from './organization'
 import type {
   ListWorkspaceInput,
@@ -34,7 +33,7 @@ import type { ChatDebugSnapshot } from './debug'
  * 执行者的任务会话只保留只读查看。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 10
+export const RUNTIME_PROTOCOL_VERSION = 11
 
 export interface PingRequest {
   type: 'ping'
@@ -126,38 +125,11 @@ export interface OrgSetCurrentRequest {
   organizationId: string
 }
 
-export interface OrgConfirmProposalRequest {
-  type: 'org-confirm-proposal'
+/** 界面发起系统变更：校验、落库与 Main bot 的系统命令共用同一条执行路径。 */
+export interface OrgApplyRequest {
+  type: 'org-apply'
   requestId: string
-  proposalId: string
-  /** 不可逆变更的二次确认短语（用户原样输入的内容）。 */
-  confirmText?: string
-}
-
-export interface OrgRejectProposalRequest {
-  type: 'org-reject-proposal'
-  requestId: string
-  proposalId: string
-}
-
-/** 界面纸面确认框发起的提案：校验与生效逻辑同 Main bot 的确认卡片。 */
-export interface OrgProposeUiRequest {
-  type: 'org-propose-ui'
-  requestId: string
-  payload: ProposalPayload
-}
-
-/**
- * 界面提案的兜底回滚：主进程没能收到 propose-ui / confirm 的应答（例如超时）时，
- * 让运行时取消这条界面发起的待确认提案。只处理界面入口创建的提案，不碰 Main bot 的卡片。
- */
-export interface OrgDiscardUiProposalRequest {
-  type: 'org-discard-ui-proposal'
-  requestId: string
-  /** propose-ui 请求对应的 requestId（应答丢失时用它找回提案）。 */
-  proposalRequestId?: string
-  /** 已经知道提案 id 时直接指定（例如 confirm 超时）。 */
-  proposalId?: string
+  action: SystemAction
 }
 
 export interface TaskGetArchiveRequest {
@@ -274,10 +246,7 @@ export type MainToRuntimeMessage =
   | ChatGetDebugSnapshotRequest
   | OrgGetSnapshotRequest
   | OrgSetCurrentRequest
-  | OrgConfirmProposalRequest
-  | OrgRejectProposalRequest
-  | OrgProposeUiRequest
-  | OrgDiscardUiProposalRequest
+  | OrgApplyRequest
   | TaskGetArchiveRequest
   | TaskListWorkspaceRequest
   | TaskReadWorkspaceFileRequest
@@ -342,7 +311,7 @@ export interface ChatPreviewsAckMessage {
   previews?: ChatSessionPreview[]
 }
 
-/** 团队快照推送（含待确认变更）。 */
+/** 团队快照推送。 */
 export interface OrgSnapshotMessage {
   type: 'org-snapshot'
   snapshot: OrganizationSnapshot
@@ -355,7 +324,6 @@ export interface OrgAckMessage {
   ok: boolean
   error?: string
   snapshot?: OrganizationSnapshot
-  proposal?: ProposalView
 }
 
 /** runtime 关闭所有会话后的应答。 */

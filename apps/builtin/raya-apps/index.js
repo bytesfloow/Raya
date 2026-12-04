@@ -2,11 +2,11 @@
 /**
  * raya-apps：应用清单与开通关系。
  *
- * 只读走 query('app.list')；开通 / 取消走确认卡片。
+ * 只读走 query('app.list')；开通 / 取消直接执行。
  * 不提供创建与删除：应用目录即事实，删除只在设置页做。
  */
 const { UsageError, parseArgs, text, has, required, assertKnown } = require('../_shared/args.js')
-const { query, propose } = require('../_shared/bridge.js')
+const { query, apply } = require('../_shared/bridge.js')
 const { resolveBot } = require('../_shared/refs.js')
 
 const HELP = `raya-apps —— 应用与开通关系
@@ -20,11 +20,11 @@ const HELP = `raya-apps —— 应用与开通关系
 说明：
 - 应用可以按命令名、名称或 id 指定；bot 可以按名称或 id 指定。
 - 开通只决定该 bot 在系统提示词里能看到哪些应用，不改变命令本身的可用性。
-- 开通与取消都会生成确认卡片；内置应用不可删除，自定义应用的删除在设置页。
+- 开通与取消都会直接生效；内置应用不可删除，自定义应用的删除在设置页。
 - 新增应用请让「应用开发」在受控目录里写程序，目录出现合法 app.json 即自动登记。
 
 通用：list / show 支持 --json 输出结构化结果。
-退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
+退出码：0 生效 / 1 失败 / 2 用法错误。`
 
 function main(argv) {
   const { positional, flags } = parseArgs(argv)
@@ -46,7 +46,7 @@ function main(argv) {
     const appRef = rest[0]
     if (!appRef) throw new UsageError(`用法：raya-apps ${action} <应用> --bot <bot>`)
     const bot = resolveBot(query('org.snapshot', {}), required(flags, 'bot', '目标 bot'))
-    return propose(action === 'grant' ? 'grant_app' : 'revoke_app', {
+    return apply(action === 'grant' ? 'grant_app' : 'revoke_app', {
       kind: action === 'grant' ? 'grant_app' : 'revoke_app',
       input: { appId: appRef, botId: bot.id }
     }, { json: has(flags, 'json') })

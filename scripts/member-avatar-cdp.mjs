@@ -194,16 +194,15 @@ function uiState() {
 }
 
 /**
- * 空库不再种任何团队：脚本用界面的确认流程自建一个探针团队（含一个成员）。
+ * 空库不再种任何团队：脚本直接创建一个探针团队（含一个成员）。
  * 建不出来时不抛 TypeError，而是把原因带到断言里，让人一眼看出是前置条件缺了。
  */
 async function ensureTeamWithMember() {
   const present = await readSidebarTeams()
   if (present.some((team) => team.members.length > 0)) return { teams: present, created: null, error: null }
   const name = `头像回归团队-${Date.now().toString().slice(-6)}`
-  let proposal
   try {
-    proposal = await evaluate(`window.raya.org.proposeUi({
+    await evaluate(`window.raya.org.apply({
       kind: 'create_organization',
       input: {
         name: ${JSON.stringify(name)},
@@ -212,8 +211,6 @@ async function ensureTeamWithMember() {
         newMembers: [{ name: '头像成员', responsibilities: '接任务执行' }]
       }
     })`)
-    if (!proposal?.id) throw new Error('proposeUi 没有返回提案 id')
-    await evaluate(`window.raya.org.confirmProposal(${JSON.stringify(proposal.id)})`)
   } catch (error) {
     return {
       teams: await readSidebarTeams(),

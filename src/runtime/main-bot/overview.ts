@@ -12,11 +12,10 @@ import { summarizeTasks } from '../organization/task-summary'
 export interface OverviewInput {
   repo: OrganizationRepository
   modelSettings?: ModelSettingsService
-  pendingProposalTitles: string[]
 }
 
 export function renderMainBotOverview(input: OverviewInput): string {
-  const { repo, modelSettings, pendingProposalTitles } = input
+  const { repo, modelSettings } = input
   const lines: string[] = []
 
   const organizations = repo.listOrganizations()
@@ -51,12 +50,6 @@ export function renderMainBotOverview(input: OverviewInput): string {
 
   const model = describeModels(modelSettings)
   if (model) lines.push(model)
-
-  lines.push(
-    pendingProposalTitles.length > 0
-      ? `待确认变更：${pendingProposalTitles.length} 张（${pendingProposalTitles.join('、')}）。`
-      : '待确认变更：无。'
-  )
 
   return lines.map((line) => `- ${line}`).join('\n')
 }

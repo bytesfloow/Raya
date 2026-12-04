@@ -1,12 +1,12 @@
 /**
- * 导航 / 侧栏预览 / 待确认提案的运行时回归（NEW-1、NP-1、NEW-2、NP-2、NP-3）。
+ * 导航 / 侧栏预览 / 系统变更的运行时回归（NEW-1、NP-1、NEW-2、NP-2、NP-3）。
  *
  * 覆盖三件在真实 Electron 里只能靠人眼观察的事，这里用「假 parentPort + 真 runtime 入口」
  * 在本机跑一遍：
  * 1. 侧栏预览轮询不得改写「上次活动会话」：只有显式的 chat-set-active 才写；
  * 2. 20 条会话的预览必须一次批量 IPC 取回，且不创建 PI 会话、不广播快照；
  * 3. 预览风暴（模拟生成中侧栏逐条预览）期间，切换团队（org-set-current）仍能 1s 内返回；
- * 4. 界面提案的应答丢失（超时）后，兜底回滚能取消那条看不见的待确认提案，后续变更不再被堵。
+ * 4. 界面发起的 org-apply 直接生效，不需要待确认状态。
  *
  * 不启动 Electron、不调用真实模型、不读写用户 AppData：
  * 隔离目录 tmp/verify-runtime-navigation/，自建 SQLite 与假消息端口。
@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { chiefConversationId } from '../src/shared/chat.ts'
 import type { OrganizationSnapshot } from '../src/shared/organization.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-runtime-navigation')
@@ -85,10 +86,6 @@ class FakePort extends EventEmitter {
         resolve(message)
       })
     })
-  }
-  /** 抛掉一个应答等待（模拟主进程侧超时：应答永远不会再被消费）。 */
-  dropWaiter(requestId: string): void {
-    this.waiters.delete(requestId)
   }
   countSince(index: number, type: string): number {
     return this.sent.slice(index).filter((message) => message.type === type).length
@@ -152,6 +149,7 @@ async function prepareDatabase(): Promise<{ organizationId: string; taskIds: str
       newChief: { name: '预览首席', title: '总指挥', responsibilities: '协调' },
       newMembers: [{ name: '预览开发', title: '开发', responsibilities: '实现' }]
     })
+    const chief = organization.bots.find((bot) => bot.isChief)!
     const member = organization.bots.find((bot) => !bot.isChief)!
     const taskIds: string[] = []
     for (let index = 0; index < TASK_COUNT; index += 1) {
@@ -161,9 +159,9 @@ async function prepareDatabase(): Promise<{ organizationId: string; taskIds: str
         id: taskId,
         organizationId: organization.id,
         parentTaskId: null,
-        dispatcherKind: 'user',
-        dispatcherBotId: null,
-        dispatcherName: '用户',
+        dispatcherKind: 'bot',
+        dispatcherBotId: chief.id,
+        dispatcherName: chief.name,
         executorBotId: member.id,
         executorName: member.name,
         title: `预览会话 ${index}`,
@@ -239,7 +237,7 @@ async function main(): Promise<void> {
 }
 
 async function run(): Promise<void> {
-  const { taskIds } = await prepareDatabase()
+  const { organizationId, taskIds } = await prepareDatabase()
   await buildRuntimeBundle()
   await startRuntime()
 
@@ -282,8 +280,8 @@ async function run(): Promise<void> {
     { after: String(afterSecondReads.activeConversationId) }
   )
 
-  // 显式导航：只有这一条消息能改「上次活动会话」。
-  const explicit = taskConversations[3]
+  // 显式导航：只有这一条消息能改「上次活动会话」。用户现在只能打开 Chief 会话。
+  const explicit = chiefConversationId(organizationId)
   let activateAck: RuntimeMessage | null = null
   try {
     activateAck = await call({ type: 'chat-set-active', conversationId: explicit }, 8_000)
@@ -392,75 +390,43 @@ async function run(): Promise<void> {
     { legacy, batched }
   )
 
-  // ---------------------------------------------------------------- NEW-2 隐藏 pending
-  const teamIds = (await snapshot()).organizations.filter((org) => !org.isSystem).map((org) => org.id)
-  const victim = teamIds[teamIds.length - 1]
-  const proposeRequestId = randomUUID()
-  const proposeWaiter = port.waitFor(proposeRequestId, 20_000)
-  port.deliver({
-    type: 'org-propose-ui',
-    requestId: proposeRequestId,
-    payload: { kind: 'delete_organization', input: { organizationId: victim } }
-  })
-  const proposeAck = await proposeWaiter
-  const proposalId = String((proposeAck.proposal as { id?: string } | undefined)?.id ?? '')
-  // 模拟主进程 8s 超时：应答被丢掉，界面永远收不到这张卡。
-  port.dropWaiter(proposeRequestId)
-
-  // 场景一：冲突提示必须给出可达入口（卡片在 Main bot 对话里）。
-  let conflictText = ''
-  try {
-    await call({
-      type: 'org-propose-ui',
-      payload: { kind: 'copy_organization', input: { organizationId: teamIds[0], name: '被挡住的复制' } }
-    })
-  } catch (error) {
-    conflictText = error instanceof Error ? error.message : String(error)
-  }
-  const conflictAck = port.sent
-    .slice(-4)
-    .find((message) => message.type === 'org-ack' && message.ok === false)
-  const conflictMessage = String(
-    (conflictAck as { error?: string } | undefined)?.error ?? conflictText
-  )
-  record(
-    'pending-conflict-points-to-reachable-entry',
-    conflictMessage.includes('入口：'),
-    `提示="${conflictMessage}"`,
-    { conflictMessage }
-  )
-
-  // 场景二：应答丢失后回滚，后续变更不需要重启就能继续。
-  const discardAck = await call(
-    {
-      type: 'org-discard-ui-proposal',
-      proposalRequestId: proposeRequestId,
-      proposalId
-    },
-    5_000
-  ).catch(() => null)
-  const afterDiscard = await snapshot()
-  const pendingAfterDiscard = afterDiscard.pendingProposals.length
-  let retryProposed = false
-  let retryError = ''
-  try {
-    const retry = await call({
-      type: 'org-propose-ui',
-      payload: { kind: 'copy_organization', input: { organizationId: teamIds[0], name: '回滚后的复制' } }
-    })
-    retryProposed = retry.ok === true
-    const retryId = String((retry.proposal as { id?: string } | undefined)?.id ?? '')
-    if (retryId) {
-      await call({ type: 'org-reject-proposal', proposalId: retryId })
+  // ---------------------------------------------------------------- org-apply 直接生效
+  const beforeApply = await snapshot()
+  const teamCountBefore = beforeApply.organizations.length
+  const createAck = await call({
+    type: 'org-apply',
+    action: {
+      kind: 'create_organization',
+      input: {
+        name: '直接变更验收团队',
+        newChief: { name: '直接变更首席', responsibilities: '统筹团队工作' }
+      }
     }
-  } catch (error) {
-    retryError = error instanceof Error ? error.message : String(error)
-  }
+  })
+  const afterCreate = await snapshot()
+  const createdTeam = afterCreate.organizations.find((org) => org.name === '直接变更验收团队')
   record(
-    'lost-propose-ack-rolls-back-hidden-pending',
-    discardAck !== null && pendingAfterDiscard === 0 && retryProposed,
-    `回滚 ack=${discardAck ? 'yes' : 'no'} · 回滚后 pending=${pendingAfterDiscard} · 重新提案=${retryProposed}${retryError ? `（${retryError}）` : ''}`,
-    { pendingAfterDiscard, retryProposed, retryError }
+    'org-apply-creates-immediately',
+    createAck.ok === true &&
+      Boolean(createdTeam) &&
+      afterCreate.organizations.length === teamCountBefore + 1,
+    `ack=${String(createAck.ok)} team=${createdTeam?.id ?? '(none)'} count=${afterCreate.organizations.length}`
+  )
+
+  const deleteAck = await call({
+    type: 'org-apply',
+    action: {
+      kind: 'delete_organization',
+      input: { organizationId: createdTeam?.id ?? '' }
+    }
+  })
+  const afterDelete = await snapshot()
+  record(
+    'org-apply-deletes-immediately',
+    deleteAck.ok === true &&
+      afterDelete.organizations.length === teamCountBefore &&
+      !afterDelete.organizations.some((org) => org.name === '直接变更验收团队'),
+    `ack=${String(deleteAck.ok)} count=${afterDelete.organizations.length}`
   )
 
   const verdict = checks.every((check) => check.ok) ? 'pass' : 'fail'

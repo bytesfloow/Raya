@@ -43,7 +43,7 @@ export interface OrganizationView extends OrganizationRecord {
   bots: BotRecord[]
 }
 
-export type ProposalKind =
+export type SystemActionKind =
   | 'create_bot'
   | 'update_bot'
   | 'delete_bot'
@@ -58,42 +58,20 @@ export type ProposalKind =
   | 'grant_app'
   | 'revoke_app'
 
-export type ProposalStatus = 'pending' | 'applied' | 'rejected' | 'failed' | 'cancelled'
-
-export interface ProposalChange {
-  label: string
-  /** 变更前；新建类变更为空。 */
-  before?: string | null
-  after: string
-}
-
-export interface ProposalView {
-  id: string
-  /** 卡片所属（展示）会话：卡片就渲染在这个会话窗口里。 */
-  conversationId: string
-  kind: ProposalKind
-  /** 确认卡片标题，例如「创建 Bot：数据管家」。 */
-  title: string
-  /** 一句话说明会改什么。 */
-  summary: string
-  changes: ProposalChange[]
-  warnings: string[]
-  /**
-   * 不可逆变更的二次确认短语（目前只有删除团队）：界面上要求用户原样输入后才放开「确认」。
-   * 为空表示不需要二次确认。
-   */
-  confirmText?: string | null
-  status: ProposalStatus
-  createdAt: string
-  resolvedAt: string | null
-  /** 确认 / 拒绝后的结果说明。 */
-  resultText: string | null
-  /**
-   * 确认执行失败的提案可以用同一个 id 再次 confirm（重新校验后执行），不会新建提案；
-   * 界面据此显示「重试」。不可重试的失败（例如重启后缺少密钥载荷）为 false。
-   */
-  retryable: boolean
-}
+export type SystemAction =
+  | { kind: 'create_bot'; input: CreateBotInput }
+  | { kind: 'update_bot'; input: UpdateBotInput }
+  | { kind: 'delete_bot'; input: DeleteBotInput }
+  | { kind: 'create_organization'; input: CreateOrganizationInput }
+  | { kind: 'update_organization'; input: UpdateOrganizationInput }
+  | { kind: 'move_member'; input: MoveMemberInput }
+  | { kind: 'copy_member'; input: CopyMemberInput }
+  | { kind: 'delete_member'; input: DeleteMemberInput }
+  | { kind: 'copy_organization'; input: CopyOrganizationInput }
+  | { kind: 'delete_organization'; input: DeleteOrganizationInput }
+  | { kind: 'model_settings'; input: ModelSettingsInput }
+  | { kind: 'grant_app'; input: GrantAppInput }
+  | { kind: 'revoke_app'; input: RevokeAppInput }
 
 export interface StorageInfo {
   driver: 'node:sqlite'
@@ -108,10 +86,6 @@ export interface OrganizationSnapshot {
   /** 不属于任何团队的普通 bot（Main bot 除外）。 */
   unassignedBots: BotRecord[]
   currentOrganizationId: string | null
-  /** 当前等待用户确认的变更；每条会话最多一张，不同会话可并存。 */
-  pendingProposals: ProposalView[]
-  /** 最近已确认 / 拒绝 / 失败的变更，最新在前。 */
-  recentProposals: ProposalView[]
   /** 团队内任务会话的索引；正文与消息在 SQLite 中。 */
   tasks: TaskView[]
   /** 最近的任务事件（派发、汇报、归档），用于把进展折进 Chief 窗口。 */
@@ -290,24 +264,8 @@ export interface DeleteOrganizationInput {
   organizationId: string
 }
 
-/** 确认后写入 Chief / Main bot 会话的居中系统通知。 */
+/** 变更生效后写入 Chief / Main bot 会话的居中系统通知。 */
 export interface SystemNotice {
   conversationId: string
   text: string
 }
-
-/** 界面与 Main bot 共用的待确认变更载荷。 */
-export type ProposalPayload =
-  | { kind: 'create_bot'; input: CreateBotInput }
-  | { kind: 'update_bot'; input: UpdateBotInput }
-  | { kind: 'delete_bot'; input: DeleteBotInput }
-  | { kind: 'create_organization'; input: CreateOrganizationInput }
-  | { kind: 'update_organization'; input: UpdateOrganizationInput }
-  | { kind: 'move_member'; input: MoveMemberInput }
-  | { kind: 'copy_member'; input: CopyMemberInput }
-  | { kind: 'delete_member'; input: DeleteMemberInput }
-  | { kind: 'copy_organization'; input: CopyOrganizationInput }
-  | { kind: 'delete_organization'; input: DeleteOrganizationInput }
-  | { kind: 'model_settings'; input: ModelSettingsInput }
-  | { kind: 'grant_app'; input: GrantAppInput }
-  | { kind: 'revoke_app'; input: RevokeAppInput }

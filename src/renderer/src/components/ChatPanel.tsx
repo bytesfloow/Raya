@@ -9,11 +9,10 @@ import {
   type ChatSessionState,
   type ChatToolCall
 } from '@shared/chat'
-import type { ProposalView, TaskEventView, TaskView } from '@shared/organization'
+import type { TaskEventView, TaskView } from '@shared/organization'
 import { formatDayLabel } from '../lib/format'
 import { MarkdownBody } from '../lib/markdown'
-import { proposalsForConversation, sortTimeline } from '../lib/timeline-order'
-import { ProposalCard } from './ProposalCard'
+import { sortTimeline } from '../lib/timeline-order'
 import { ConfirmClearContext } from './ConfirmClearContext'
 import { SessionDebugDialog } from './SessionDebugDialog'
 
@@ -28,12 +27,6 @@ interface ChatPanelProps {
   chiefBotId: string | null
   tasks: TaskView[]
   taskEvents: TaskEventView[]
-  proposals: ProposalView[]
-  proposalBusy: Record<string, boolean>
-  /** 按 proposalId 取错误：卡片之间互不串味。 */
-  proposalErrors: Record<string, string>
-  onConfirmProposal: (proposal: ProposalView, confirmText?: string) => void
-  onRejectProposal: (proposal: ProposalView) => void
   onOpenTaskConversation: (taskId: string) => void
   /** 通用设置里的调试模式；只在有最后一轮快照时显示入口。 */
   debugMode: boolean
@@ -56,7 +49,6 @@ const MAIN_STARTERS = ['列出当前团队和 bot', '创建一个新团队，并
 type TimelineItem =
   | { key: string; at: string; kind: 'day'; label: string }
   | { key: string; at: string; kind: 'message'; message: ChatMessage }
-  | { key: string; at: string; kind: 'proposal'; proposal: ProposalView }
   | {
       key: string
       at: string
@@ -204,11 +196,6 @@ export function ChatPanel({
   chiefBotId,
   tasks,
   taskEvents,
-  proposals,
-  proposalBusy,
-  proposalErrors,
-  onConfirmProposal,
-  onRejectProposal,
   onOpenTaskConversation,
   debugMode,
   prefillDraft = null,
@@ -239,22 +226,9 @@ export function ChatPanel({
 
   const isBusy = session.phase === 'streaming' || session.phase === 'cancelling'
   const isMain = kind === 'main'
-  const isSystem = isMain
   const isChief = kind === 'chief'
   const isReadOnly = Boolean(session.readOnlyReason)
-  // 审批门禁严格按会话粒度：只有卡片就挂在这条窗口里的会话才锁，别的会话不受影响。
-  // 卡片本身仍然渲染，确认 / 取消就在下面；处理完快照更新，输入区立刻恢复。
-  const pendingApproval = useMemo(
-    () =>
-      proposals.some(
-        (proposal) => proposal.status === 'pending' && proposal.conversationId === conversationId
-      ),
-    [proposals, conversationId]
-  )
-  // 已有只读原因（归档 / 只读会话）优先，提示文案不能被待确认门禁盖掉。
-  const approvalLocked = pendingApproval && !isReadOnly
-  const canSend =
-    draft.trim().length > 0 && !isBusy && !sending && !isReadOnly && !pendingApproval
+  const canSend = draft.trim().length > 0 && !isBusy && !sending && !isReadOnly
   const lastMessage = session.messages[session.messages.length - 1]
   const lastMessageText = lastMessage?.text ?? ''
   // 思考 / 工具也在长：自动滚动要跟着它们的长度走，否则思考或工具行会被截在视野外。
@@ -343,7 +317,6 @@ export function ChatPanel({
     lastToolOutputLength,
     session.phase,
     commandError,
-    proposals,
     taskEvents,
     isBusy
   ])
@@ -360,7 +333,7 @@ export function ChatPanel({
 
   const sendMessage = useCallback(async (): Promise<void> => {
     const text = draft.trim()
-    if (!text || sending || isReadOnly || pendingApproval) return
+    if (!text || sending || isReadOnly) return
     // 按钮会在状态变成 streaming 后变成「停止」；记下发送时刻，让紧随其后的点击不被当成停止。
     lastSendAtRef.current = Date.now()
     setSending(true)
@@ -375,7 +348,7 @@ export function ChatPanel({
       setSending(false)
       textareaRef.current?.focus()
     }
-  }, [conversationId, draft, sending, isReadOnly, pendingApproval])
+  }, [conversationId, draft, sending, isReadOnly])
 
   const cancelGeneration = useCallback(async (): Promise<void> => {
     // 双击发送时第二击会落在同位置的停止按钮上：发送后极短窗口内的点击一律忽略。
@@ -390,7 +363,7 @@ export function ChatPanel({
     }
   }, [conversationId])
 
-  /** 清空上下文：关闭旧 PI 会话、删除历史消息与待确认卡片，并回到空对话。 */
+  /** 清空上下文：关闭旧 PI 会话、删除历史消息，并回到空对话。 */
   const clearContext = useCallback(async (): Promise<void> => {
     if (clearing) return
     setClearing(true)
@@ -473,14 +446,6 @@ export function ChatPanel({
       raw.push({ key: `msg:${message.id}`, at: message.createdAt, kind: 'message', message })
     }
 
-    // 确认卡片按时间插进它所属的会话窗口：系统管家与团队 Chief。
-    if (isSystem || isChief) {
-      for (const proposal of proposalsForConversation(proposals, conversationId)) {
-        const at = proposal.status === 'pending' ? proposal.createdAt : (proposal.resolvedAt ?? proposal.createdAt)
-        raw.push({ key: `proposal:${proposal.id}`, at, kind: 'proposal', proposal })
-      }
-    }
-
     if (isChief) {
       const allowed = new Set<string>()
       for (const task of tasks) {
@@ -546,7 +511,7 @@ export function ChatPanel({
     }
 
     return items
-  }, [session.messages, session.historyClearedAt, isSystem, isChief, proposals, taskEvents, tasks, chiefBotId, organizationId, conversationId])
+  }, [session.messages, session.historyClearedAt, isChief, taskEvents, tasks, chiefBotId, organizationId, conversationId])
 
   const hasVisibleContent = timeline.some((item) => {
     if (item.kind === 'day') return false
@@ -595,17 +560,17 @@ export function ChatPanel({
 
   const composerPlaceholder = isReadOnly
     ? (session.readOnlyReason ?? '当前会话只读')
-    : approvalLocked
-      ? '请先确认或取消下方的待确认变更'
-      : isBusy
-        ? `${subjectName} 正在回复…`
-        : `给 ${subjectName} 发消息…`
+    : isBusy
+      ? `${subjectName} 正在回复…`
+      : `给 ${subjectName} 发消息…`
 
-  const composerHint = isMain ? '创建或调整团队、bot，确认后才会生效。' : null
+  const composerHint = isMain
+    ? '创建或调整团队、bot 会直接生效；删除类操作会先与你确认。'
+    : null
 
   const emptyTitle = isMain ? '和系统管家开始工作' : '和 Chief 开始工作'
   const emptyBody = isMain
-    ? '用对话调整应用、模型与团队。所有变更都会先出现确认卡片，你确认后才会生效。'
+    ? '用对话调整应用、模型与团队。操作会直接生效，删除类操作会先与你确认。'
     : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (
@@ -618,13 +583,7 @@ export function ChatPanel({
       data-conversation-id={conversationId}
       data-agent-kind={kind}
       data-message-count={session.messages.length}
-      data-pending-proposals={
-        proposals.filter(
-          (item) => item.status === 'pending' && item.conversationId === conversationId
-        ).length
-      }
       data-chat-error-code={session.errorCode ?? ''}
-      data-approval-gate={approvalLocked ? 'true' : 'false'}
     >
       <header className="chat-head">
         <div>
@@ -793,22 +752,6 @@ export function ChatPanel({
                     </div>
                   )
                 }
-                if (item.kind === 'proposal') {
-                  return (
-                    <ProposalCard
-                      key={item.key}
-                      proposal={item.proposal}
-                      busy={Boolean(proposalBusy[item.proposal.id])}
-                      error={
-                        item.proposal.status === 'pending'
-                          ? (proposalErrors[item.proposal.id] ?? null)
-                          : null
-                      }
-                      onConfirm={onConfirmProposal}
-                      onReject={onRejectProposal}
-                    />
-                  )
-                }
                 if (item.kind === 'task') {
                   if (!item.clickable) {
                     return (
@@ -869,11 +812,6 @@ export function ChatPanel({
           )}
 
           <div className="composer">
-            {approvalLocked ? (
-              <div className="approval-gate-notice" data-approval-gate-hint role="status">
-                请先确认或取消下方的待确认变更。
-              </div>
-            ) : null}
             <div className="box">
               <textarea
                 ref={textareaRef}
@@ -882,7 +820,7 @@ export function ChatPanel({
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder={composerPlaceholder}
-                disabled={isReadOnly || pendingApproval}
+                disabled={isReadOnly}
                 aria-label={`给 ${subjectName} 的消息`}
               />
               {isBusy ? (

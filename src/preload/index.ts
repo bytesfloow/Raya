@@ -64,21 +64,11 @@ const api: RayaApi = {
         IPC_CHANNELS.orgSetCurrent,
         organizationId
       ) as Promise<OrganizationSnapshot>,
-    confirmProposal: (proposalId, confirmText) =>
+    apply: (action) =>
       ipcRenderer.invoke(
-        IPC_CHANNELS.orgConfirmProposal,
-        proposalId,
-        confirmText
+        IPC_CHANNELS.orgApply,
+        action
       ) as Promise<OrganizationSnapshot>,
-    rejectProposal: (proposalId) =>
-      ipcRenderer.invoke(
-        IPC_CHANNELS.orgRejectProposal,
-        proposalId
-      ) as Promise<OrganizationSnapshot>,
-    proposeUi: (payload) =>
-      ipcRenderer.invoke(IPC_CHANNELS.orgProposeUi, payload) as Promise<
-        import('../shared/organization').ProposalView
-      >,
     onSnapshot: (listener) => {
       const handler = (_event: IpcRendererEvent, snapshot: OrganizationSnapshot): void => {
         listener(snapshot)

@@ -46,7 +46,7 @@ export interface CustomAppManifest {
   updatedAt?: string
 }
 
-/** 删除确认里展示的当前开通对象（只读，不含任何密钥）。 */
+/** 应用管理视图里展示的当前开通对象（只读，不含任何密钥）。 */
 export interface AppGrantView {
   botId: string
   botName: string

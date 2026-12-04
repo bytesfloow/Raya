@@ -27,8 +27,7 @@ import type {
   TaskStatus
 } from '../../shared/organization'
 import { nowIso, type OrganizationRepository } from '../../persistence'
-import type { AppliedProposal, ProposalPayload, ProposalService } from '../organization/proposals'
-import { UI_PROPOSAL_CONVERSATION_ID } from '../organization/proposals'
+import type { AppliedAction, SystemAction, SystemActionService } from '../organization/actions'
 import type { SessionBackend } from './backend'
 import { interruptedTurnNotice } from './interrupted'
 import { buildChiefSystemPrompt, buildTaskSystemPrompt } from './prompts'
@@ -52,7 +51,7 @@ import { ChatDebugSnapshotStore } from './debug-snapshots'
 
 interface ConversationManagerOptions {
   repo: OrganizationRepository
-  proposals: ProposalService
+  actions: SystemActionService
   backend: SessionBackend
   workspaceRoot: string
   appBinDir: string
@@ -95,8 +94,8 @@ function collapsePreviewText(text: string): string {
 }
 
 /** 重建日志里的可读原因；只影响日志文案，不参与「要不要重建」的判定。 */
-function rebuildReasonFor(payload: ProposalPayload): string {
-  switch (payload.kind) {
+function rebuildReasonFor(action: SystemAction): string {
+  switch (action.kind) {
     case 'grant_app':
     case 'revoke_app':
       return '应用开通关系已变更，会话已按新的应用目录重建。'
@@ -135,7 +134,7 @@ function chiefTaskNoticeLabel(direction: 'dispatch' | 'report', executorName: st
 
 export class ConversationManager {
   private readonly repo: OrganizationRepository
-  private readonly proposals: ProposalService
+  private readonly actions: SystemActionService
   private readonly backend: SessionBackend
   private readonly workspaceRoot: string
   private readonly appBinDir: string
@@ -152,7 +151,7 @@ export class ConversationManager {
 
   constructor(options: ConversationManagerOptions) {
     this.repo = options.repo
-    this.proposals = options.proposals
+    this.actions = options.actions
     this.backend = options.backend
     this.workspaceRoot = options.workspaceRoot
     this.appBinDir = options.appBinDir
@@ -267,10 +266,6 @@ export class ConversationManager {
 
   async send(conversationId: string, text: string): Promise<ChatSessionState> {
     this.assertUserFacingConversation(conversationId)
-    // 审批门禁：这条会话里还有待确认的变更时，新消息一律拒绝（文案可读，不静默写入）。
-    if (this.proposals.hasPendingIn(conversationId)) {
-      throw new Error('本会话还有待确认的变更，请先确认或取消卡片上的变更，再发送新消息。')
-    }
     const service = await this.getService(conversationId)
     await service.startSend(text)
     return service.getState()
@@ -304,8 +299,8 @@ export class ConversationManager {
    * 变更生效后：先按「实际改变了谁的工具集或角色」重建受影响会话，再把系统通知
    * 写进原团队 / 目标团队 Chief 与 Main bot。通知只进入用户可对话的窗口。
    */
-  async handleProposalApplied(payload: ProposalPayload, applied: AppliedProposal): Promise<void> {
-    if (payload.kind === 'model_settings') {
+  async handleActionApplied(action: SystemAction, applied: AppliedAction): Promise<void> {
+    if (action.kind === 'model_settings') {
       // 已打开的会话立即切换模型；不重建会话，聊天历史与通知保持不变。
       await this.applyModelToLiveServices().catch((error: unknown) => {
         console.error('[raya:chat] apply model settings to live sessions failed', error)
@@ -320,11 +315,11 @@ export class ConversationManager {
     }
 
     const affectedBotIds = this.botsWhoseRoleOrToolsChange(
-      payload,
+      action,
       applied.affectedOrganizationIds
     )
     if (affectedBotIds.size > 0) {
-      await this.rebuildSessionsForBots(affectedBotIds, rebuildReasonFor(payload))
+      await this.rebuildSessionsForBots(affectedBotIds, rebuildReasonFor(action))
     }
     // 删除类变更会让团队 / 任务从库里消失：挂在它们下面的会话不能再沿用旧角色。
     await this.discardSessionsOfVanishedSubjects()
@@ -349,11 +344,11 @@ export class ConversationManager {
    * - 应用开通 → 提示词里的应用目录变了；
    * - 团队与成员结构 → 谁是 Chief、谁属于哪个团队变了（角色与名册）。
    *
-   * 不要把这里改回 kind 白名单：新增 proposal kind 时，先问「它改谁的角色或工具集」，
+   * 不要把这里改回 kind 白名单：新增 action kind 时，先问「它改谁的角色或工具集」，
    * 再决定要不要在这里加分支；忘了加时下面的 default 会告警。
    */
   private botsWhoseRoleOrToolsChange(
-    payload: ProposalPayload,
+    action: SystemAction,
     affectedOrganizationIds: string[]
   ): Set<string> {
     const affected = new Set<string>()
@@ -368,46 +363,46 @@ export class ConversationManager {
       for (const organizationId of organizationIds) addChiefOf(organizationId)
     }
 
-    switch (payload.kind) {
+    switch (action.kind) {
       case 'grant_app':
       case 'revoke_app':
         // 提示词里的应用目录变化：只有被开通 / 取消的那一个 bot。
-        affected.add(payload.input.botId)
+        affected.add(action.input.botId)
         return affected
       case 'create_bot':
         // 新 bot 还没有会话；只有接收它的团队 Chief 名册变了。
-        addChiefOf(payload.input.organizationId ?? this.repo.getCurrentOrganizationId())
+        addChiefOf(action.input.organizationId ?? this.repo.getCurrentOrganizationId())
         return affected
       case 'update_bot':
         // 被改的 bot 本身（职责、团队归属）与它现在所属团队的 Chief。
-        affected.add(payload.input.botId)
-        addChiefOf(this.repo.getBot(payload.input.botId)?.organizationId ?? null)
+        affected.add(action.input.botId)
+        addChiefOf(this.repo.getBot(action.input.botId)?.organizationId ?? null)
         addChiefsOf(affectedOrganizationIds)
         return affected
       case 'delete_bot':
         // 被删除的 bot 丢弃自己的会话；原团队 Chief 名册变了。
-        affected.add(payload.input.botId)
+        affected.add(action.input.botId)
         addChiefsOf(affectedOrganizationIds)
         return affected
       case 'update_organization': {
         // 换 Chief、增删成员：整个团队的每个人都换了角色或名册。
-        const organization = this.repo.getOrganization(payload.input.organizationId)
+        const organization = this.repo.getOrganization(action.input.organizationId)
         for (const bot of organization?.bots ?? []) affected.add(bot.id)
         addChiefsOf(affectedOrganizationIds)
         return affected
       }
       case 'move_member':
         // 成员换了团队；原团队与目标团队的 Chief 名册都变了。
-        affected.add(payload.input.botId)
-        addChiefsOf([payload.input.toOrganizationId, ...affectedOrganizationIds])
+        affected.add(action.input.botId)
+        addChiefsOf([action.input.toOrganizationId, ...affectedOrganizationIds])
         return affected
       case 'copy_member':
         // 复制出来的是新 bot，没有旧会话；只有目标团队 Chief 名册变了。
-        addChiefOf(payload.input.toOrganizationId)
+        addChiefOf(action.input.toOrganizationId)
         return affected
       case 'delete_member':
         // 被删除的成员丢弃自己的会话；原团队 Chief 名册变了。
-        affected.add(payload.input.botId)
+        affected.add(action.input.botId)
         addChiefsOf(affectedOrganizationIds)
         return affected
       case 'create_organization':
@@ -419,9 +414,9 @@ export class ConversationManager {
         // 遗留的 Chief / 任务会话由 discardSessionsOfVanishedSubjects 丢弃。
         return affected
       default: {
-        const unknownKind = (payload as { kind: string }).kind
+        const unknownKind = (action as { kind: string }).kind
         console.warn(
-          `[raya:chat] unknown proposal kind=${unknownKind}：没有安排会话重建。` +
+          `[raya:chat] unknown action kind=${unknownKind}：没有安排会话重建。` +
             '新增 kind 时请确认它是否会改变某个 bot 的工具集或角色，再补一个分支。'
         )
         return affected
@@ -526,15 +521,6 @@ export class ConversationManager {
     }
 
     await this.rebuildSession(conversationId, pending.service, pending.botId, pending.reason)
-  }
-
-  /** 取消生成时只释放这条会话的待确认变更，其他会话的卡片继续待确认。 */
-  cancelPendingFor(conversationId: string): void {
-    const reason =
-      conversationId === MAIN_CONVERSATION_ID
-        ? '用户取消了系统管家的生成，变更未生效。'
-        : '用户取消了这次生成，变更未生效。'
-    this.proposals.cancelForConversation(conversationId, reason)
   }
 
   async closeAll(): Promise<void> {
@@ -650,7 +636,7 @@ export class ConversationManager {
   private toolServices(): AgentServices {
     return {
       repo: this.repo,
-      proposals: this.proposals,
+      actions: this.actions,
       modelSettings: this.modelSettings,
       tasks: this,
       customApps: this.customApps,
@@ -1227,11 +1213,7 @@ export class ConversationManager {
       // 系统现状随提示词一起注入：省掉一轮「先查再答」，也避免它按旧记忆回答。
       const overview = renderMainBotOverview({
         repo: this.repo,
-        modelSettings: this.modelSettings,
-        pendingProposalTitles: this.proposals
-          .getPendingViews()
-          .filter((view) => view.conversationId !== UI_PROPOSAL_CONVERSATION_ID)
-          .map((view) => view.title)
+        modelSettings: this.modelSettings
       })
       // 系统管家是单体：不派发任务，系统级变更走系统 CLI（raya-*）。
       const role = agentRoleForBot(mainBot)
@@ -1269,7 +1251,6 @@ export class ConversationManager {
         initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
         debugApps: apps,
         onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
-        onCancel: () => this.cancelPendingFor(conversationId),
         onRunSettled: () => this.handleRunSettled(conversationId)
       })
       console.log(
@@ -1335,7 +1316,6 @@ export class ConversationManager {
       initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
       debugApps: apps,
       onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
-      onCancel: () => this.cancelPendingFor(conversationId),
       onRunSettled: () => this.handleRunSettled(conversationId)
     })
     console.log(
@@ -1384,7 +1364,6 @@ export class ConversationManager {
       },
       onResetHistory: () => {
         this.repo.upsertConversation({ id: conversationId, kind, organizationId })
-        this.proposals.clearForConversation(conversationId)
         this.repo.clearConversationMessages(conversationId)
         this.repo.setConversationSessionFile(conversationId, null)
         this.debugSnapshots.delete(conversationId)

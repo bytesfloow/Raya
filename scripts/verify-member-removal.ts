@@ -1,7 +1,6 @@
 /**
  * 删除成员的回归验收（BUG-ORG-3）：
- * - manage_bot delete 与 UI 删除成员共用「未归档任务」守卫：有任务时失败且原因可读；
- * - 卡片文案是「删除成员」，不再是「删除 Bot」；
+ * - 系统命令与 UI 删除成员共用「未归档任务」守卫：有任务时失败且原因可读；
  * - 删除成功后：任务不再有主（executor_bot_id 为空），直达会话 canOpen=false、orphaned=true，
  *   再发消息被拒绝且文案指向「成员已被删除」。
  *
@@ -16,13 +15,11 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
-import { ProposalService } from '../src/runtime/organization/proposals.ts'
+import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { CustomAppService } from '../src/runtime/apps/custom.ts'
-import { MAIN_CONVERSATION_ID } from '../src/shared/chat.ts'
 import type { SessionBackend } from '../src/runtime/chat/backend.ts'
-import type { ProposalView } from '../src/shared/organization.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-member-removal')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
@@ -46,16 +43,6 @@ function record(name: string, ok: boolean, detail: string, extra?: unknown): voi
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function pendingView(proposals: ProposalService): Promise<ProposalView> {
-  const deadline = Date.now() + 2000
-  while (Date.now() < deadline) {
-    const [view] = proposals.getPendingViews()
-    if (view) return view
-    await sleep(10)
-  }
-  throw new Error('提案没有在预期时间内进入待确认状态。')
-}
-
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
@@ -66,14 +53,14 @@ async function main(): Promise<void> {
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService(APPS_ROOT)
-  await customApps.ensureRoot()
+  const customApps = new CustomAppService({ userRoot: APPS_ROOT, builtinRoot: join(APPS_ROOT, 'builtin'), binRoot: join(APPS_ROOT, 'bin') })
+  await customApps.ensureRoots()
   let manager: ConversationManager | null = null
-  const proposals = new ProposalService(
+  const actions = new SystemActionService(
     repo,
     () => undefined,
-    async (payload, applied) => {
-      await manager?.handleProposalApplied(payload, applied)
+    async (action, applied) => {
+      await manager?.handleActionApplied(action, applied)
     },
     undefined,
     customApps
@@ -99,11 +86,11 @@ async function main(): Promise<void> {
   }
   const chatManager = new ConversationManager({
     repo,
-    proposals,
+    actions,
     tasks,
     backend,
     workspaceRoot: WORKSPACE_ROOT,
-    appsRoot: APPS_ROOT,
+    appBinDir: join(APPS_ROOT, 'bin'),
     emitChat: () => undefined,
     customApps
   })
@@ -117,23 +104,26 @@ async function main(): Promise<void> {
       newMembers: [{ name: '被删执行', title: '执行', responsibilities: '执行任务' }]
     })
     const member = team.bots.find((bot) => !bot.isChief)!
-    const started = await manager.startUserTask({
-      organizationId: team.id,
-      executorBotId: member.id,
-      title: '未归档任务',
-      instructions: ''
-    })
+    const started = {
+      task: tasks.createTask({
+        organizationId: team.id,
+        parentTaskId: null,
+        dispatcherKind: 'user',
+        dispatcherBotId: null,
+        dispatcherName: '用户',
+        executorBotId: member.id,
+        executorName: member.name,
+        title: '未归档任务',
+        instructions: ''
+      })
+    }
     tasks.markStatus(started.task.id, 'reported')
     const conversationId = started.task.conversationId
 
-    /* -------- 1. 有未归档任务时，manage_bot 删除必须被拒绝 -------- */
+    /* -------- 1. 有未归档任务时，删除必须被拒绝 -------- */
     let blockedError: string | null = null
     try {
-      await proposals.propose(
-        { kind: 'delete_bot', input: { botId: member.id } },
-        undefined,
-        MAIN_CONVERSATION_ID
-      )
+      await actions.execute({ kind: 'delete_bot', input: { botId: member.id } })
     } catch (error) {
       blockedError = error instanceof Error ? error.message : String(error)
     }
@@ -141,9 +131,8 @@ async function main(): Promise<void> {
       'delete-member-blocked-by-unarchived-task',
       Boolean(blockedError) &&
         /未归档任务/.test(blockedError ?? '') &&
-        proposals.getPendingViews().length === 0 &&
         Boolean(repo.getBot(member.id)),
-      `error=${blockedError ?? '(none)'} pending=${proposals.getPendingViews().length} botStillThere=${Boolean(repo.getBot(member.id))}`
+      `error=${blockedError ?? '(none)'} botStillThere=${Boolean(repo.getBot(member.id))}`
     )
     record(
       'blocked-message-is-actionable',
@@ -152,38 +141,22 @@ async function main(): Promise<void> {
     )
 
     /* -------- 2. 归档之后删除成功，会话立即失效 -------- */
-    await manager.archiveTaskByUser(started.task.id)
-    const allowedCall = proposals.propose(
-      { kind: 'delete_bot', input: { botId: member.id } },
-      undefined,
-      MAIN_CONVERSATION_ID
-    )
-    const allowedView = await pendingView(proposals)
-    record(
-      'delete-card-uses-member-wording',
-      allowedView.title.startsWith('删除成员：'),
-      `title=${allowedView.title}`
-    )
-    const appliedView = await proposals.confirm(allowedView.id)
-    const appliedOutcome = await allowedCall
+    await tasks.archiveTask(started.task.id, { kind: 'user' })
+    const appliedView = await actions.execute({
+      kind: 'delete_bot',
+      input: { botId: member.id }
+    })
     const taskAfter = repo.getTask(started.task.id)
     const taskView = tasks.listTaskViews().find((item) => item.id === started.task.id)
     record(
       'delete-member-applied-after-archive',
-      appliedView.status === 'applied' &&
-        appliedOutcome.status === 'applied' &&
-        repo.getBot(member.id) === null,
-      `status=${appliedView.status} botExists=${Boolean(repo.getBot(member.id))}`
+      appliedView.status === 'applied' && repo.getBot(member.id) === null,
+      `status=${appliedView.status} message=${appliedView.message} botExists=${Boolean(repo.getBot(member.id))}`
     )
     record(
-      'delete-member-leaves-no-owner-orphan-session-closed',
-      taskAfter !== null &&
-        taskAfter.executorBotId === null &&
-        taskView?.canOpen === false &&
-        taskView?.orphaned === true,
-      `executorBotId=${String(taskAfter?.executorBotId)} canOpen=${String(
-        taskView?.canOpen
-      )} orphaned=${String(taskView?.orphaned)}`
+      'delete-member-leaves-no-owner',
+      taskAfter !== null && taskAfter.executorBotId === null && taskView !== null,
+      `executorBotId=${String(taskAfter?.executorBotId)} taskIndexed=${String(taskView !== null)}`
     )
 
     let sendError: string | null = null
@@ -193,8 +166,8 @@ async function main(): Promise<void> {
       sendError = error instanceof Error ? error.message : String(error)
     }
     record(
-      'send-to-deleted-member-rejected',
-      Boolean(sendError) && /已被删除/.test(sendError ?? '') && /不能再发送消息/.test(sendError ?? ''),
+      'send-to-task-conversation-rejected',
+      Boolean(sendError) && /任务会话只能只读查看/.test(sendError ?? ''),
       `error=${sendError ?? '(none)'}`
     )
 

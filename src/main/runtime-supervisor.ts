@@ -10,8 +10,7 @@ import type { GeneralSettingsView } from '../shared/general-settings'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
-  ProposalPayload,
-  ProposalView
+  SystemAction
 } from '../shared/organization'
 import type {
   ListWorkspaceInput,
@@ -391,62 +390,12 @@ export class RuntimeSupervisor {
     )
   }
 
-  async confirmProposal(proposalId: string, confirmText?: string): Promise<OrganizationSnapshot> {
-    try {
-      return await this.requestOrganization(
-        { type: 'org-confirm-proposal', requestId: randomUUID(), proposalId, confirmText },
-        '确认变更',
-        30_000
-      )
-    } catch (error) {
-      // 确认没走到头（超时 / 失联）：如果它是界面提案，运行时会把那张看不见的卡片收口。
-      this.discardUiProposal({ proposalId })
-      throw error
-    }
-  }
-
-  async rejectProposal(proposalId: string): Promise<OrganizationSnapshot> {
+  async applySystemAction(action: SystemAction): Promise<OrganizationSnapshot> {
     return this.requestOrganization(
-      { type: 'org-reject-proposal', requestId: randomUUID(), proposalId },
-      '拒绝变更'
+      { type: 'org-apply', requestId: randomUUID(), action },
+      '执行系统变更',
+      30_000
     )
-  }
-
-  async proposeUi(payload: ProposalPayload): Promise<ProposalView> {
-    const requestId = randomUUID()
-    try {
-      const ack = await this.request<OrgAckMessage>(
-        { type: 'org-propose-ui', requestId, payload },
-        '发起界面变更',
-        ORG_REQUEST_TIMEOUT_MS
-      )
-      if (!ack.ok || !ack.proposal) throw new Error(ack.error ?? '发起界面变更失败。')
-      return ack.proposal
-    } catch (error) {
-      // 超时的提案可能已经落库：不把这张看不见的卡收口，后续所有变更都会被它拦住。
-      this.discardUiProposal({ proposalRequestId: requestId })
-      throw error
-    }
-  }
-
-  /**
-   * 界面提案的兜底回滚（fire-and-forget）：
-   * propose / confirm 的应答丢了的时候，运行时那边可能已经落库了一张永远不会显示的卡片。
-   * 这里让运行时把它按“已取消”收口；Main bot 的确认卡片不受影响。
-   */
-  private discardUiProposal(target: {
-    proposalId?: string
-    proposalRequestId?: string
-  }): void {
-    try {
-      this.child?.postMessage({
-        type: 'org-discard-ui-proposal',
-        requestId: randomUUID(),
-        ...target
-      } satisfies MainToRuntimeMessage)
-    } catch (error) {
-      console.error('[raya:main] discard ui proposal failed', error)
-    }
   }
 
   async getGeneralSettings(): Promise<GeneralSettingsView> {
@@ -1083,16 +1032,6 @@ function cloneSnapshot(snapshot: OrganizationSnapshot): OrganizationSnapshot {
       bots: organization.bots.map((bot) => ({ ...bot }))
     })),
     unassignedBots: snapshot.unassignedBots.map((bot) => ({ ...bot })),
-    pendingProposals: snapshot.pendingProposals.map((proposal) => ({
-      ...proposal,
-      changes: proposal.changes.map((change) => ({ ...change })),
-      warnings: [...proposal.warnings]
-    })),
-    recentProposals: snapshot.recentProposals.map((proposal) => ({
-      ...proposal,
-      changes: proposal.changes.map((change) => ({ ...change })),
-      warnings: [...proposal.warnings]
-    })),
     tasks: snapshot.tasks.map((task) => ({ ...task })),
     taskEvents: snapshot.taskEvents.map((event) => ({ ...event })),
     archives: snapshot.archives.map((archive) => ({ ...archive })),

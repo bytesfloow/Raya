@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -29,8 +29,9 @@ function migrate(db: DatabaseSync, databasePath: string): void {
     return
   }
 
-  // 老库：只补增量列，绝不删数据，也不再要求用户删库重建。
+  // 老库只做必要迁移；确认卡功能已移除，旧待确认数据直接清掉。
   applyAdditiveMigrations(db)
+  db.exec('DROP TABLE IF EXISTS proposals;')
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
   console.log(`[raya:db] schema upgraded ${version} -> ${SCHEMA_VERSION} (${databasePath})`)
 }
@@ -39,10 +40,6 @@ function migrate(db: DatabaseSync, databasePath: string): void {
 function applyAdditiveMigrations(db: DatabaseSync): void {
   // 工具调用记录：重启后历史对话里仍能看到当时做了什么。
   addColumnIfMissing(db, 'conversation_messages', 'tools_json', 'tools_json TEXT')
-  // 不可逆变更的二次确认短语。
-  addColumnIfMissing(db, 'proposals', 'confirm_text', 'confirm_text TEXT')
-  // 载荷里是否带过密钥（密钥本身不落盘）：重启后据此作废，避免静默丢密钥。
-  addColumnIfMissing(db, 'proposals', 'has_secret', 'has_secret INTEGER NOT NULL DEFAULT 0')
 }
 
 function addColumnIfMissing(
@@ -203,34 +200,6 @@ function createSchema(db: DatabaseSync): void {
 
       CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv
         ON conversation_messages(conversation_id, created_at ASC);
-
-      CREATE TABLE IF NOT EXISTS proposals (
-        id TEXT PRIMARY KEY,
-        conversation_id TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN (
-          'create_bot', 'update_bot', 'delete_bot',
-          'create_organization', 'update_organization',
-          'move_member', 'copy_member', 'delete_member',
-          'copy_organization', 'delete_organization', 'model_settings',
-          'grant_app', 'revoke_app', 'create_app', 'update_app'
-        )),
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        changes_json TEXT NOT NULL,
-        warnings_json TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN (
-          'pending', 'applied', 'rejected', 'failed', 'cancelled'
-        )),
-        created_at TEXT NOT NULL,
-        resolved_at TEXT,
-        result_text TEXT,
-        confirm_text TEXT,
-        has_secret INTEGER NOT NULL DEFAULT 0
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_proposals_conv
-        ON proposals(conversation_id, created_at ASC);
 
       CREATE TABLE IF NOT EXISTS apps (
         id TEXT PRIMARY KEY,

@@ -2,11 +2,11 @@
 /**
  * raya-org：团队与成员的系统命令。
  *
- * 所有变更都通过桥提交给运行时，由确认卡片生效；本程序只做参数解析与目标解析，
- * 校验、预览、并发限制、落库全部在运行时里。
+ * 所有变更都通过桥提交给运行时并直接生效；本程序只做参数解析与目标解析，
+ * 校验、落库、会话刷新全部在运行时里。
  */
 const { UsageError, parseArgs, text, texts, has, required, assertKnown } = require('../_shared/args.js')
-const { query, propose } = require('../_shared/bridge.js')
+const { query, apply } = require('../_shared/bridge.js')
 const { collectBots, resolveTeam, resolveBot, teamLabel } = require('../_shared/refs.js')
 
 const HELP = `raya-org —— 团队与成员
@@ -32,13 +32,13 @@ const HELP = `raya-org —— 团队与成员
 
 规则：
 - 团队必须有且只有一个 Chief；新建团队时用 --chief 或 --chief-bot 指定。
-- 变更会生成确认卡片，用户确认后才生效；被拒绝时数据不变。
+- 变更会直接生效；删除类操作由系统管家先向用户二次确认。
 - 系统管家不是团队成员，不能被移动、复制或删除。
 - tasks 只给任务的数量与状态分布，不含任务内容、对话与交付物。
 - bot 名称只在团队内唯一：跨团队重名时必须用 id 指定，否则会直接报错。
 
 通用：所有 list / show 支持 --json 输出结构化结果；团队参数可用 id、名称或 default（当前团队）。
-退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
+退出码：0 生效 / 1 失败 / 2 用法错误。`
 
 function main(argv) {
   const { positional, flags } = parseArgs(argv)
@@ -84,7 +84,7 @@ function teamAction(action, rest, flags) {
     if (!ref) throw new UsageError('用法：raya-org team copy <团队> --name <新名称>')
     const snap = snapshot()
     const organization = resolveTeam(snap, ref)
-    return propose('copy_organization', {
+    return apply('copy_organization', {
       kind: 'copy_organization',
       input: { organizationId: organization.id, name: required(flags, 'name', '新团队名称') }
     }, jsonOpt(flags))
@@ -94,7 +94,7 @@ function teamAction(action, rest, flags) {
     const ref = rest[0]
     if (!ref) throw new UsageError('用法：raya-org team delete <团队>')
     const organization = resolveTeam(snapshot(), ref)
-    return propose('delete_organization', {
+    return apply('delete_organization', {
       kind: 'delete_organization',
       input: { organizationId: organization.id }
     }, jsonOpt(flags))
@@ -127,7 +127,7 @@ function botAction(action, rest, flags) {
     if (Object.keys(input).length === 1) {
       throw new UsageError('至少要给一个要修改的字段：--name / --title / --responsibilities。')
     }
-    return propose('update_bot', { kind: 'update_bot', input }, jsonOpt(flags))
+    return apply('update_bot', { kind: 'update_bot', input }, jsonOpt(flags))
   }
   if (action === 'move') {
     assertKnown(flags, ['to'])
@@ -136,7 +136,7 @@ function botAction(action, rest, flags) {
     const snap = snapshot()
     const bot = resolveBot(snap, ref)
     const target = resolveTeam(snap, required(flags, 'to', '目标团队'))
-    return propose('move_member', {
+    return apply('move_member', {
       kind: 'move_member',
       input: { botId: bot.id, toOrganizationId: target.id }
     }, jsonOpt(flags))
@@ -148,7 +148,7 @@ function botAction(action, rest, flags) {
     const snap = snapshot()
     const bot = resolveBot(snap, ref)
     const target = resolveTeam(snap, required(flags, 'to', '目标团队'))
-    return propose('copy_member', {
+    return apply('copy_member', {
       kind: 'copy_member',
       input: {
         botId: bot.id,
@@ -165,7 +165,7 @@ function botAction(action, rest, flags) {
     const input = { botId: bot.id }
     const reason = text(flags, 'reason')
     if (reason) input.reason = reason
-    return propose('delete_bot', { kind: 'delete_bot', input }, jsonOpt(flags))
+    return apply('delete_bot', { kind: 'delete_bot', input }, jsonOpt(flags))
   }
   throw new UsageError(`未知 bot 子命令「${action || ''}」：list / create / update / move / copy / delete。`)
 }
@@ -312,7 +312,7 @@ function createTeam(flags) {
   }
   const members = texts(flags, 'member').map((ref) => resolveBot(snap, ref).id)
   if (members.length > 0) input.existingMemberBotIds = members
-  return propose('create_organization', { kind: 'create_organization', input }, jsonOpt(flags))
+  return apply('create_organization', { kind: 'create_organization', input }, jsonOpt(flags))
 }
 
 function updateTeam(ref, flags) {
@@ -336,7 +336,7 @@ function updateTeam(ref, flags) {
   if (Object.keys(input).length === 1) {
     throw new UsageError('至少要给一个要修改的字段：--name / --description / --chief / --add-member / --remove-member。')
   }
-  return propose('update_organization', { kind: 'update_organization', input }, jsonOpt(flags))
+  return apply('update_organization', { kind: 'update_organization', input }, jsonOpt(flags))
 }
 
 function listBots(teamRef, asJson) {
@@ -390,7 +390,7 @@ function createBot(flags) {
   } else if (has(flags, 'unassigned')) {
     input.organizationId = null
   }
-  return propose('create_bot', { kind: 'create_bot', input }, jsonOpt(flags))
+  return apply('create_bot', { kind: 'create_bot', input }, jsonOpt(flags))
 }
 
 try {

@@ -2,12 +2,12 @@
 /**
  * raya-provider：模型供应商与模型分配。
  *
- * 只读走 query('model.settings')；变更走确认卡片。
+ * 只读走 query('model.settings')；变更直接执行。
  * 密钥与供应商绑定只在设置页做：命令行参数会留在进程列表与日志里，
  * 而密钥只有 Electron 主进程能解密，独立进程既不该拿到也不需要。
  */
 const { UsageError, parseArgs, text, has, required, assertKnown } = require('../_shared/args.js')
-const { query, propose } = require('../_shared/bridge.js')
+const { query, apply } = require('../_shared/bridge.js')
 const { resolveBot } = require('../_shared/refs.js')
 
 const HELP = `raya-provider —— 模型分配
@@ -26,10 +26,10 @@ const HELP = `raya-provider —— 模型分配
 - 只有已预选、且密钥已配置的模型才能成为默认或覆盖。
 - 密钥、绑定新供应商只能在「设置 → 供应商」完成，本命令不接收密钥。
 - 解绑前必须先把引用它模型的默认设置与 bot 覆盖改掉，否则会失败。
-- 变更会生成确认卡片；用户确认后才生效。
+- 变更会直接生效；解绑供应商等删除类操作由系统管家先向用户确认。
 
 通用：list / models 支持 --json 输出结构化结果。
-退出码：0 生效 / 1 被拒绝或失败 / 2 用法错误。`
+退出码：0 生效 / 1 失败 / 2 用法错误。`
 
 function main(argv) {
   const { positional, flags } = parseArgs(argv)
@@ -48,17 +48,17 @@ function main(argv) {
   }
   if (action === 'default') {
     assertKnown(flags, ['provider', 'model'])
-    return proposeModel(op('set_default', flags), flags)
+    return applyModel(op('set_default', flags), flags)
   }
   if (action === 'override') {
     assertKnown(flags, ['bot', 'provider', 'model', 'clear'])
     const bot = resolveBot(query('org.snapshot', {}), required(flags, 'bot', '目标 bot'))
     if (has(flags, 'clear')) {
-      return proposeModel({ kind: 'set_override', botId: bot.id, ref: null }, flags)
+      return applyModel({ kind: 'set_override', botId: bot.id, ref: null }, flags)
     }
     const providerId = required(flags, 'provider', '供应商 id')
     const modelId = required(flags, 'model', '模型 id')
-    return proposeModel({ kind: 'set_override', botId: bot.id, ref: { providerId, modelId } }, flags)
+    return applyModel({ kind: 'set_override', botId: bot.id, ref: { providerId, modelId } }, flags)
   }
   if (action === 'preselect') {
     assertKnown(flags, ['provider', 'models'])
@@ -67,11 +67,11 @@ function main(argv) {
       .map((item) => item.trim())
       .filter(Boolean)
     if (models.length === 0) throw new UsageError('--models 至少要给一个模型 id。')
-    return proposeModel({ kind: 'set_preselected', providerId: required(flags, 'provider', '供应商 id'), preselected: models }, flags)
+    return applyModel({ kind: 'set_preselected', providerId: required(flags, 'provider', '供应商 id'), preselected: models }, flags)
   }
   if (action === 'unbind') {
     assertKnown(flags, ['provider'])
-    return proposeModel({ kind: 'remove_provider', providerId: required(flags, 'provider', '供应商 id') }, flags)
+    return applyModel({ kind: 'remove_provider', providerId: required(flags, 'provider', '供应商 id') }, flags)
   }
   throw new UsageError(`未知子命令「${action}」：list / models / default / override / preselect / unbind。`)
 }
@@ -84,8 +84,8 @@ function op(kind, flags) {
   }
 }
 
-function proposeModel(operation, flags = {}) {
-  return propose('model_settings', { kind: 'model_settings', input: { operations: [operation] } }, { json: has(flags, 'json') })
+function applyModel(operation, flags = {}) {
+  return apply('model_settings', { kind: 'model_settings', input: { operations: [operation] } }, { json: has(flags, 'json') })
 }
 
 function settings() {
