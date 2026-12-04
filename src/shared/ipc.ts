@@ -7,12 +7,9 @@ import type { ChatDebugSnapshot } from './debug'
 import type { GeneralSettingsView } from './general-settings'
 import type {
   ArchiveDetail,
-  ArchiveView,
   OrganizationSnapshot,
   ProposalPayload,
-  ProposalView,
-  StartTaskInput,
-  TaskView
+  ProposalView
 } from './organization'
 import type {
   ListWorkspaceInput,
@@ -49,9 +46,6 @@ export const IPC_CHANNELS = {
   orgRejectProposal: 'org:reject-proposal',
   orgProposeUi: 'org:propose-ui',
   orgSnapshot: 'org:snapshot',
-  taskStart: 'task:start',
-  taskArchive: 'task:archive',
-  taskDelete: 'task:delete',
   taskGetArchive: 'task:get-archive',
   taskListWorkspace: 'task:list-workspace',
   taskReadWorkspaceFile: 'task:read-workspace-file',
@@ -84,16 +78,6 @@ export interface RuntimeHealth {
   detail: string
   /** 运行时进程启动时间（ISO 8601），未就绪时为空。 */
   runtimeStartedAt: string | null
-}
-
-export interface TaskStartResult {
-  snapshot: OrganizationSnapshot
-  task: TaskView
-}
-
-export interface TaskArchiveResult {
-  snapshot: OrganizationSnapshot
-  archive: ArchiveView
 }
 
 export interface AppInfo {
@@ -134,12 +118,6 @@ export interface RayaApi {
     onSnapshot: (listener: (snapshot: OrganizationSnapshot) => void) => () => void
   }
   tasks: {
-    /** 用户直接向执行 bot 新开正式任务会话；只能新建，不能追加。 */
-    start: (input: StartTaskInput) => Promise<TaskStartResult>
-    /** 用户作为派发者归档自己的任务。 */
-    archive: (taskId: string) => Promise<TaskArchiveResult>
-    /** 用户删除自己开启的直达对话（含任务、消息、事件与会话记录）。 */
-    delete: (taskId: string) => Promise<OrganizationSnapshot>
     /** 读取归档 Markdown 正文。 */
     getArchive: (archiveId: string) => Promise<ArchiveDetail>
     /** Chief 窗口只读列出可见任务工作区目录。 */

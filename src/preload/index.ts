@@ -89,18 +89,6 @@ const api: RayaApi = {
     }
   },
   tasks: {
-    start: (input) =>
-      ipcRenderer.invoke(IPC_CHANNELS.taskStart, input) as Promise<
-        import('../shared/ipc').TaskStartResult
-      >,
-    archive: (taskId) =>
-      ipcRenderer.invoke(IPC_CHANNELS.taskArchive, taskId) as Promise<
-        import('../shared/ipc').TaskArchiveResult
-      >,
-    delete: (taskId) =>
-      ipcRenderer.invoke(IPC_CHANNELS.taskDelete, taskId) as Promise<
-        import('../shared/organization').OrganizationSnapshot
-      >,
     getArchive: (archiveId) =>
       ipcRenderer.invoke(IPC_CHANNELS.taskGetArchive, archiveId) as Promise<
         import('../shared/organization').ArchiveDetail

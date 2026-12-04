@@ -9,12 +9,9 @@
 import type { ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from './chat'
 import type {
   ArchiveDetail,
-  ArchiveView,
   OrganizationSnapshot,
   ProposalPayload,
-  ProposalView,
-  StartTaskInput,
-  TaskView
+  ProposalView
 } from './organization'
 import type {
   ListWorkspaceInput,
@@ -33,10 +30,11 @@ import type { GeneralSettingsView } from './general-settings'
 import type { ChatDebugSnapshot } from './debug'
 
 /**
- * 9：新增通用设置（调试模式）与会话最后一轮调试快照读取。
- * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免调试入口拿不到数据。
+ * 10：用户只能与团队 Chief 对话，移除用户–成员直达任务（task-start / archive / delete）；
+ * 执行者的任务会话只保留只读查看。
+ * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 9
+export const RUNTIME_PROTOCOL_VERSION = 10
 
 export interface PingRequest {
   type: 'ping'
@@ -160,24 +158,6 @@ export interface OrgDiscardUiProposalRequest {
   proposalId?: string
 }
 
-export interface TaskStartRequest {
-  type: 'task-start'
-  requestId: string
-  input: StartTaskInput
-}
-
-export interface TaskArchiveRequest {
-  type: 'task-archive'
-  requestId: string
-  taskId: string
-}
-
-export interface TaskDeleteRequest {
-  type: 'task-delete'
-  requestId: string
-  taskId: string
-}
-
 export interface TaskGetArchiveRequest {
   type: 'task-get-archive'
   requestId: string
@@ -296,9 +276,6 @@ export type MainToRuntimeMessage =
   | OrgRejectProposalRequest
   | OrgProposeUiRequest
   | OrgDiscardUiProposalRequest
-  | TaskStartRequest
-  | TaskArchiveRequest
-  | TaskDeleteRequest
   | TaskGetArchiveRequest
   | TaskListWorkspaceRequest
   | TaskReadWorkspaceFileRequest
@@ -386,9 +363,6 @@ export interface TaskAckMessage {
   requestId: string
   ok: boolean
   error?: string
-  snapshot?: OrganizationSnapshot
-  task?: TaskView
-  archive?: ArchiveView
   detail?: ArchiveDetail
   workspaceList?: WorkspaceListResult
   workspaceFile?: WorkspaceFileResult

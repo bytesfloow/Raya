@@ -116,9 +116,9 @@ function visibleTaskEvents(): import('../shared/organization').TaskEventView[] {
   return taskStore.listTaskEvents().filter((event) => {
     const task = taskStore?.getTask(event.taskId)
     if (!task) return false
-    // 用户直接派发的任务事件可见；Chief 派发的任务折进 Chief 窗口。bot 与 bot
-    // 之间的任务事件只留在内部，不通过 snapshot 暴露给界面。
-    if (task.dispatcherKind === 'user') return true
+    // 用户不再有直达任务；只把 Chief 派发的任务事件折进 Chief 窗口，
+    // bot 与 bot 之间的任务事件只留在内部，不通过 snapshot 暴露给界面。
+    if (task.dispatcherKind === 'user') return false
     const organization = repo?.getOrganization(task.organizationId)
     const chief = organization?.bots.find((bot) => bot.isChief)
     return Boolean(chief && task.dispatcherBotId === chief.id)
@@ -161,13 +161,10 @@ function emitSnapshot(): void {
 }
 
 function postChatEvent(event: ChatEvent): void {
-  // 由 bot 开启的任务会话只属于派发者与执行者，不向界面广播，也不让主进程缓存。
+  // 执行者的任务会话只通过 task-get-conversation 只读读取，不向界面广播、也不让主进程缓存。
   const conversationId =
     event.type === 'state' ? event.state.conversationId : event.conversationId
-  if (conversationId.startsWith('task:')) {
-    const task = taskStore?.getTaskByConversation(conversationId)
-    if (task && task.dispatcherKind !== 'user') return
-  }
+  if (conversationId.startsWith('task:')) return
 
   if (event.type === 'state') {
     const message: ChatStateMessage = { type: 'chat-state', state: event.state }
@@ -359,6 +356,8 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     workspaceRoot,
     onChanged: () => emitSnapshot()
   })
+  // 用户只能与团队 Chief 对话：清掉旧版本遗留的用户–成员直达会话。
+  taskStore.purgeUserDirectTasks()
   manager = new ConversationManager({
     repo: activeRepo,
     proposals,
@@ -586,50 +585,6 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       } catch (error) {
         console.error('[raya:runtime] discard ui proposal failed', error)
         postOrgAck(message.requestId, false, errorText(error))
-      }
-      return
-    }
-
-    case 'task-start': {
-      try {
-        const result = await requireManager().startUserTask(message.input)
-        recordActiveConversation(requireRepo(), result.task.conversationId)
-        const snapshot = buildSnapshot()
-        emitSnapshot()
-        postTaskAck(message.requestId, true, {
-          snapshot,
-          task: result.task
-        })
-      } catch (error) {
-        console.error('[raya:tasks] user task start failed', error)
-        postTaskAck(message.requestId, false, { error: errorText(error) })
-      }
-      return
-    }
-
-    case 'task-archive': {
-      try {
-        const result = await requireManager().archiveTaskByUser(message.taskId)
-        const snapshot = buildSnapshot()
-        emitSnapshot()
-        const view = taskStore?.listArchiveViews().find((item) => item.id === result.archive.id)
-        postTaskAck(message.requestId, true, { snapshot, archive: view })
-      } catch (error) {
-        console.error('[raya:tasks] user archive failed', error)
-        postTaskAck(message.requestId, false, { error: errorText(error) })
-      }
-      return
-    }
-
-    case 'task-delete': {
-      try {
-        await requireManager().deleteUserTask(message.taskId)
-        const snapshot = buildSnapshot()
-        emitSnapshot()
-        postTaskAck(message.requestId, true, { snapshot })
-      } catch (error) {
-        console.error('[raya:tasks] user delete failed', error)
-        postTaskAck(message.requestId, false, { error: errorText(error) })
       }
       return
     }

@@ -8,7 +8,6 @@ import {
 import { AppToasts, type AppToastScope } from './components/AppToasts'
 import { ArchiveView as ArchiveReading } from './components/ArchiveView'
 import { ChatPanel } from './components/ChatPanel'
-import { ConfirmDeleteModal } from './components/ConfirmDeleteModal'
 import { ManagementModals } from './components/ManagementModals'
 import { Sidebar } from './components/Sidebar'
 import { TaskConversationModal } from './components/TaskConversationModal'
@@ -21,7 +20,7 @@ import { useSnapshot } from './hooks/useSnapshot'
 import { useTasks } from './hooks/useTasks'
 import { useTeamManagement } from './hooks/useTeamManagement'
 
-export type { ActiveView, DraftDirectView } from './lib/organization-view'
+export type { ActiveView } from './lib/organization-view'
 
 export default function App(): JSX.Element {
   const { snapshot, setSnapshot, snapshotError, loadSnapshot } = useSnapshot()
@@ -30,17 +29,8 @@ export default function App(): JSX.Element {
   const proposals = useProposals({ setSnapshot })
   const team = useTeamManagement({ snapshot, setSnapshot })
   const tasks = useTasks({
-    snapshot,
-    setSnapshot,
     activeView: chat.activeView,
-    activeOrganization: chat.activeOrganization,
-    activeViewRef: chat.activeViewRef,
-    setActiveView: chat.setActiveView,
-    setActionError: chat.setActionError,
-    openArchive: archive.openArchive,
-    closeArchive: archive.closeArchive,
-    setArchiveError: archive.setArchiveError,
-    setArchiveNotice: archive.setArchiveNotice
+    activeOrganization: chat.activeOrganization
   })
   const settings = useSettings({
     snapshot,
@@ -51,28 +41,18 @@ export default function App(): JSX.Element {
   })
   const general = useGeneralSettings()
 
-  const draftView = chat.draftView
-
   const handleDismissToast = useCallback(
     (scope: AppToastScope): void => {
       if (scope === 'taskConversation') tasks.setTaskConversationError(null)
       else if (scope === 'archiveError') archive.setArchiveError(null)
       else if (scope === 'archiveNotice') archive.setArchiveNotice(null)
-      else if (scope === 'deleteNotice') tasks.setDeleteNotice(null)
-      else {
-        chat.setActionError(null)
-        proposals.clearProposalErrors()
-        tasks.setTaskError(null)
-      }
+      else chat.setActionError(null)
     },
     [
       archive.setArchiveError,
       archive.setArchiveNotice,
       chat.setActionError,
-      proposals.clearProposalErrors,
-      tasks.setDeleteNotice,
-      tasks.setTaskConversationError,
-      tasks.setTaskError
+      tasks.setTaskConversationError
     ]
   )
 
@@ -86,10 +66,6 @@ export default function App(): JSX.Element {
         activeView={chat.activeView}
         onSelectMain={chat.selectMain}
         onSelectOrganization={(organizationId) => void chat.selectOrganization(organizationId)}
-        onSelectTask={tasks.openTask}
-        onPickNewTaskBot={tasks.pickDirectBot}
-        onArchiveTask={(task) => void tasks.archiveTask(task, false)}
-        onDeleteTask={tasks.requestDelete}
         onMoveMember={(bot) => team.openMemberAction(bot, 'move')}
         onCopyMember={(bot) => team.openMemberAction(bot, 'copy')}
         onDeleteMember={(bot) => team.openMemberAction(bot, 'delete')}
@@ -142,7 +118,6 @@ export default function App(): JSX.Element {
           organizationId={chat.subject.organizationId}
           organizationName={chat.subject.organizationName}
           chiefBotId={chat.subject.chiefBotId}
-          task={chat.activeTask}
           tasks={chat.visibleTasks}
           taskEvents={chat.taskEvents}
           proposals={chat.visibleProposals}
@@ -150,21 +125,14 @@ export default function App(): JSX.Element {
           proposalErrors={proposals.proposalErrors}
           onConfirmProposal={(proposal) => void proposals.confirmProposal(proposal)}
           onRejectProposal={(proposal) => void proposals.rejectProposal(proposal)}
-          onArchiveTask={(item) => void tasks.archiveTask(item)}
-          onDeleteTask={tasks.requestDelete}
-          archiveLoadingId={archive.archiveLoading}
           onOpenTaskConversation={(taskId) => void tasks.openTaskConversation(taskId)}
           debugMode={general.debugMode}
-          prefillDraft={draftView ? null : chat.mainPrefill}
+          prefillDraft={chat.mainPrefill}
           onPrefillConsumed={chat.clearMainPrefill}
-          uncreated={
-            draftView ? { onFirstSend: (text) => void tasks.sendDraft(draftView, text) } : null
-          }
         />
       ) : (
         <WorkspaceLoading
           snapshotError={snapshotError}
-          taskView={chat.activeView?.kind === 'task'}
           onReload={() => void loadSnapshot()}
         />
       )}
@@ -175,16 +143,6 @@ export default function App(): JSX.Element {
           onCancel={settings.cancelKeyLeave}
           onDiscard={settings.leaveDiscard}
           onSave={() => void settings.leaveSave()}
-        />
-      ) : null}
-
-      {tasks.pendingDeleteTask ? (
-        <ConfirmDeleteModal
-          task={tasks.pendingDeleteTask}
-          busy={tasks.deleteBusy}
-          error={tasks.deleteError}
-          onCancel={tasks.cancelDelete}
-          onConfirm={() => void tasks.confirmDelete()}
         />
       ) : null}
 
@@ -212,10 +170,7 @@ export default function App(): JSX.Element {
         taskConversationError={tasks.taskConversationError}
         archiveError={archive.archiveError}
         archiveNotice={archive.archiveNotice}
-        deleteNotice={tasks.deleteNotice}
         actionError={chat.actionError}
-        taskError={tasks.taskError}
-        pendingDeleteTask={tasks.pendingDeleteTask !== null}
         onDismiss={handleDismissToast}
       />
     </div>

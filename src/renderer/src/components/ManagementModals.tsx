@@ -149,7 +149,6 @@ export function ManagementModals({
     request.kind === 'delete_organization'
       ? request.organization.bots.map((bot) => bot.name).join('、')
       : ''
-  const directCount = deleteOrgTasks.filter((task) => task.dispatcherKind === 'user').length
 
   // 复制成员 / 复制团队都必须填名称：空名时主按钮置灰并给出可读提示，不再静默无反应。
   const nameRequired =
@@ -307,9 +306,7 @@ export function ManagementModals({
             <p className="lead">删除后无法恢复。将去掉：</p>
             <ul className="mgmt-list" data-mgmt-delete-list>
               <li>成员：{memberNames}</li>
-              <li>
-                {directCount} 轮直达会话、{deleteOrgTasks.length} 项任务，以及工作区
-              </li>
+              <li>{deleteOrgTasks.length} 项任务，以及工作区</li>
             </ul>
             <p className="mgmt-note">若还想留下某个成员，请先移动或复制出去。</p>
           </>

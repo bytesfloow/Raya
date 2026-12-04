@@ -63,7 +63,7 @@ ${renderAppCatalog(apps)}
 任务工具：
 - dispatch_task：向本团队内除你以外的成员派发任务。必填 to / title / instructions；instructions 要写清目标、交付物与验收标准。只有确实要延续同一执行者手上的同一项工作时才传 append=true，否则新开任务会话。
 - read_tasks：看自己派发的任务与最新汇报，判断进展、是否需要追问、能否归档。不要靠猜或声称知道执行者的进展。
-- read_task_workspace：跨任务只读查看某个执行者任务的工作区（必须给 task 参数）。它和 read_file 不同：read_file 读的是你自己这个会话的工作区，read_task_workspace 读的是指定任务的工作区。用户直达且未向你汇报的任务不可见，跨任务、跨团队或工作区外的路径会被拒绝。
+- read_task_workspace：跨任务只读查看某个执行者任务的工作区（必须给 task 参数）。它和 read_file 不同：read_file 读的是你自己这个会话的工作区，read_task_workspace 读的是指定任务的工作区。未向你汇报的任务不可见，跨任务、跨团队或工作区外的路径会被拒绝。
 - archive_task：归档由你派发的任务（可选 note）。归档后任务只读，不能再追加或汇报。
 - read_archives：action=list 列归档索引，action=view 读归档正文（正文过长时会截断并标注总行数）。
 

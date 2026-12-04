@@ -4,17 +4,13 @@ export type AppToastScope =
   | 'taskConversation'
   | 'archiveError'
   | 'archiveNotice'
-  | 'deleteNotice'
   | 'action'
 
 interface AppToastsProps {
   taskConversationError: string | null
   archiveError: string | null
   archiveNotice: string | null
-  deleteNotice: string | null
   actionError: string | null
-  taskError: string | null
-  pendingDeleteTask: boolean
   onDismiss: (scope: AppToastScope) => void
 }
 
@@ -52,10 +48,7 @@ export function AppToasts({
   taskConversationError,
   archiveError,
   archiveNotice,
-  deleteNotice,
   actionError,
-  taskError,
-  pendingDeleteTask,
   onDismiss
 }: AppToastsProps): JSX.Element {
   /** 当前应当显示的通知；同一 scope 换文案时按新通知处理。 */
@@ -68,17 +61,13 @@ export function AppToasts({
     push('taskConversation', taskConversationError, true)
     push('archiveError', archiveError, true)
     push('archiveNotice', archiveNotice)
-    push('deleteNotice', deleteNotice)
-    if (!pendingDeleteTask) push('action', taskError ?? actionError, true)
+    push('action', actionError, true)
     return list
   }, [
     taskConversationError,
     archiveError,
     archiveNotice,
-    deleteNotice,
-    actionError,
-    taskError,
-    pendingDeleteTask
+    actionError
   ])
 
   const [entries, setEntries] = useState<ToastEntry[]>([])

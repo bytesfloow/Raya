@@ -14,18 +14,18 @@ import { formatDayLabel } from '../lib/format'
 import { MarkdownBody } from '../lib/markdown'
 import { proposalsForConversation, sortTimeline } from '../lib/timeline-order'
 import { ProposalCard } from './ProposalCard'
+import { ConfirmClearContext } from './ConfirmClearContext'
 import { SessionDebugDialog } from './SessionDebugDialog'
 
 interface ChatPanelProps {
   conversationId: string
-  kind: 'main' | 'chief' | 'task'
+  kind: 'main' | 'chief'
   subjectName: string
   subjectTitle: string
   subjectInitials: string
   organizationId: string | null
   organizationName: string | null
   chiefBotId: string | null
-  task: TaskView | null
   tasks: TaskView[]
   taskEvents: TaskEventView[]
   proposals: ProposalView[]
@@ -34,9 +34,6 @@ interface ChatPanelProps {
   proposalErrors: Record<string, string>
   onConfirmProposal: (proposal: ProposalView) => void
   onRejectProposal: (proposal: ProposalView) => void
-  onArchiveTask: (task: TaskView) => void
-  onDeleteTask: (task: TaskView) => void
-  archiveLoadingId: string | null
   onOpenTaskConversation: (taskId: string) => void
   /** 通用设置里的调试模式；只在有最后一轮快照时显示入口。 */
   debugMode: boolean
@@ -44,13 +41,6 @@ interface ChatPanelProps {
   prefillDraft?: string | null
   /** 预填只消费一次：写进输入框后立刻清掉，避免重挂载时把已删除的文字塞回来。 */
   onPrefillConsumed?: () => void
-  /**
-   * 尚未正式创建的成员对话窗口。只保留界面草稿：
-   * 不读取/写入会话状态、不订阅事件，第一条消息发出时才由外部回调创建正式会话。
-   */
-  uncreated?: {
-    onFirstSend: (text: string) => Promise<void> | void
-  } | null
 }
 
 /** 发送后这么短的窗口内，同位置的点击按发送处理，不当作「停止」。 */
@@ -212,7 +202,6 @@ export function ChatPanel({
   organizationId,
   organizationName,
   chiefBotId,
-  task,
   tasks,
   taskEvents,
   proposals,
@@ -220,18 +209,11 @@ export function ChatPanel({
   proposalErrors,
   onConfirmProposal,
   onRejectProposal,
-  onArchiveTask,
-  onDeleteTask,
-  archiveLoadingId,
   onOpenTaskConversation,
   debugMode,
   prefillDraft = null,
-  onPrefillConsumed,
-  uncreated = null
+  onPrefillConsumed
 }: ChatPanelProps): JSX.Element {
-  const uncreatedActive = Boolean(uncreated)
-  const uncreatedSendRef = useRef(uncreated?.onFirstSend ?? null)
-  uncreatedSendRef.current = uncreated?.onFirstSend ?? null
   const [draft, setDraft] = useState('')
   const [session, setSession] = useState<ChatSessionState>({
     ...EMPTY_CHAT_STATE,
@@ -246,6 +228,9 @@ export function ChatPanel({
   // 会话状态还没到达（首次进入或切换会话）时只渲染占位，不展示空态。
   const [loaded, setLoaded] = useState(false)
   const [debugOpen, setDebugOpen] = useState(false)
+  const [clearConfirm, setClearConfirm] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [clearError, setClearError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const activeRef = useRef(true)
@@ -255,11 +240,8 @@ export function ChatPanel({
   const isBusy = session.phase === 'streaming' || session.phase === 'cancelling'
   const isMain = kind === 'main'
   const isSystem = isMain
-  const isTask = kind === 'task'
   const isChief = kind === 'chief'
-  // 成员被删除后会话成孤儿（orphaned）：历史仍可读，但不能再发消息。
-  const orphaned = Boolean(task?.orphaned)
-  const isReadOnly = Boolean(session.readOnlyReason) || orphaned
+  const isReadOnly = Boolean(session.readOnlyReason)
   // 审批门禁严格按会话粒度：只有卡片就挂在这条窗口里的会话才锁，别的会话不受影响。
   // 卡片本身仍然渲染，确认 / 取消就在下面；处理完快照更新，输入区立刻恢复。
   const pendingApproval = useMemo(
@@ -287,23 +269,6 @@ export function ChatPanel({
     activeRef.current = true
     hasLiveStateRef.current = false
     const api = window.raya
-
-    if (uncreatedActive) {
-      // 草稿窗口完全走本地状态：不读取会话、不订阅事件，数据库里不会留下任何记录。
-      setSession({
-        ...EMPTY_CHAT_STATE,
-        conversationId,
-        kind,
-        subjectName,
-        subjectTitle,
-        organizationId,
-        statusText: '尚未正式创建，发送第一条消息后建立会话。'
-      })
-      setLoaded(true)
-      return () => {
-        activeRef.current = false
-      }
-    }
 
     if (!api?.chat) {
       setSession({
@@ -336,7 +301,7 @@ export function ChatPanel({
 
     // 界面真的打开了这条会话 = 用户的显式导航：只有这里写「上次活动会话」。
     // 侧栏预览 / 后台预热一律不调 setActive，否则多会话时会被最后返回的预览抢走。
-    if (!uncreatedActive) void api.chat.setActive(conversationId).catch(() => undefined)
+    void api.chat.setActive(conversationId).catch(() => undefined)
 
     void api.chat
       .getState(conversationId)
@@ -361,7 +326,7 @@ export function ChatPanel({
       activeRef.current = false
       unsubscribe()
     }
-  }, [conversationId, kind, organizationId, subjectName, subjectTitle, uncreatedActive])
+  }, [conversationId, kind, organizationId, subjectName, subjectTitle])
 
   useEffect(() => {
     const scroller = scrollRef.current
@@ -402,11 +367,6 @@ export function ChatPanel({
     setCommandError(null)
     setDraft('')
     try {
-      if (uncreatedActive) {
-        // 第一条真正发出的消息才触发正式会话创建；在此之前什么也不写库。
-        await uncreatedSendRef.current?.(text)
-        return
-      }
       const next = await window.raya.chat.send(conversationId, text)
       if (!hasLiveStateRef.current) setSession(next)
     } catch (error) {
@@ -415,7 +375,7 @@ export function ChatPanel({
       setSending(false)
       textareaRef.current?.focus()
     }
-  }, [conversationId, draft, sending, isReadOnly, pendingApproval, uncreatedActive])
+  }, [conversationId, draft, sending, isReadOnly, pendingApproval])
 
   const cancelGeneration = useCallback(async (): Promise<void> => {
     // 双击发送时第二击会落在同位置的停止按钮上：发送后极短窗口内的点击一律忽略。
@@ -429,6 +389,26 @@ export function ChatPanel({
       setCommandError(humanizeIpcError(error))
     }
   }, [conversationId])
+
+  /** 清空上下文：关闭旧 PI 会话、删除历史消息与待确认卡片，并回到空对话。 */
+  const clearContext = useCallback(async (): Promise<void> => {
+    if (clearing) return
+    setClearing(true)
+    setClearError(null)
+    try {
+      const next = await window.raya.chat.newConversation(conversationId)
+      setSession(next)
+      setLoaded(true)
+      setDraft('')
+      setCommandError(null)
+      setDebugOpen(false)
+      setClearConfirm(false)
+    } catch (error) {
+      setClearError(humanizeIpcError(error))
+    } finally {
+      setClearing(false)
+    }
+  }, [clearing, conversationId])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || event.shiftKey) return
@@ -493,9 +473,8 @@ export function ChatPanel({
       raw.push({ key: `msg:${message.id}`, at: message.createdAt, kind: 'message', message })
     }
 
-    // 确认卡片按时间插进它所属的会话窗口：系统管家、团队 Chief，
-    // 以及用户直达任务会话（卡片归属就是那条会话，必须能看到并处理，否则会被門禁锁死）。
-    if (isSystem || isChief || isTask) {
+    // 确认卡片按时间插进它所属的会话窗口：系统管家与团队 Chief。
+    if (isSystem || isChief) {
       for (const proposal of proposalsForConversation(proposals, conversationId)) {
         const at = proposal.status === 'pending' ? proposal.createdAt : (proposal.resolvedAt ?? proposal.createdAt)
         raw.push({ key: `proposal:${proposal.id}`, at, kind: 'proposal', proposal })
@@ -520,7 +499,9 @@ export function ChatPanel({
       }
 
       for (const event of taskEvents) {
-        // 用户直达任务只留在左侧会话列表，不折进 Chief 对话。
+        // 清空上下文后，清空时间之前的任务进展不再出现在 Chief 时间线里。
+        if (session.historyClearedAt && event.createdAt <= session.historyClearedAt) continue
+        // 只有 Chief 派发 / 汇报的任务进展会折进 Chief 对话。
         if (!allowed.has(event.taskId)) continue
         if (seenEventIds.has(event.id)) continue
         const title = taskById.get(event.taskId)?.title ?? '任务'
@@ -565,7 +546,7 @@ export function ChatPanel({
     }
 
     return items
-  }, [session.messages, isSystem, isChief, proposals, taskEvents, tasks, chiefBotId, organizationId, conversationId])
+  }, [session.messages, session.historyClearedAt, isSystem, isChief, proposals, taskEvents, tasks, chiefBotId, organizationId, conversationId])
 
   const hasVisibleContent = timeline.some((item) => {
     if (item.kind === 'day') return false
@@ -604,46 +585,28 @@ export function ChatPanel({
     !turnMovedPastError
   // 认证 / 密钥类失败有独立归因：文案点名供应商 + 设置路径，界面再加一枚标记，别和「空回复」混同。
   const authFailed = session.errorCode === 'auth_failed'
-  const showLoading = !loaded && !uncreatedActive
+  const showLoading = !loaded
   const starters = isMain ? MAIN_STARTERS : isChief ? CHIEF_STARTERS : []
 
-  const headerTitle = isMain
-    ? '主对话'
-    : isTask
-      ? (task?.title ?? `与${subjectName}的对话`)
-      : subjectName
+  const headerTitle = isMain ? '主对话' : subjectName
   const headerSub = isMain
     ? '系统管理，用对话调整应用、模型与团队'
-    : isTask
-      ? '由你直接发起'
-      : `${organizationName ?? '团队'}的对话入口`
+    : `${organizationName ?? '团队'}的对话入口`
 
-  const composerPlaceholder = orphaned
-    ? '成员已被删除，不能再发送消息'
-    : isReadOnly
-      ? (session.readOnlyReason ?? '当前任务只读')
-      : approvalLocked
-        ? '请先确认或取消下方的待确认变更'
-        : isBusy
-          ? `${subjectName} 正在回复…`
-          : `给 ${subjectName} 发消息…`
+  const composerPlaceholder = isReadOnly
+    ? (session.readOnlyReason ?? '当前会话只读')
+    : approvalLocked
+      ? '请先确认或取消下方的待确认变更'
+      : isBusy
+        ? `${subjectName} 正在回复…`
+        : `给 ${subjectName} 发消息…`
 
-  const composerHint = isMain
-    ? '创建或调整团队、bot，确认后才会生效。'
-    : isTask
-      ? '这类任务不会出现在和 Chief 的对话里。'
-      : null
+  const composerHint = isMain ? '创建或调整团队、bot，确认后才会生效。' : null
 
-  const emptyTitle = isMain
-    ? '和系统管家开始工作'
-    : isTask
-      ? `与 ${subjectName} 的对话`
-      : '和 Chief 开始工作'
+  const emptyTitle = isMain ? '和系统管家开始工作' : '和 Chief 开始工作'
   const emptyBody = isMain
     ? '用对话调整应用、模型与团队。所有变更都会先出现确认卡片，你确认后才会生效。'
-    : isTask
-      ? '直接把要做的事写在下面。完成后只向你汇报，不会出现在和 Chief 的对话里。'
-        : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
+    : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (
     <>
@@ -654,15 +617,12 @@ export function ChatPanel({
       data-chat-sending={sending ? 'true' : 'false'}
       data-conversation-id={conversationId}
       data-agent-kind={kind}
-      data-uncreated={uncreatedActive ? 'true' : 'false'}
       data-message-count={session.messages.length}
       data-pending-proposals={
         proposals.filter(
           (item) => item.status === 'pending' && item.conversationId === conversationId
         ).length
       }
-      data-task-id={task?.id ?? ''}
-      data-task-status={task?.status ?? ''}
       data-chat-error-code={session.errorCode ?? ''}
       data-approval-gate={approvalLocked ? 'true' : 'false'}
     >
@@ -683,29 +643,19 @@ export function ChatPanel({
             调试
           </button>
         ) : null}
-        {isTask && task?.canArchiveByUser ? (
-          <button
-            type="button"
-            className="ghost-btn"
-            data-user-archive
-            onClick={() => onArchiveTask(task)}
-            disabled={archiveLoadingId !== null || task.status === 'archived'}
-          >
-            {archiveLoadingId === task.id ? '归档中…' : '归档'}
-          </button>
-        ) : null}
-        {isTask && task?.dispatcherKind === 'user' ? (
-          <button
-            type="button"
-            className="ghost-btn danger-ghost"
-            data-user-delete
-            onClick={() => onDeleteTask(task)}
-            disabled={archiveLoadingId !== null}
-            title="删除这条对话"
-          >
-            删除
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className="ghost-btn"
+          data-clear-context
+          title="清空当前对话的历史消息与模型上下文"
+          onClick={() => {
+            setClearError(null)
+            setClearConfirm(true)
+          }}
+          disabled={clearing}
+        >
+          {clearing ? '清空中…' : '清空上下文'}
+        </button>
       </header>
 
       <div className="workspace">
@@ -912,11 +862,7 @@ export function ChatPanel({
                 </div>
               ) : null}
               {commandError ? <div className="hint-line is-error">{commandError}</div> : null}
-              {orphaned ? (
-                <div className="hint-line is-error" data-task-orphaned>
-                  这个会话的成员已被删除，不能再发送消息；历史消息仍可查看。
-                </div>
-              ) : isReadOnly ? (
+              {isReadOnly ? (
                 <div className="hint-line">{session.readOnlyReason}</div>
               ) : null}
             </div>
@@ -926,11 +872,6 @@ export function ChatPanel({
             {approvalLocked ? (
               <div className="approval-gate-notice" data-approval-gate-hint role="status">
                 请先确认或取消下方的待确认变更。
-              </div>
-            ) : null}
-            {uncreatedActive && session.statusText ? (
-              <div className="draft-notice" data-uncreated-notice>
-                {session.statusText}
               </div>
             ) : null}
             <div className="box">
@@ -983,6 +924,19 @@ export function ChatPanel({
         </div>
       </div>
       </div>
+      {clearConfirm ? (
+        <ConfirmClearContext
+          conversationName={subjectName}
+          busy={clearing}
+          error={clearError}
+          onCancel={() => {
+            if (clearing) return
+            setClearConfirm(false)
+            setClearError(null)
+          }}
+          onConfirm={() => void clearContext()}
+        />
+      ) : null}
       {debugOpen ? (
         <SessionDebugDialog
           conversationId={conversationId}

@@ -1,22 +1,21 @@
 import { useEffect, type JSX } from 'react'
-import type { TaskView } from '@shared/organization'
 
-interface ConfirmDeleteModalProps {
-  task: TaskView
+interface ConfirmClearContextProps {
+  conversationName: string
   busy: boolean
   error: string | null
   onCancel: () => void
   onConfirm: () => void
 }
 
-/** 删除直达对话前的破坏性操作确认；取消时不做任何改动。 */
-export function ConfirmDeleteModal({
-  task,
+/** 清空当前对话框上下文前的确认；清空后历史消息与待确认卡片都不可恢复。 */
+export function ConfirmClearContext({
+  conversationName,
   busy,
   error,
   onCancel,
   onConfirm
-}: ConfirmDeleteModalProps): JSX.Element {
+}: ConfirmClearContextProps): JSX.Element {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && !busy) onCancel()
@@ -26,23 +25,30 @@ export function ConfirmDeleteModal({
   }, [busy, onCancel])
 
   return (
-    <div className="compose-backdrop" data-delete-confirm-backdrop>
+    <div
+      className="compose-backdrop"
+      data-clear-context-backdrop
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onCancel()
+      }}
+    >
       <section
         className="compose-sheet confirm-sheet"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="delete-confirm-title"
-        data-delete-confirm
-        data-task-id={task.id}
+        aria-labelledby="clear-context-title"
+        data-clear-context-confirm
       >
-        <h2 id="delete-confirm-title">删除这轮对话？</h2>
-        <p className="lead">删除后无法恢复，也不会通知 Chief。</p>
+        <h2 id="clear-context-title">清空与「{conversationName}」的上下文？</h2>
+        <p className="lead">
+          当前对话的历史消息、模型上下文和待确认卡片都会被清空，且无法恢复。
+        </p>
         {error ? <div className="compose-error">{error}</div> : null}
         <div className="compose-actions">
           <button
             className="btn btn-ghost"
             type="button"
-            data-action="cancel-delete"
+            data-action="cancel-clear-context"
             onClick={onCancel}
             disabled={busy}
           >
@@ -51,11 +57,11 @@ export function ConfirmDeleteModal({
           <button
             className="btn btn-danger"
             type="button"
-            data-action="confirm-delete"
+            data-action="confirm-clear-context"
             onClick={onConfirm}
             disabled={busy}
           >
-            {busy ? '删除中…' : '删除'}
+            {busy ? '清空中…' : '清空上下文'}
           </button>
         </div>
       </section>

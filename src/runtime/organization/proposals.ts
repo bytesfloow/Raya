@@ -1085,7 +1085,7 @@ export class ProposalService {
     return {
       title: isMember ? `删除成员：${bot.name}` : `删除 Bot：${bot.name}`,
       summary: isMember
-        ? `从「${organizationName}」删除成员「${bot.name}」，并关闭该成员的直达会话。`
+        ? `从「${organizationName}」删除成员「${bot.name}」。`
         : `删除不属于任何团队的 bot「${bot.name}」。`,
       changes: [
         {
@@ -1097,7 +1097,7 @@ export class ProposalService {
       ],
       warnings: [
         '删除后无法恢复。',
-        '删除后，这个成员的直达会话会立即失效，不能再进入或发消息；历史归档保留。',
+        '删除后，Chief 不能再把新任务派给这个成员；历史归档保留。',
         input.reason ? `Main bot 给出的原因：${input.reason}` : 'Main bot 未提供删除原因。'
       ]
     }
@@ -1415,16 +1415,15 @@ export class ProposalService {
     assertNotSystemTeam(organization, '删除')
     const names = organization.bots.map((bot) => bot.name).join('、')
     const tasks = this.repo.listTasks().filter((task) => task.organizationId === organization.id)
-    const chatCount = tasks.filter((task) => task.dispatcherKind === 'user').length
     return {
       title: `删除团队：${organization.name}`,
-      summary: `解散「${organization.name}」，成员、对话、任务和工作区一起去掉。`,
+      summary: `解散「${organization.name}」，成员、任务和工作区一起去掉。`,
       changes: [
         { label: '成员名单', before: null, after: names },
         {
-          label: '会话与任务',
+          label: '任务',
           before: null,
-          after: `${chatCount} 轮直达会话、${tasks.length} 项任务`
+          after: `${tasks.length} 项`
         },
         { label: '工作区', before: null, after: '一并移除' }
       ],
@@ -1490,7 +1489,7 @@ export class ProposalService {
         this.repo.deleteBot(payload.input)
         return {
           text: organizationId
-            ? `已从「${organizationName}」删除成员 ${name}，该成员的直达会话已关闭。`
+            ? `已从「${organizationName}」删除成员 ${name}。`
             : `已删除 bot「${name}」。`,
           affectedOrganizationIds: organizationId ? [organizationId] : [],
           notices: organizationId

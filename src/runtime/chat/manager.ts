@@ -1,13 +1,12 @@
 /**
  * 多会话管理：
  * - `main`：Main bot；
- * - `chief:<orgId>`：每个团队一个 Chief 会话；
- * - `task:<taskId>`：任务派发者与执行者的一对一会话。
+ * - `chief:<orgId>`：每个团队一个 Chief 会话。
  *
- * 用户只能进入自己作为派发者的任务会话；由 bot 开启的任务会话由 runtime 内部驱动。
- * 派发、汇报、归档的权限校验都集中在本文件，工具层只做参数整理。
+ * 用户只能与系统管家或团队 Chief 对话；执行者的任务会话由 runtime 内部驱动，
+ * 界面仅以只读弹窗查看。派发、汇报、归档的权限校验都集中在本文件，工具层只做参数整理。
  */
-import { mkdir, unlink } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type {
   ChatEvent,
@@ -24,10 +23,8 @@ import type {
   ArchiveView,
   BotRecord,
   OrganizationView,
-  StartTaskInput,
   TaskRecord,
-  TaskStatus,
-  TaskView
+  TaskStatus
 } from '../../shared/organization'
 import { nowIso, type OrganizationRepository } from '../../persistence'
 import type { AppliedProposal, ProposalPayload, ProposalService } from '../organization/proposals'
@@ -63,11 +60,6 @@ interface ConversationManagerOptions {
   customApps?: CustomAppService
 }
 
-export interface UserTaskStartResult {
-  task: TaskView
-  state: ChatSessionState
-}
-
 function defaultTitle(instructions: string): string {
   const firstLine = instructions.trim().split(/\r?\n/)[0]?.trim() ?? ''
   return truncate(firstLine || '未命名任务', 60)
@@ -78,6 +70,13 @@ function defaultTitle(instructions: string): string {
  * 避免 busy 会话永远拿着旧工具却没人知道。
  */
 const MAX_DEFERRED_SESSION_REBUILDS = 3
+
+/** 每个会话上次清空上下文的时间；用于重启后继续隐藏旧的任务进展。 */
+const HISTORY_CLEARED_KEY_PREFIX = 'raya.chat_history_cleared.v1:'
+
+function historyClearedKey(conversationId: string): string {
+  return `${HISTORY_CLEARED_KEY_PREFIX}${conversationId}`
+}
 
 interface DeferredSessionRebuild {
   /** 当初被跳过的服务实例；重试前用它确认会话没有被换成新的。 */
@@ -118,7 +117,7 @@ function conversationSubjectVanished(
   if (taskId) {
     const task = repo.getTask(taskId)
     if (!task) return true
-    // 执行者被删除（外键把 executor_bot_id 置空）时，这个直达会话已经没有主人。
+    // 执行者被删除（外键把 executor_bot_id 置空）时，这个任务会话已经没有主人。
     if (!task.executorBotId) return true
     return !repo.getOrganization(task.organizationId)?.bots.some((bot) => bot.id === task.executorBotId)
   }
@@ -164,12 +163,8 @@ export class ConversationManager {
   }
 
   async getState(conversationId: string): Promise<ChatSessionState> {
-    const task = this.requireUserTaskAccess(conversationId)
+    this.assertUserFacingConversation(conversationId)
     const service = await this.getService(conversationId)
-    if (task) {
-      const fresh = this.tasks.getTask(task.id)
-      if (fresh) service.updateTaskState(fresh)
-    }
     return service.getState()
   }
 
@@ -177,7 +172,7 @@ export class ConversationManager {
    * 读取一个会话最后一轮实际使用的系统提示词与工具快照。
    * 只读，不创建会话、不触发模型。
    *
-   * 用户直达任务按原有权限；只读任务弹窗允许查看 Chief 可见任务的历史快照，
+   * 任务会话只允许查看 Chief 可见任务的历史快照，
    * 与 getChiefTaskConversation 的可见范围保持一致。
    */
   getDebugSnapshot(conversationId: string): ChatDebugSnapshot | null {
@@ -207,7 +202,6 @@ export class ConversationManager {
 
     const task = this.tasks.getTaskByConversation(conversationId)
     if (!task) throw new Error('任务会话不存在。')
-    if (task.dispatcherKind === 'user') return
 
     const organization = this.repo.getOrganization(task.organizationId)
     const chief = organization?.bots.find((bot) => bot.isChief)
@@ -270,16 +264,8 @@ export class ConversationManager {
   }
 
   async send(conversationId: string, text: string): Promise<ChatSessionState> {
-    const task = this.requireUserTaskAccess(conversationId)
-    if (task) {
-      this.assertTaskExecutorPresent(task)
-      if (task.status === 'archived') throw new Error('任务已归档，不能再继续发送消息。')
-      if (task.status === 'failed') {
-        throw new Error('这个任务已失败结束，请从角色入口新开任务会话。')
-      }
-    }
+    this.assertUserFacingConversation(conversationId)
     // 审批门禁：这条会话里还有待确认的变更时，新消息一律拒绝（文案可读，不静默写入）。
-    // 放在归档 / 成员删除等既有只读原因之后：那些原因优先，提示不会被这里覆盖。
     if (this.proposals.hasPendingIn(conversationId)) {
       throw new Error('本会话还有待确认的变更，请先确认或取消卡片上的变更，再发送新消息。')
     }
@@ -289,7 +275,7 @@ export class ConversationManager {
   }
 
   async cancel(conversationId: string): Promise<ChatSessionState> {
-    this.requireUserTaskAccess(conversationId)
+    this.assertUserFacingConversation(conversationId)
     const service = await this.getService(conversationId)
     await service.cancel()
     return service.getState()
@@ -314,7 +300,7 @@ export class ConversationManager {
 
   /**
    * 变更生效后：先按「实际改变了谁的工具集或角色」重建受影响会话，再把系统通知
-   * 写进原团队 / 目标团队 Chief 与 Main bot。通知绝不写进用户与成员的直达会话。
+   * 写进原团队 / 目标团队 Chief 与 Main bot。通知只进入用户可对话的窗口。
    */
   async handleProposalApplied(payload: ProposalPayload, applied: AppliedProposal): Promise<void> {
     if (payload.kind === 'model_settings') {
@@ -549,105 +535,13 @@ export class ConversationManager {
     )
   }
 
-  /* ------------------------------- 用户直接派发 ------------------------------- */
-
-  async startUserTask(input: StartTaskInput): Promise<UserTaskStartResult> {
-    if (input.appendToTaskId) {
-      throw new Error('用户直接派发只能新开会话，不能追加到已有任务会话。请从角色入口新开任务。')
-    }
-    // 用户直达对话允许没有说明：此时只开一个空会话，等用户自己发言。
-    const instructions = input.instructions.trim()
-
-    const organization = this.repo.getOrganization(input.organizationId)
-    if (!organization) throw new Error('指定的团队不存在。')
-    const executor = organization.bots.find((bot) => bot.id === input.executorBotId)
-    if (!executor) throw new Error('指定的执行 bot 不在这个团队内。')
-    if (executor.isChief) {
-      throw new Error('Chief 只能通过与用户的唯一会话窗口沟通，不能另开 Chief 任务会话。')
-    }
-    if (executor.isMain) throw new Error('系统管家不能作为任务执行者。')
-
-    const task = this.tasks.createTask({
-      organizationId: organization.id,
-      parentTaskId: null,
-      dispatcherKind: 'user',
-      dispatcherBotId: null,
-      dispatcherName: '用户',
-      executorBotId: executor.id,
-      executorName: executor.name,
-      title: (input.title ?? '').trim() || defaultTitle(instructions),
-      instructions
-    })
-    if (instructions) {
-      // 旧路径：带说明的派发会立即作为第一句话发给执行者。
-      this.tasks.recordEvent(
-        task,
-        'dispatched',
-        `用户直接向「${executor.name}」派发任务「${task.title}」，新开任务会话 ${task.conversationId}。该任务不会出现在和 Chief 的对话里。`
-      )
-    }
-
-    try {
-      const service = await this.getService(task.conversationId)
-      if (instructions) {
-        const working = this.tasks.markStatus(task.id, 'working')
-        service.updateTaskState(working)
-        await service.startSend(instructions)
-      }
-      const fresh = this.tasks.getTask(task.id) ?? task
-      return { task: this.requireTaskView(fresh.id), state: service.getState() }
-    } catch (error) {
-      if (instructions) this.failTask(task, error)
-      throw new Error(
-        `对话已创建，但执行会话启动失败：${error instanceof Error ? error.message : String(error)}`
-      )
-    }
-  }
-
-  /** 用户主动删除自己开启的直达对话；不向 Chief 汇报，也不留下任何系统消息。 */
-  async deleteUserTask(taskId: string): Promise<void> {
-    const task = this.tasks.getTask(taskId)
-    if (!task) throw new Error('要删除的对话不存在。')
-    if (task.dispatcherKind !== 'user') {
-      throw new Error('这个任务由 bot 派发，只有派发者可以处理，用户不能删除。')
-    }
-
-    const service = this.services.get(task.conversationId)
-    this.services.delete(task.conversationId)
-    if (service) {
-      await service.close().catch((error: unknown) => {
-        console.error('[raya:tasks] close deleted conversation failed', error)
-      })
-    }
-    if (task.sessionFile) {
-      await unlink(task.sessionFile).catch(() => undefined)
-    }
-    this.debugSnapshots.delete(task.conversationId)
-    this.tasks.deleteTask(taskId)
-  }
-
-  async archiveTaskByUser(taskId: string): Promise<ArchiveResult> {
-    const task = this.tasks.getTask(taskId)
-    if (!task) throw new Error('要归档的任务不存在。')
-    if (task.dispatcherKind !== 'user') {
-      throw new Error('这个任务由 bot 派发，只有该派发者可以归档。')
-    }
-    const result = await this.tasks.archiveTask(taskId, { kind: 'user' })
-    const service = this.services.get(task.conversationId)
-    if (service) {
-      service.updateTaskState(result.task)
-      service.appendVisibleNotice(`任务已归档：${result.archive.id}。归档正文已写入 Markdown。`)
-    }
-    return result
-  }
-
   async readArchive(archiveId: string): Promise<ArchiveDetail> {
     return this.tasks.readArchive(archiveId)
   }
 
   /**
    * 只读读取任务会话的全部聊天记录，供 Chief 窗口的系统消息弹窗使用。
-   * 复用Chief 工作区同一套可见范围：用户直达任务不会从这条路径进入 Chief。
+   * 复用Chief 工作区同一套可见范围：不可见的任务不会从这条路径进入 Chief。
    * 不创建 PI 会话、不发送任何消息，也不向界面广播这个会话的状态。
    */
   async getChiefTaskConversation(
@@ -1058,36 +952,13 @@ export class ConversationManager {
     return task
   }
 
-  private requireUserTaskAccess(conversationId: string): TaskRecord | null {
-    if (!isTaskConversationId(conversationId)) return null
-    const taskId = taskIdFromConversation(conversationId)
-    if (!taskId) throw new Error('无法识别的任务会话标识。')
-    const task = this.tasks.getTask(taskId)
-    if (!task) throw new Error('任务会话不存在。')
-    if (task.dispatcherKind !== 'user') {
-      throw new Error(
-        `这是由「${task.dispatcherName}」开启的任务会话，用户不能进入，也不能在其中插话。`
-      )
-    }
-    return task
-  }
-
   /**
-   * 成员删除后 tasks.executor_bot_id 会被置空，会话仍在但已经没有可回复的执行者。
-   * 这种直达会话一律拒绝发送，并给出可执行的恢复路径，不再以死者身份回复。
+   * 用户只允许与系统管家或团队 Chief 对话。
+   * 任务会话只能通过 Chief 窗口的只读弹窗查看，不能当作聊天入口。
    */
-  private assertTaskExecutorPresent(task: TaskRecord): void {
-    if (!task.executorBotId) {
-      throw new Error(
-        `这个会话的成员「${task.executorName}」已被删除，不能再发送消息。请到团队里重新选择成员开启新会话。`
-      )
-    }
-    const organization = this.repo.getOrganization(task.organizationId)
-    const executor = organization?.bots.find((bot) => bot.id === task.executorBotId)
-    if (!executor) {
-      throw new Error(
-        `这个会话的成员「${task.executorName}」已不在团队内，不能再发送消息。请到团队里重新选择成员开启新会话。`
-      )
+  private assertUserFacingConversation(conversationId: string): void {
+    if (isTaskConversationId(conversationId)) {
+      throw new Error('任务会话只能只读查看，不能直接发送消息。')
     }
   }
 
@@ -1257,12 +1128,6 @@ export class ConversationManager {
     if (task.status === 'reported') {
       service?.updateTaskState(task)
     }
-  }
-
-  private requireTaskView(taskId: string): TaskView {
-    const view = this.tasks.getTaskView(taskId)
-    if (!view) throw new Error('任务视图不存在。')
-    return view
   }
 
   private async getService(conversationId: string): Promise<ConversationService> {
@@ -1466,9 +1331,10 @@ export class ConversationManager {
   ): {
     initialMessages: ChatMessage[]
     sessionFile: string | null
+    historyClearedAt: string | null
     onSessionFile: (sessionFile: string | null) => void
     onMessage: (message: ChatMessage) => void
-    onResetHistory: () => void
+    onResetHistory: () => string | null
   } {
     this.repo.upsertConversation({ id: conversationId, kind, organizationId })
     const record = this.repo.getConversation(conversationId)
@@ -1483,6 +1349,7 @@ export class ConversationManager {
     return {
       initialMessages,
       sessionFile: record?.sessionFile ?? null,
+      historyClearedAt: this.repo.getAppStateValue(historyClearedKey(conversationId)),
       onSessionFile: (sessionFile: string | null) => {
         this.repo.upsertConversation({ id: conversationId, kind, organizationId })
         this.repo.setConversationSessionFile(conversationId, sessionFile)
@@ -1497,6 +1364,9 @@ export class ConversationManager {
         this.repo.clearConversationMessages(conversationId)
         this.repo.setConversationSessionFile(conversationId, null)
         this.debugSnapshots.delete(conversationId)
+        const clearedAt = new Date().toISOString()
+        this.repo.setAppStateValue(historyClearedKey(conversationId), clearedAt)
+        return clearedAt
       }
     }
   }

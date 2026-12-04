@@ -627,7 +627,7 @@ async function main(): Promise<void> {
       )
       record(
         'protocol-carries-the-two-new-events',
-        RUNTIME_PROTOCOL_VERSION >= 9 &&
+        RUNTIME_PROTOCOL_VERSION >= 10 &&
           (await readFile(join(PROJECT_ROOT, 'src/shared/runtime-protocol.ts'), 'utf8')).includes(
             "type: 'chat-reasoning'"
           ),

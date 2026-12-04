@@ -2,18 +2,15 @@
  * 上次活动会话的持久化（BUG-NAV-3）。
  *
  * 只使用现有的 app_state 键值表，不改 schema：
- * - 只保存服务端可验证的 id：`chief:<orgId>` 或 `task:<taskId>`；
- * - 任务会话要求任务存在、由用户派发、执行者仍在团队内，否则不记录；
- * - 读快照时重新校验，目标已删除就回落到当前团队 Chief（没有业务团队时为 null），
+ * - 只保存服务端可验证的 id：`chief:<orgId>`；
+ * - 读快照时重新校验，团队不存在就回落到当前团队 Chief（没有业务团队时为 null），
  *   并把回落结果写回，避免复述失效 id。
  */
 import type { OrganizationRepository } from '../../persistence'
 import {
   chiefConversationId,
   isChiefConversationId,
-  isTaskConversationId,
-  organizationIdFromConversation,
-  taskIdFromConversation
+  organizationIdFromConversation
 } from '../../shared/chat'
 
 export const ACTIVE_CONVERSATION_KEY = 'raya.active_conversation.v1'
@@ -44,20 +41,11 @@ function parseRecord(raw: string | null): ActiveConversationRecord | null {
   }
 }
 
-/** 会话 id 现在仍然有效吗？任务要求执行者还在（成员删除后不再有效）。 */
+/** 会话 id 现在仍然有效吗？只认仍存在的业务团队 Chief 会话。 */
 export function isValidActiveConversation(
   repo: OrganizationRepository,
   conversationId: string
 ): boolean {
-  if (isTaskConversationId(conversationId)) {
-    const taskId = taskIdFromConversation(conversationId)
-    if (!taskId) return false
-    const task = repo.getTask(taskId)
-    if (!task || task.dispatcherKind !== 'user') return false
-    if (!task.executorBotId) return false
-    const organization = repo.getOrganization(task.organizationId)
-    return Boolean(organization?.bots.some((bot) => bot.id === task.executorBotId))
-  }
   if (isChiefConversationId(conversationId)) {
     const organizationId = organizationIdFromConversation(conversationId)
     if (!organizationId) return false
@@ -73,7 +61,7 @@ function persist(repo: OrganizationRepository, record: ActiveConversationRecord)
 
 /**
  * 记录用户当前所在的会话。返回是否真的写入了状态（用于决定是否广播快照）。
- * 无法验证的 id（main / 已删除任务）一律忽略，绝不写入脏 id。
+ * 无法验证的 id（main / 任务会话）一律忽略，绝不写入脏 id。
  */
 export function recordActiveConversation(
   repo: OrganizationRepository,
@@ -82,12 +70,10 @@ export function recordActiveConversation(
   if (!isValidActiveConversation(repo, conversationId)) return false
   const previous = parseRecord(repo.getAppStateValue(ACTIVE_CONVERSATION_KEY))
   if (previous?.conversationId === conversationId) return false
-  const taskId = isTaskConversationId(conversationId) ? taskIdFromConversation(conversationId) : null
-  const task = taskId ? repo.getTask(taskId) : null
   persist(repo, {
     conversationId,
-    organizationId: task?.organizationId ?? organizationIdFromConversation(conversationId),
-    taskId,
+    organizationId: organizationIdFromConversation(conversationId),
+    taskId: null,
     updatedAt: new Date().toISOString()
   })
   return true

@@ -114,8 +114,8 @@ export interface OrganizationSnapshot {
   /** 归档索引；正文是 Markdown 文件。 */
   archives: ArchiveView[]
   /**
-   * 上次活动会话（只存服务端可验证的 id）：团队 Chief 为 `chief:<orgId>`，
-   * 直达会话为 `task:<taskId>`。目标已删除时回落到当前团队 Chief；没有业务团队时为 null。
+   * 上次活动会话（只存服务端可验证的 id）：团队 Chief 为 `chief:<orgId>`。
+   * 目标已删除时回落到当前团队 Chief；没有业务团队时为 null。
    */
   activeConversationId: string | null
   storage: StorageInfo
@@ -157,14 +157,6 @@ export interface TaskRecord {
 
 export interface TaskView extends TaskRecord {
   organizationName: string
-  /** 用户是派发者，界面可以打开这个任务会话。 */
-  canOpen: boolean
-  /** 用户是派发者，界面可以代为归档。 */
-  canArchiveByUser: boolean
-  /** 已汇报但尚未归档，界面显示归档提醒。 */
-  archiveReminder: boolean
-  /** 执行者已被删除（或不再属于该团队）：直达会话已失效，不能进入或发消息。 */
-  orphaned: boolean
 }
 
 export type TaskEventKind = 'dispatched' | 'working' | 'reported' | 'archived' | 'failed' | 'user_archived'
@@ -204,16 +196,6 @@ export interface ArchiveView extends ArchiveRecord {
 
 export interface ArchiveDetail extends ArchiveView {
   content: string
-}
-
-export interface StartTaskInput {
-  organizationId: string
-  executorBotId: string
-  title?: string
-  /** 用户直达对话可以不写说明，直接进入空会话由用户后续发言。 */
-  instructions: string
-  /** 仅用于验证：用户作为派发者只能新开会话，传入已有任务应被拒绝。 */
-  appendToTaskId?: string
 }
 
 /* ------------------------------- 团队管理输入 ------------------------------- */

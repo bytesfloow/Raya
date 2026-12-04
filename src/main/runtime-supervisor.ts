@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { safeStorage, utilityProcess, type UtilityProcess } from 'electron'
 import type {
-  RuntimeHealth,
-  TaskArchiveResult,
-  TaskStartResult
+  RuntimeHealth
 } from '../shared/ipc'
 import type { ChatEvent, ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from '../shared/chat'
 import { cloneChatMessage } from '../shared/chat'
@@ -13,8 +11,7 @@ import type {
   ArchiveDetail,
   OrganizationSnapshot,
   ProposalPayload,
-  ProposalView,
-  StartTaskInput
+  ProposalView
 } from '../shared/organization'
 import type {
   ListWorkspaceInput,
@@ -54,7 +51,6 @@ const PING_TIMEOUT_MS = 4_000
 const CHAT_REQUEST_TIMEOUT_MS = 30_000
 const CHAT_NEW_TIMEOUT_MS = 60_000
 const ORG_REQUEST_TIMEOUT_MS = 8_000
-const TASK_REQUEST_TIMEOUT_MS = 90_000
 const ARCHIVE_REQUEST_TIMEOUT_MS = 20_000
 const CLOSE_TIMEOUT_MS = 3_000
 
@@ -546,45 +542,6 @@ export class RuntimeSupervisor {
     if (!ack.ok) throw new Error(ack.error ?? '删除应用失败。')
     if (!ack.apps) throw new Error('删除应用后没有返回最新应用列表。')
     return ack.apps.map((app) => ({ ...app }))
-  }
-
-  async startUserTask(input: StartTaskInput): Promise<TaskStartResult> {
-    const ack = await this.request<TaskAckMessage>(
-      { type: 'task-start', requestId: randomUUID(), input },
-      '新开任务会话',
-      TASK_REQUEST_TIMEOUT_MS
-    )
-    if (ack.snapshot) this.applySnapshot(ack.snapshot)
-    if (!ack.ok || !ack.snapshot || !ack.task) {
-      throw new Error(ack.error ?? '新开任务会话失败。')
-    }
-    return { snapshot: cloneSnapshot(ack.snapshot), task: { ...ack.task } }
-  }
-
-  async archiveTask(taskId: string): Promise<TaskArchiveResult> {
-    const ack = await this.request<TaskAckMessage>(
-      { type: 'task-archive', requestId: randomUUID(), taskId },
-      '归档任务',
-      ARCHIVE_REQUEST_TIMEOUT_MS
-    )
-    if (ack.snapshot) this.applySnapshot(ack.snapshot)
-    if (!ack.ok || !ack.snapshot || !ack.archive) {
-      throw new Error(ack.error ?? '归档任务失败。')
-    }
-    return { snapshot: cloneSnapshot(ack.snapshot), archive: { ...ack.archive } }
-  }
-
-  async deleteTask(taskId: string): Promise<OrganizationSnapshot> {
-    const ack = await this.request<TaskAckMessage>(
-      { type: 'task-delete', requestId: randomUUID(), taskId },
-      '删除对话',
-      ARCHIVE_REQUEST_TIMEOUT_MS
-    )
-    if (ack.snapshot) this.applySnapshot(ack.snapshot)
-    if (!ack.ok || !ack.snapshot) {
-      throw new Error(ack.error ?? '删除对话失败。')
-    }
-    return cloneSnapshot(ack.snapshot)
   }
 
   async getArchive(archiveId: string): Promise<ArchiveDetail> {

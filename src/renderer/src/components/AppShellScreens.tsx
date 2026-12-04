@@ -96,30 +96,19 @@ export function SettingsShell({
 
 interface WorkspaceLoadingProps {
   snapshotError: string | null
-  taskView: boolean
   onReload: () => void
 }
 
 export function WorkspaceLoading({
   snapshotError,
-  taskView,
   onReload
 }: WorkspaceLoadingProps): JSX.Element {
   return (
     <div className="main">
       <div className="workspace-loading">
-        <h1>
-          {snapshotError
-            ? '团队数据加载失败'
-            : taskView
-              ? '任务会话不可用'
-              : '正在读取 Raya 数据…'}
-        </h1>
+        <h1>{snapshotError ? '团队数据加载失败' : '正在读取 Raya 数据…'}</h1>
         <p>
-          {snapshotError ??
-            (taskView
-              ? '该任务可能已不存在，或不是由你开启的任务会话。'
-              : '正在连接后台运行时，加载团队、bot 与任务状态。')}
+          {snapshotError ?? '正在连接后台运行时，加载团队、bot 与任务状态。'}
         </p>
         {snapshotError ? (
           <button className="btn btn-primary" type="button" onClick={onReload}>

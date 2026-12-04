@@ -23,6 +23,7 @@ import type {
   TaskView
 } from '../../shared/organization'
 import { nowIso, type CreateTaskRecordInput, type OrganizationRepository } from '../../persistence'
+import { CHAT_DEBUG_SNAPSHOT_PREFIX } from '../chat/debug-snapshots'
 
 export interface TaskStoreOptions {
   repo: OrganizationRepository
@@ -110,23 +111,12 @@ export class TaskStoreService {
     )
     return this.repo.listTasks().map((task) => {
       const organizationName = organizations.get(task.organizationId)?.name ?? '未知团队'
-      const visibleTask =
-        task.dispatcherKind === 'user'
-          ? task
-          : { ...task, instructions: '', sessionFile: null }
-      // 执行者被删除后 tasks.executor_bot_id 会被外键置空：这类会话已经失效，
-      // 不能再进入（界面据此把入口从侧栏拿掉），任务本身仍由归档索引保留。
-      const executorExists =
-        task.executorBotId !== null && Boolean(this.repo.getBot(task.executorBotId))
-      const orphaned = task.dispatcherKind === 'user' && !executorExists
+      // 界面只读展示任务，不暴露指令与 PI 会话文件。
       return {
-        ...visibleTask,
-        organizationName,
-        canOpen: task.dispatcherKind === 'user' && executorExists,
-        canArchiveByUser:
-          task.dispatcherKind === 'user' && task.status !== 'archived' && executorExists,
-        archiveReminder: task.status === 'reported',
-        orphaned
+        ...task,
+        instructions: '',
+        sessionFile: null,
+        organizationName
       }
     })
   }
@@ -297,23 +287,24 @@ export class TaskStoreService {
   }
 
   /**
-   * 删除用户开启的直达对话：任务、消息、事件、归档索引与归档正文一并清理。
-   * 任务工作区目录保留，避免误删 bot 写入的文件；PI 会话文件由 manager 负责释放。
+   * 清理旧版本遗留的「用户–成员直达会话」。
+   *
+   * 现在用户只能与团队 Chief 对话，旧直达任务不再有任何入口；
+   * 启动时连同消息、事件、归档索引与会话文件一并删除。任务工作区目录保留。
    */
-  deleteTask(taskId: string): void {
-    const task = this.repo.getTask(taskId)
-    if (!task) throw new Error('要删除的对话不存在。')
-    if (task.dispatcherKind !== 'user') {
-      throw new Error('这个任务由 bot 派发，不能由用户删除。')
+  purgeUserDirectTasks(): void {
+    const userTasks = this.repo.listTasks().filter((task) => task.dispatcherKind === 'user')
+    if (userTasks.length === 0) return
+    const archivesByTask = new Map(
+      this.repo.listArchives().map((archive) => [archive.taskId, archive])
+    )
+    for (const task of userTasks) {
+      if (task.sessionFile) void unlink(task.sessionFile).catch(() => undefined)
+      const archive = archivesByTask.get(task.id)
+      this.repo.deleteTask(task.id)
+      this.repo.deleteAppStateValue(`${CHAT_DEBUG_SNAPSHOT_PREFIX}${task.conversationId}`)
+      if (archive) void unlink(archive.filePath).catch(() => undefined)
     }
-    const archive = this.repo
-      .listArchives()
-      .find((item) => item.taskId === taskId)
-    this.repo.deleteTask(taskId)
-    if (archive) {
-      void unlink(archive.filePath).catch(() => undefined)
-    }
-    this.onChanged()
   }
 
   async readArchive(archiveId: string): Promise<ArchiveDetail> {

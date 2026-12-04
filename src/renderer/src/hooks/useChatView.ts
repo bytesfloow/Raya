@@ -10,7 +10,6 @@ import type {
 } from '@shared/organization'
 import {
   activeOrganizationOf,
-  activeTaskOf,
   chatSubject,
   conversationMeta,
   fallbackView,
@@ -20,8 +19,7 @@ import {
   visibleTasks as tasksInOrganization,
   type ActiveView,
   type ChatKind,
-  type ChatSubject,
-  type DraftDirectView
+  type ChatSubject
 } from '../lib/organization-view'
 import { humanizeIpcError } from '../lib/ipc-error'
 
@@ -39,11 +37,8 @@ export interface ChatViewState {
   setActionError: (message: string | null) => void
   mainPrefill: string | null
   clearMainPrefill: () => void
-  activeTask: TaskView | null
   activeOrganization: OrganizationView | null
   activeChief: BotRecord | null
-  taskExecutor: BotRecord | null
-  draftView: DraftDirectView | null
   conversationId: string | null
   chatKind: ChatKind
   showWorkspace: boolean
@@ -55,7 +50,7 @@ export interface ChatViewState {
   selectOrganization: (organizationId: string) => Promise<void>
 }
 
-/** 当前视图（系统管家 / Chief / 任务 / 草稿）与由它推导出的画面数据。 */
+/** 当前视图（系统管家 / 团队 Chief）与由它推导出的画面数据。 */
 export function useChatView({
   snapshot,
   setSnapshot,
@@ -85,15 +80,6 @@ export function useChatView({
     ) {
       setActiveView(fallbackView(snapshot))
     }
-    if (current.kind === 'task' && !snapshot.tasks.some((task) => task.id === current.taskId)) {
-      setActiveView(fallbackView(snapshot))
-    }
-    if (
-      current.kind === 'draft' &&
-      !isBusinessOrganization(organizationOf(current.organizationId))
-    ) {
-      setActiveView(fallbackView(snapshot))
-    }
   }, [snapshot])
 
   const selectMain = useCallback((): void => {
@@ -119,22 +105,13 @@ export function useChatView({
 
   const clearMainPrefill = useCallback((): void => setMainPrefill(null), [])
 
-  const activeTask = useMemo(
-    (): TaskView | null => activeTaskOf(snapshot, activeView),
+  const activeOrganization = useMemo(
+    () => activeOrganizationOf(snapshot, activeView),
     [snapshot, activeView]
   )
 
-  const activeOrganization = useMemo(
-    () => activeOrganizationOf(snapshot, activeView, activeTask),
-    [snapshot, activeView, activeTask]
-  )
-
   const activeChief = activeOrganization?.bots.find((bot) => bot.isChief) ?? null
-  const taskExecutor = activeTask
-    ? (activeOrganization?.bots.find((bot) => bot.id === activeTask.executorBotId) ?? null)
-    : null
 
-  const draftView = activeView?.kind === 'draft' ? activeView : null
   const { conversationId, kind: chatKind } = conversationMeta(activeView)
 
   const showWorkspace =
@@ -142,13 +119,11 @@ export function useChatView({
     activeView &&
     conversationId &&
     (activeView.kind === 'main' ||
-        activeView.kind === 'draft' ||
-      (activeView.kind === 'chief' && activeOrganization && activeChief) ||
-      (activeView.kind === 'task' && activeTask))
+      (activeView.kind === 'chief' && activeOrganization && activeChief))
 
   const subject =
     showWorkspace && activeView && snapshot
-      ? chatSubject(activeView, snapshot, activeChief, taskExecutor)
+      ? chatSubject(activeView, snapshot, activeChief)
       : null
 
   const visibleTasks = useMemo(
@@ -166,11 +141,8 @@ export function useChatView({
     setActionError,
     mainPrefill,
     clearMainPrefill,
-    activeTask,
     activeOrganization,
     activeChief,
-    taskExecutor,
-    draftView,
     conversationId,
     chatKind,
     showWorkspace: Boolean(showWorkspace),

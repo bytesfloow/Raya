@@ -78,8 +78,10 @@ export interface ConversationServiceOptions {
   }) => void
   /** 用户取消生成时释放待确认变更，避免工具一直挂起。 */
   onCancel?: () => void
-  /** 新对话或配置重置时清空已持久化的消息与会话文件索引。 */
-  onResetHistory?: () => void
+  /** 新对话或配置重置时清空已持久化的消息与会话文件索引；返回清空时间。 */
+  onResetHistory?: () => string | null
+  /** 从持久化恢复的上次清空上下文时间。 */
+  historyClearedAt?: string | null
   /** 由 Raya 模型设置解析出的 PI Model；不传则沿用本机 PI 默认。 */
   model?: unknown
   /** 叠加 Raya 密钥后的 PI 模型运行时。 */
@@ -173,9 +175,10 @@ export class ConversationService {
     finalText: string
   }) => void
   private readonly onCancel?: () => void
-  private readonly onResetHistory?: () => void
+  private readonly onResetHistory?: () => string | null
   private readonly model?: unknown
   private readonly modelRuntime?: unknown
+  private historyClearedAt: string | null
   private readonly debugApps: AppCatalogEntry[]
   private readonly onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
   private readonly internalQueue: string[] = []
@@ -215,6 +218,7 @@ export class ConversationService {
     this.onResetHistory = options.onResetHistory
     this.model = options.model
     this.modelRuntime = options.modelRuntime
+    this.historyClearedAt = options.historyClearedAt ?? null
     this.debugApps = (options.debugApps ?? []).map((app) => ({ ...app }))
     this.onRoundSnapshot = options.onRoundSnapshot
     this.initialMessages = options.initialMessages ?? []
@@ -235,6 +239,7 @@ export class ConversationService {
         this.task?.status === 'archived' ? '任务已归档，不能再继续发送消息。' : null,
       statusText: `${this.subjectName} 会话尚未开始`,
       debugSnapshotAt: options.initialDebugSnapshotAt ?? null,
+      historyClearedAt: this.historyClearedAt,
       messages: this.initialMessages.map((message) => ({ ...message }))
     }
   }
@@ -525,14 +530,16 @@ export class ConversationService {
 
     // 新对话 / 配置重置后必须新建 PI 会话文件，不能重开旧 JSONL。
     this.sessionFile = null
+    let clearedAt: string | null = null
     try {
-      this.onResetHistory?.()
+      clearedAt = this.onResetHistory?.() ?? null
     } catch (error) {
       console.error(
         `[raya:chat] onResetHistory failed conversation=${this.conversationId}`,
         error
       )
     }
+    this.historyClearedAt = clearedAt
 
     this.state = {
       ...EMPTY_CHAT_STATE,
@@ -541,6 +548,7 @@ export class ConversationService {
       subjectName: this.subjectName,
       subjectTitle: this.subjectTitle,
       organizationId: this.organizationId,
+      historyClearedAt: this.historyClearedAt,
       updatedAt: new Date().toISOString(),
       statusText,
       messages: []

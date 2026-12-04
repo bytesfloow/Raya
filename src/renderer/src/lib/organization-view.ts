@@ -1,10 +1,7 @@
 import {
   chiefConversationId,
   isChiefConversationId,
-  isTaskConversationId,
-  organizationIdFromConversation,
-  taskConversationId,
-  taskIdFromConversation
+  organizationIdFromConversation
 } from '@shared/chat'
 import type {
   BotRecord,
@@ -15,27 +12,14 @@ import type {
 } from '@shared/organization'
 
 /**
- * 未正式创建的用户–成员对话窗口。
- * 只存在于界面内存：点成员时打开，真正发出第一条消息时才写入正式会话。
+ * 用户只与每个团队的 Chief 对话。
+ * 「任务」不再是一个可进入的会话视图，只作为只读弹窗的数据。
  */
-export interface DraftDirectView {
-  kind: 'draft'
-  /** 本次打开窗口的本地标识，仅用于 React key，不写进数据库。 */
-  draftId: string
-  organizationId: string
-  botId: string
-  botName: string
-  botTitle: string
-  botInitials: string
-}
-
 export type ActiveView =
   | { kind: 'main' }
   | { kind: 'chief'; organizationId: string }
-  | { kind: 'task'; taskId: string }
-  | DraftDirectView
 
-export type ChatKind = 'main' | 'chief' | 'task'
+export type ChatKind = 'main' | 'chief'
 
 export type FallbackView = { kind: 'chief'; organizationId: string } | { kind: 'main' }
 
@@ -69,8 +53,7 @@ export function fallbackView(snapshot: OrganizationSnapshot | null): FallbackVie
 
 /**
  * 重启恢复：快照里的 activeConversationId 只在服务端校验过，界面仍要复核一次。
- * 团队会话要求是业务团队；任务会话要求任务已加载、可进入、未归档、不是孤儿。
- * 任一条件不满足都返回 null，由调用方回落到 Chief。
+ * 只接受业务团队的 Chief 会话；任务会话不再恢复。
  */
 export function restoredView(snapshot: OrganizationSnapshot | null): ActiveView | null {
   const conversationId = snapshot?.activeConversationId ?? null
@@ -81,12 +64,6 @@ export function restoredView(snapshot: OrganizationSnapshot | null): ActiveView 
       snapshot.organizations.find((org) => org.id === organizationId) ?? null
     if (!organization || organization.isSystem) return null
     return { kind: 'chief', organizationId: organization.id }
-  }
-  if (isTaskConversationId(conversationId)) {
-    const taskId = taskIdFromConversation(conversationId)
-    const task = snapshot.tasks.find((item) => item.id === taskId) ?? null
-    if (!task || !task.canOpen || task.orphaned || task.status === 'archived') return null
-    return { kind: 'task', taskId: task.id }
   }
   return null
 }
@@ -99,42 +76,24 @@ export function currentOrganization(snapshot: OrganizationSnapshot | null): Orga
   return isBusinessOrganization(organization) ? organization : null
 }
 
-export function activeTaskOf(
-  snapshot: OrganizationSnapshot | null,
-  activeView: ActiveView | null
-): TaskView | null {
-  if (!snapshot || activeView?.kind !== 'task') return null
-  return snapshot.tasks.find((task) => task.id === activeView.taskId) ?? null
-}
-
 export function activeOrganizationOf(
   snapshot: OrganizationSnapshot | null,
-  activeView: ActiveView | null,
-  task: TaskView | null
+  activeView: ActiveView | null
 ): OrganizationView | null {
   if (!snapshot) return currentOrganization(snapshot)
-  if (activeView?.kind === 'chief' || activeView?.kind === 'draft') {
+  if (activeView?.kind === 'chief') {
     const organization =
       snapshot.organizations.find((org) => org.id === activeView.organizationId) ?? null
     // 系统团队不走 Chief 窗口：它的首席就是 Main bot，入口只有「系统」分组。
     return isBusinessOrganization(organization) ? organization : null
   }
-  if (task) {
-    return snapshot.organizations.find((org) => org.id === task.organizationId) ?? null
-  }
   return currentOrganization(snapshot)
 }
 
 export function conversationMeta(activeView: ActiveView | null): ConversationMeta {
-  if (activeView?.kind === 'draft') {
-    return { conversationId: `draft:${activeView.draftId}`, kind: 'task' }
-  }
   if (activeView?.kind === 'main') return { conversationId: 'main', kind: 'main' }
   if (activeView?.kind === 'chief') {
     return { conversationId: chiefConversationId(activeView.organizationId), kind: 'chief' }
-  }
-  if (activeView?.kind === 'task') {
-    return { conversationId: taskConversationId(activeView.taskId), kind: 'task' }
   }
   return { conversationId: null, kind: 'main' }
 }
@@ -142,31 +101,13 @@ export function conversationMeta(activeView: ActiveView | null): ConversationMet
 export function chatSubject(
   activeView: ActiveView,
   snapshot: OrganizationSnapshot,
-  activeChief: BotRecord | null,
-  taskExecutor: BotRecord | null
+  activeChief: BotRecord | null
 ): ChatSubject {
-  const task =
-    activeView.kind === 'task'
-      ? (snapshot.tasks.find((item) => item.id === activeView.taskId) ?? null)
-      : null
-  const organizationId =
-    activeView.kind === 'draft' || activeView.kind === 'chief'
-      ? activeView.organizationId
-      : (task?.organizationId ?? null)
+  const organizationId = activeView.kind === 'chief' ? activeView.organizationId : null
   const organization = organizationId
     ? (snapshot.organizations.find((org) => org.id === organizationId) ?? null)
     : null
 
-  if (activeView.kind === 'draft') {
-    return {
-      name: activeView.botName,
-      title: activeView.botTitle,
-      initials: activeView.botInitials,
-      organizationId: activeView.organizationId,
-      organizationName: organization?.name ?? '未知团队',
-      chiefBotId: null
-    }
-  }
   if (activeView.kind === 'main') {
     return {
       name: snapshot.mainBot.name,
@@ -177,23 +118,13 @@ export function chatSubject(
       chiefBotId: null
     }
   }
-  if (activeView.kind === 'chief') {
-    return {
-      name: activeChief!.name,
-      title: activeChief!.title,
-      initials: activeChief!.initials,
-      organizationId: activeView.organizationId,
-      organizationName: organization?.name ?? '未知团队',
-      chiefBotId: activeChief!.id
-    }
-  }
   return {
-    name: task!.executorName,
-    title: taskExecutor?.title ?? '任务执行者',
-    initials: taskExecutor?.initials ?? task!.executorName.slice(0, 2),
-    organizationId: task!.organizationId,
+    name: activeChief!.name,
+    title: activeChief!.title,
+    initials: activeChief!.initials,
+    organizationId: activeView.organizationId,
     organizationName: organization?.name ?? '未知团队',
-    chiefBotId: null
+    chiefBotId: activeChief!.id
   }
 }
 

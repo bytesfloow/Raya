@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
 import type { AppInfo } from '../shared/ipc'
-import type { ProposalPayload, StartTaskInput } from '../shared/organization'
+import type { ProposalPayload } from '../shared/organization'
 import type { ListWorkspaceInput, ReadWorkspaceFileInput } from '../shared/workspace'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { requireModelOperation } from './ipc-validation'
@@ -189,22 +189,6 @@ function requireReadWorkspaceInput(value: unknown): ReadWorkspaceFileInput {
   }
 }
 
-function requireTaskInput(value: unknown): StartTaskInput {
-  if (!value || typeof value !== 'object') {
-    throw new Error('任务参数无效。')
-  }
-  const input = value as Record<string, unknown>
-  return {
-    organizationId: requireString(input.organizationId, '团队标识'),
-    executorBotId: requireString(input.executorBotId, '执行者标识'),
-    // 用户直达对话允许没有说明，直接进入空会话；非空字符串仍按原样传给执行者。
-    instructions: typeof input.instructions === 'string' ? input.instructions : '',
-    title: typeof input.title === 'string' ? input.title : undefined,
-    appendToTaskId:
-      typeof input.appendToTaskId === 'string' ? input.appendToTaskId : undefined
-  }
-}
-
 const PROPOSAL_KINDS = new Set([
   'create_bot',
   'update_bot',
@@ -319,15 +303,6 @@ function registerIpcHandlers(): void {
     requireSupervisor().proposeUi(requireProposalPayload(payload))
   )
 
-  ipcMain.handle(IPC_CHANNELS.taskStart, (_event, input: unknown) =>
-    requireSupervisor().startUserTask(requireTaskInput(input))
-  )
-  ipcMain.handle(IPC_CHANNELS.taskArchive, (_event, taskId: unknown) =>
-    requireSupervisor().archiveTask(requireString(taskId, '任务标识'))
-  )
-  ipcMain.handle(IPC_CHANNELS.taskDelete, (_event, taskId: unknown) =>
-    requireSupervisor().deleteTask(requireString(taskId, '任务标识'))
-  )
   ipcMain.handle(IPC_CHANNELS.taskGetArchive, (_event, archiveId: unknown) =>
     requireSupervisor().getArchive(requireString(archiveId, '归档标识'))
   )

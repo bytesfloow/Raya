@@ -188,6 +188,8 @@ export interface ChatSessionState {
    * 界面只在有值时显示调试按钮，真实内容通过 chat.getDebugSnapshot 按需读取。
    */
   debugSnapshotAt: string | null
+  /** 上次清空上下文的时间；此前产生的任务进展不再显示在 Chief 时间线。 */
+  historyClearedAt: string | null
   /** 最后更新时间（ISO 8601）。 */
   updatedAt: string
 }
@@ -266,5 +268,6 @@ export const EMPTY_CHAT_STATE: ChatSessionState = {
   errorCode: null,
   model: null,
   debugSnapshotAt: null,
+  historyClearedAt: null,
   updatedAt: new Date(0).toISOString()
 }
