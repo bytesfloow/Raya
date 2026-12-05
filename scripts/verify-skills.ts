@@ -256,7 +256,7 @@ async function main(): Promise<void> {
     bots: [chiefBot, workerBot]
   }
   const chiefPrompt = buildChiefSystemPrompt(orgView, chiefBot, [], [], forBotA)
-  const mainPrompt = buildMainBotSystemPrompt([], undefined, undefined, forBotA)
+  const mainPrompt = buildMainBotSystemPrompt([], undefined, forBotA)
   ok(
     'Chief 提示词注入已设为可见技能',
     chiefPrompt.includes('meeting-notes') && chiefPrompt.includes(forBotA[0].filePath)

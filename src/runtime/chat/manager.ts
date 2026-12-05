@@ -1278,7 +1278,7 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: buildMainBotSystemPrompt(apps, this.customApps?.userRoot, overview, skills),
+        systemPrompt: buildMainBotSystemPrompt(apps, overview, skills),
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,
