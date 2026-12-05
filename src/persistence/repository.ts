@@ -83,6 +83,13 @@ export interface PersistenceOpenResult {
   message: string
 }
 
+/** 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。 */
+export interface SkillGrantRecord {
+  skillId: string
+  botId: string
+  createdAt: string
+}
+
 export interface SnapshotBase {
   mainBot: BotRecord
   organizations: OrganizationView[]
@@ -166,4 +173,14 @@ export interface OrganizationRepository {
   revokeApp(appId: string, botId: string, revokedBy?: string): AppRegistrationRecord
   /** 内置应用登记之后调用：保证系统管家始终开通它们。 */
   syncBuiltinAppGrants(): void
+
+  /* ------------------------------- 技能授权 ------------------------------- */
+
+  listSkillGrants(): SkillGrantRecord[]
+  /** 替换某个技能的全部授权；返回新增 / 移除的 bot id。 */
+  setSkillGrants(skillId: string, botIds: Iterable<string>): { added: string[]; removed: string[] }
+  /** 删除某个技能的全部授权；返回曾授权的 bot id。 */
+  deleteSkillGrants(skillId: string): string[]
+  /** 清理磁盘上已不存在的技能授权；返回受影响的 bot id。 */
+  pruneSkillGrants(existingSkillIds: Iterable<string>): string[]
 }

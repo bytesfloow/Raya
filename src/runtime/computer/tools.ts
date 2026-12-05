@@ -42,6 +42,8 @@ export interface ComputerToolOptions {
   access: 'readwrite' | 'readonly'
   /** 一律拒绝访问的路径（数据库、密钥 / 保险库文件、内置应用目录）。 */
   protectedPaths?: string[]
+  /** 可读但不可写的路径（内置 / 用户技能目录）。 */
+  readOnlyPaths?: string[]
 }
 
 /** 文件系统错误的 code 直接当稳定错误码用。 */
@@ -99,6 +101,23 @@ async function realpathOfNearestAncestor(target: string): Promise<string> {
       const parent = path.dirname(current)
       if (parent === current) return target
       current = parent
+    }
+  }
+}
+
+/** 技能目录等只读路径：读取放行，写入 / 编辑拒绝；词法与真实路径都比对。 */
+async function assertWritablePath(
+  readOnlyPaths: string[],
+  resolved: string,
+  inputPath: string
+): Promise<void> {
+  if (readOnlyPaths.length === 0) return
+  const real = await realpathOfNearestAncestor(resolved)
+  for (const guard of readOnlyPaths) {
+    if (isPathInsideWorkspace(guard, resolved) || isPathInsideWorkspace(guard, real)) {
+      throw new ToolArgumentError(
+        `拒绝写入只读路径：${inputPath}。技能目录由用户在设置页维护，数据未被修改。`
+      )
     }
   }
 }
@@ -195,6 +214,7 @@ async function collectFiles(
 export function createComputerTools(options: ComputerToolOptions): unknown[] {
   const workspaceDir = path.resolve(options.workspaceDir)
   const protectedPaths = (options.protectedPaths ?? []).map((item) => path.resolve(item))
+  const readOnlyPaths = (options.readOnlyPaths ?? []).map((item) => path.resolve(item))
   const readonly = options.access === 'readonly'
   const tools: unknown[] = []
 
@@ -203,7 +223,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     label: '读取文件',
     description:
       '读取文本文件。相对路径按当前工作区解析，也可以直接给绝对路径；' +
-      '数据库、密钥文件与内置应用目录拒绝访问。图片请使用 read_image。',
+      '数据库、密钥文件与内置应用目录拒绝访问，技能目录可读。图片请使用 read_image。',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -273,7 +293,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     label: '写入文件',
     description:
       '把文本写入文件；父目录不存在时自动创建。相对路径按当前工作区解析，也可以直接给绝对路径。' +
-      '会覆盖已有文件；数据库、密钥文件与内置应用目录拒绝访问。',
+      '会覆盖已有文件；数据库、密钥文件与内置应用目录拒绝访问，技能目录只读。',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
@@ -289,12 +309,14 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         return failureResult('当前会话对文件是只读的，不能写入文件。数据未被修改。', 'readonly')
       }
       try {
+        const inputPath = requiredText(params, 'path', '文件路径')
         const resolved = await resolvePath(
           workspaceDir,
           protectedPaths,
-          requiredText(params, 'path', '文件路径'),
+          inputPath,
           { allowRoot: false }
         )
+        await assertWritablePath(readOnlyPaths, resolved, inputPath)
         const content = textParam(params, 'content', { trim: false }) ?? ''
         const bytes = Buffer.byteLength(content, 'utf8')
         if (bytes > MAX_WRITE_BYTES) {
@@ -351,12 +373,14 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         return failureResult('当前会话对文件是只读的，不能编辑文件。数据未被修改。', 'readonly')
       }
       try {
+        const inputPath = requiredText(params, 'path', '文件路径')
         const resolved = await resolvePath(
           workspaceDir,
           protectedPaths,
-          requiredText(params, 'path', '文件路径'),
+          inputPath,
           { allowRoot: false }
         )
+        await assertWritablePath(readOnlyPaths, resolved, inputPath)
         const info = await stat(resolved)
         if (info.isDirectory()) {
           return failureResult('目标是目录，不能编辑。', 'is_directory')

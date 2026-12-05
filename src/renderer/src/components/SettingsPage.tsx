@@ -5,9 +5,10 @@ import type { ModelCatalogView, ModelSettingsView } from '@shared/model-settings
 import type { OrganizationSnapshot } from '@shared/organization'
 import type { GeneralSettingsView } from '@shared/general-settings'
 import { decodeModelRef, encodeModelRef, type KeyDraft } from '../lib/model-settings'
+import { SkillsSettings } from './SkillsSettings'
 import { VaultSettings } from './VaultSettings'
 
-type Category = 'general' | 'providers' | 'models' | 'vault' | 'apps'
+type Category = 'general' | 'providers' | 'models' | 'vault' | 'apps' | 'skills'
 type ProviderView = 'empty' | 'list' | 'add' | 'edit'
 
 interface AddForm {
@@ -443,15 +444,17 @@ export function SettingsPage({
       ? 'general'
       : category === 'vault'
         ? 'vault'
-        : category === 'apps'
-          ? 'apps'
-          : !modelReady
-            ? 'loading'
-            : category === 'models'
-              ? candidates.some((item) => item.available)
-                ? 'models'
-                : 'models-empty'
-              : `providers-${providerView}`
+        : category === 'skills'
+          ? 'skills'
+          : category === 'apps'
+            ? 'apps'
+            : !modelReady
+              ? 'loading'
+              : category === 'models'
+                ? candidates.some((item) => item.available)
+                  ? 'models'
+                  : 'models-empty'
+                : `providers-${providerView}`
 
   // 内置系统命令也是已安装的应用：展示、不可删除。
   const builtinApps = apps?.filter((app) => app.kind === 'builtin') ?? []
@@ -505,6 +508,15 @@ export function SettingsPage({
         >
           应用
         </button>
+        <button
+          type="button"
+          className={`settings-cat${category === 'skills' ? ' active' : ''}`}
+          aria-current={category === 'skills' ? 'page' : undefined}
+          data-settings-cat="skills"
+          onClick={() => switchCategory('skills')}
+        >
+          技能
+        </button>
         <div className="settings-nav-space" aria-hidden="true" />
       </nav>
 
@@ -522,6 +534,7 @@ export function SettingsPage({
           ) : null}
 
           {baseView === 'vault' ? <VaultSettings snapshot={snapshot} /> : null}
+          {baseView === 'skills' ? <SkillsSettings snapshot={snapshot} /> : null}
 
           {baseView === 'general' ? (
             <section className="settings-view" data-settings-view="general">

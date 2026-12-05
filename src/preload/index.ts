@@ -135,6 +135,41 @@ const api: RayaApi = {
         import('../shared/apps').AppAdminView[]
       >
   },
+  skills: {
+    list: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsList) as Promise<
+        import('../shared/skills').SkillListResult
+      >,
+    detail: (skillId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsDetail, skillId) as Promise<
+        import('../shared/skills').SkillDetail
+      >,
+    pickUpload: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsPickUpload) as Promise<string | null>,
+    inspectUpload: (sourceDir) =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsInspectUpload, sourceDir) as Promise<
+        import('../shared/skills').SkillUploadPreview
+      >,
+    upload: (sourceDir, overwrite) =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsUpload, sourceDir, overwrite) as Promise<
+        import('../shared/skills').SkillUploadResult
+      >,
+    refresh: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsRefresh) as Promise<
+        import('../shared/skills').SkillRefreshResult
+      >,
+    setVisibility: (skillId, botIds) =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsSetVisibility, skillId, botIds) as Promise<
+        import('../shared/skills').SkillVisibilityResult
+      >,
+    remove: (skillId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.skillsDelete, skillId) as Promise<
+        import('../shared/skills').SkillVisibilityResult
+      >,
+    openDirectory: async (skillId) => {
+      await ipcRenderer.invoke(IPC_CHANNELS.skillsOpenDirectory, skillId)
+    }
+  },
   vault: {
     list: () =>
       ipcRenderer.invoke(IPC_CHANNELS.vaultList) as Promise<

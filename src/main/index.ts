@@ -1,12 +1,18 @@
 import { dirname, join, resolve } from 'node:path'
-import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
+import { stat } from 'node:fs/promises'
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
+import type { OpenDialogOptions } from 'electron'
 import type { AppInfo } from '../shared/ipc'
 import type { SystemAction } from '../shared/organization'
 import type { ListWorkspaceInput, ReadWorkspaceFileInput } from '../shared/workspace'
 import { IPC_CHANNELS } from '../shared/ipc'
+import { parseSkillId } from '../shared/skills'
 import { VAULT_FILE_NAME } from '../shared/vault'
 import {
   requireModelOperation,
+  requireSkillBotIds,
+  requireSkillId,
+  requireSkillUploadPath,
   requireVaultCreateInput,
   requireVaultId,
   requireVaultUpdateInput
@@ -27,11 +33,15 @@ interface AppPaths {
   builtinAppsDir: string
   appBinDir: string
   databasePath: string
+  skillsDir: string
+  builtinSkillsDir: string
   vaultPath: string
 }
 
 let runtimeSupervisor: RuntimeSupervisor | null = null
 let vaultService: VaultService | null = null
+/** app ready 后解析一次；技能页的「打开目录」需要用户技能根路径。 */
+let appPaths: AppPaths | null = null
 
 /**
  * 路径必须在 app ready 之后再解析：早于 ready 时 `--user-data-dir` 还没生效，
@@ -57,6 +67,11 @@ function resolveAppPaths(): AppPaths {
     ),
     appBinDir: resolve(process.env.RAYA_APP_BIN_DIR ?? join(userDataDir, 'bin')),
     databasePath,
+    skillsDir: resolve(process.env.RAYA_SKILLS_DIR ?? join(userDataDir, 'skills')),
+    builtinSkillsDir: resolve(
+      process.env.RAYA_BUILTIN_SKILLS_DIR ??
+        join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'skills', 'builtin')
+    ),
     vaultPath
   }
 }
@@ -171,6 +186,35 @@ async function openExternalUrl(value: string): Promise<void> {
   await shell.openExternal(value)
 }
 
+/** 技能上传：只让用户选一个目录；复制与校验由 runtime 负责。 */
+async function pickSkillSourceDirectory(): Promise<string | null> {
+  const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const options: OpenDialogOptions = {
+    title: '选择技能文件夹',
+    properties: ['openDirectory']
+  }
+  const result = window
+    ? await dialog.showOpenDialog(window, options)
+    : await dialog.showOpenDialog(options)
+  if (result.canceled || result.filePaths.length === 0) return null
+  return result.filePaths[0]
+}
+
+/** 「打开目录」只对用户技能开放；内置技能不提供入口。 */
+async function openUserSkillDirectory(skillIdValue: unknown): Promise<void> {
+  const skillId = requireSkillId(skillIdValue)
+  const parsed = parseSkillId(skillId)
+  if (!parsed || parsed.source !== 'user') {
+    throw new Error('内置技能不提供打开目录。')
+  }
+  if (!appPaths) throw new Error('应用路径尚未初始化。')
+  const target = join(appPaths.skillsDir, parsed.dirName)
+  const info = await stat(target).catch(() => null)
+  if (!info?.isDirectory()) throw new Error('技能目录不存在或已被移除。')
+  const failure = await shell.openPath(target)
+  if (failure) throw new Error(`无法打开技能目录：${failure}`)
+}
+
 function requireString(value: unknown, name: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new Error(`${name}无效：需要一个非空字符串。`)
@@ -266,6 +310,34 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.appsList, () => requireSupervisor().listApps())
   ipcMain.handle(IPC_CHANNELS.appsDelete, (_event, appId: unknown) =>
     requireSupervisor().deleteApp(requireString(appId, '应用标识'))
+  )
+  ipcMain.handle(IPC_CHANNELS.skillsList, () => requireSupervisor().listSkills())
+  ipcMain.handle(IPC_CHANNELS.skillsDetail, (_event, skillId: unknown) =>
+    requireSupervisor().getSkillDetail(requireSkillId(skillId))
+  )
+  ipcMain.handle(IPC_CHANNELS.skillsPickUpload, () => pickSkillSourceDirectory())
+  ipcMain.handle(IPC_CHANNELS.skillsInspectUpload, (_event, sourceDir: unknown) =>
+    requireSupervisor().inspectSkillUpload(requireSkillUploadPath(sourceDir))
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.skillsUpload,
+    (_event, sourceDir: unknown, overwrite: unknown) =>
+      requireSupervisor().uploadSkill(
+        requireSkillUploadPath(sourceDir),
+        requireBoolean(overwrite, '覆盖开关')
+      )
+  )
+  ipcMain.handle(IPC_CHANNELS.skillsRefresh, () => requireSupervisor().refreshSkills())
+  ipcMain.handle(
+    IPC_CHANNELS.skillsSetVisibility,
+    (_event, skillId: unknown, botIds: unknown) =>
+      requireSupervisor().setSkillVisibility(requireSkillId(skillId), requireSkillBotIds(botIds))
+  )
+  ipcMain.handle(IPC_CHANNELS.skillsDelete, (_event, skillId: unknown) =>
+    requireSupervisor().deleteSkill(requireSkillId(skillId))
+  )
+  ipcMain.handle(IPC_CHANNELS.skillsOpenDirectory, (_event, skillId: unknown) =>
+    openUserSkillDirectory(skillId)
   )
   ipcMain.handle(IPC_CHANNELS.vaultList, () => requireVault().listView())
   ipcMain.handle(IPC_CHANNELS.vaultCreate, (_event, input: unknown) =>
@@ -392,6 +464,7 @@ void app.whenReady().then(async () => {
     return
   }
   const paths = resolveAppPaths()
+  appPaths = paths
   const vault = await VaultService.open(paths.vaultPath)
   vaultService = vault
   runtimeSupervisor = new RuntimeSupervisor(
@@ -401,6 +474,8 @@ void app.whenReady().then(async () => {
     paths.builtinAppsDir,
     paths.appBinDir,
     paths.databasePath,
+    paths.skillsDir,
+    paths.builtinSkillsDir,
     vault
   )
   console.log(

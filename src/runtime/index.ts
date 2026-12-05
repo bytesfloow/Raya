@@ -31,12 +31,14 @@ import {
   type RuntimeClosedMessage,
   type RuntimeReadyMessage,
   type SettingsAckMessage,
+  type SkillsAckMessage,
   type TaskAckMessage,
   type AppsAckMessage
 } from '../shared/runtime-protocol'
 import { SdkSessionBackend } from './chat/sdk-backend'
 import { openPrimaryStorage } from './storage/primary'
 import { ConversationManager } from './chat/manager'
+import { SkillService } from './skills/service'
 import {
   SystemActionService,
   type AppliedAction,
@@ -73,6 +75,10 @@ const builtinAppsRoot = resolve(
   process.env.RAYA_BUILTIN_APPS_DIR ?? join(process.cwd(), 'apps', 'builtin')
 )
 const appBinDir = resolve(process.env.RAYA_APP_BIN_DIR ?? join(workspaceRoot, 'bin'))
+const skillsRoot = resolve(process.env.RAYA_SKILLS_DIR ?? join(workspaceRoot, 'skills'))
+const builtinSkillsRoot = resolve(
+  process.env.RAYA_BUILTIN_SKILLS_DIR ?? join(process.cwd(), 'skills', 'builtin')
+)
 
 let repo: OrganizationRepository | null = null
 let actions: SystemActionService | null = null
@@ -80,6 +86,7 @@ let manager: ConversationManager | null = null
 let taskStore: TaskStoreService | null = null
 let modelSettings: ModelSettingsService | null = null
 let customApps: CustomAppService | null = null
+let skillService: SkillService | null = null
 let storageStatus: RuntimeReadyMessage['storageStatus'] = 'error'
 let storageMessage = 'SQLite 尚未初始化。'
 /** 存储打不开时的可读说明；有值时所有需要数据库的请求都直接把它报给界面。 */
@@ -256,6 +263,15 @@ function postAppsAck(
   post(message)
 }
 
+function postSkillsAck(
+  requestId: string,
+  ok: boolean,
+  payload: Omit<SkillsAckMessage, 'type' | 'requestId' | 'ok'> = {}
+): void {
+  const message: SkillsAckMessage = { type: 'skills-ack', requestId, ok, ...payload }
+  post(message)
+}
+
 async function bootstrap(): Promise<void> {
   // 只有显式内存模式才允许用内存库；否则打不开就如实报错，不假扮成功。
   const opened = await openPrimaryStorage(databasePath, { memory: explicitMemoryMode() })
@@ -318,6 +334,15 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   })
   activeRepo.syncBuiltinAppGrants()
   modelSettings = await ModelSettingsService.create(activeRepo, databasePath)
+  skillService = new SkillService({
+    repo: activeRepo,
+    userRoot: skillsRoot,
+    builtinRoot: builtinSkillsRoot
+  })
+  await skillService.initialize().catch((error: unknown) => {
+    // 技能目录出问题不应阻塞应用启动；设置页会显示具体错误。
+    console.error('[raya:skills] initialize failed', error)
+  })
   actions = new SystemActionService(
     activeRepo,
     () => emitSnapshot(),
@@ -343,7 +368,8 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     appBinDir,
     emitChat: postChatEvent,
     modelSettings,
-    customApps
+    customApps,
+    skills: skillService ?? undefined
   })
   startAcceptFixtures(actions)
 }
@@ -679,6 +705,109 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       } catch (error) {
         console.error('[raya:apps] delete app failed', error)
         postAppsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'skills-list': {
+      try {
+        if (!skillService) throw new Error('技能服务尚未初始化。')
+        const list = await skillService.list()
+        postSkillsAck(message.requestId, true, {
+          skills: list.skills,
+          builtinRootAvailable: list.builtinRootAvailable
+        })
+      } catch (error) {
+        console.error('[raya:skills] list failed', error)
+        postSkillsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'skills-detail': {
+      try {
+        if (!skillService) throw new Error('技能服务尚未初始化。')
+        const detail = await skillService.detail(message.skillId)
+        postSkillsAck(message.requestId, true, { detail })
+      } catch (error) {
+        console.error('[raya:skills] detail failed', error)
+        postSkillsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'skills-inspect-upload': {
+      try {
+        if (!skillService) throw new Error('技能服务尚未初始化。')
+        const preview = await skillService.inspectUpload(message.sourceDir)
+        postSkillsAck(message.requestId, true, { preview })
+      } catch (error) {
+        console.error('[raya:skills] inspect upload failed', error)
+        postSkillsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'skills-upload': {
+      try {
+        if (!skillService) throw new Error('技能服务尚未初始化。')
+        const upload = await skillService.upload(message.sourceDir, message.overwrite)
+        await manager?.rebuildSessionsForBots(
+          upload.affectedBotIds,
+          '技能已更新，会话已按新的技能目录重建。'
+        )
+        postSkillsAck(message.requestId, true, { upload })
+      } catch (error) {
+        console.error('[raya:skills] upload failed', error)
+        postSkillsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'skills-refresh': {
+      try {
+        if (!skillService) throw new Error('技能服务尚未初始化。')
+        const refresh = await skillService.refresh()
+        await manager?.rebuildSessionsForBots(
+          refresh.affectedBotIds,
+          '技能已刷新，会话已按新的技能目录重建。'
+        )
+        postSkillsAck(message.requestId, true, { refresh })
+      } catch (error) {
+        console.error('[raya:skills] refresh failed', error)
+        postSkillsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'skills-set-visibility': {
+      try {
+        if (!skillService) throw new Error('技能服务尚未初始化。')
+        const grants = await skillService.setVisibility(message.skillId, message.botIds)
+        await manager?.rebuildSessionsForBots(
+          grants.affectedBotIds,
+          '技能可见范围已变更，会话已按新的技能目录重建。'
+        )
+        postSkillsAck(message.requestId, true, { visibility: grants })
+      } catch (error) {
+        console.error('[raya:skills] set grants failed', error)
+        postSkillsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'skills-delete': {
+      try {
+        if (!skillService) throw new Error('技能服务尚未初始化。')
+        const grants = await skillService.delete(message.skillId)
+        await manager?.rebuildSessionsForBots(
+          grants.affectedBotIds,
+          '技能已删除，会话已按新的技能目录重建。'
+        )
+        postSkillsAck(message.requestId, true, { visibility: grants })
+      } catch (error) {
+        console.error('[raya:skills] delete failed', error)
+        postSkillsAck(message.requestId, false, { error: errorText(error) })
       }
       return
     }

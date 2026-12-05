@@ -23,6 +23,14 @@ import type {
   ModelSettingsView
 } from './model-settings'
 import type { AppAdminView } from './apps'
+import type {
+  SkillDetail,
+  SkillVisibilityResult,
+  SkillListResult,
+  SkillRefreshResult,
+  SkillUploadPreview,
+  SkillUploadResult
+} from './skills'
 import type { VaultCreateInput, VaultUpdateInput, VaultView } from './vault'
 
 export const IPC_CHANNELS = {
@@ -56,6 +64,15 @@ export const IPC_CHANNELS = {
   settingsCheckBlock: 'settings:check-block',
   appsList: 'apps:list',
   appsDelete: 'apps:delete',
+  skillsList: 'skills:list',
+  skillsDetail: 'skills:detail',
+  skillsPickUpload: 'skills:pick-upload',
+  skillsInspectUpload: 'skills:inspect-upload',
+  skillsUpload: 'skills:upload',
+  skillsRefresh: 'skills:refresh',
+  skillsSetVisibility: 'skills:set-visibility',
+  skillsDelete: 'skills:delete',
+  skillsOpenDirectory: 'skills:open-directory',
   vaultList: 'vault:list',
   vaultCreate: 'vault:create',
   vaultUpdate: 'vault:update',
@@ -155,6 +172,24 @@ export interface RayaApi {
     list: () => Promise<AppAdminView[]>
     /** 删除自定义应用；内置应用在服务层拒绝。 */
     delete: (appId: string) => Promise<AppAdminView[]>
+  }
+  skills: {
+    list: () => Promise<SkillListResult>
+    detail: (skillId: string) => Promise<SkillDetail>
+    /** 打开系统目录选择器；取消时返回 null。 */
+    pickUpload: () => Promise<string | null>
+    /** 只读解析选中的目录，返回名称、有效性与同名覆盖目标。 */
+    inspectUpload: (sourceDir: string) => Promise<SkillUploadPreview>
+    /** 复制到受管目录；overwrite 为 true 时替换同名用户技能并保留可见范围。 */
+    upload: (sourceDir: string, overwrite: boolean) => Promise<SkillUploadResult>
+    /** 重新扫描目录，清理失效可见关系并重建受影响会话。 */
+    refresh: () => Promise<SkillRefreshResult>
+    /** 替换某个技能的全部可见成员。 */
+    setVisibility: (skillId: string, botIds: string[]) => Promise<SkillVisibilityResult>
+    /** 删除用户技能并清除可见范围。 */
+    remove: (skillId: string) => Promise<SkillVisibilityResult>
+    /** 仅用户技能；在系统文件浏览器中定位到技能目录。 */
+    openDirectory: (skillId: string) => Promise<void>
   }
   vault: {
     /** 列出全部条目（设置页视图）；绝不返回密钥值。 */

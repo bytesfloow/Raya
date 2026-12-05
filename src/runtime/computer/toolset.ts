@@ -99,7 +99,8 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
   const computerTools = createComputerTools({
     workspaceDir,
     access,
-    protectedPaths: services.protectedPaths
+    protectedPaths: services.protectedPaths,
+    readOnlyPaths: services.readOnlyPaths
   })
   const shell = createShell(services, workspaceDir, identity)
   const readVault = createReadVaultTool(identity)

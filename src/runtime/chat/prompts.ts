@@ -7,7 +7,9 @@
  */
 import type { AppCatalogEntry } from '../../shared/apps'
 import type { BotRecord, OrganizationView, TaskRecord } from '../../shared/organization'
+import type { SkillPromptEntry } from '../../shared/skills'
 import { renderAppCatalog } from '../apps/catalog'
+import { renderSkillCatalog } from '../skills/catalog'
 
 /**
  * 两个角色共用的保险库规则。只写名称层面的事实：值不可见，引用方式固定。
@@ -33,7 +35,8 @@ export function buildChiefSystemPrompt(
   organization: OrganizationView,
   chief: BotRecord,
   tasks: TaskRecord[] = [],
-  apps: AppCatalogEntry[] = []
+  apps: AppCatalogEntry[] = [],
+  skills: SkillPromptEntry[] = []
 ): string {
   const openTasks = tasks.filter((task) => task.status !== 'archived')
   const taskLines =
@@ -70,6 +73,8 @@ ${taskLines}
 
 可用应用（以下都是普通 CLI 程序，需要时用 shell 按命令名调用）：
 ${renderAppCatalog(apps)}
+
+${renderSkillCatalog(skills)}
 
 ${VAULT_RULES}
 - 你的个人授权不会自动传给执行者；按团队授权的条目，团队成员会自动获得。任务需要密钥但执行者没有授权时，请用户给对应成员或整个团队授权；不要把密钥写进任务说明。
@@ -114,6 +119,7 @@ export interface TaskPromptInput {
   hasReportTool: boolean
   workspaceDir: string
   apps: AppCatalogEntry[]
+  skills?: SkillPromptEntry[]
 }
 
 export function buildTaskSystemPrompt(input: TaskPromptInput): string {
@@ -150,6 +156,8 @@ ${memberLines(organization)}
 
 可用应用（以下都是普通 CLI 程序，需要时用 shell 按命令名调用）：
 ${renderAppCatalog(input.apps)}
+
+${renderSkillCatalog(input.skills ?? [])}
 
 ${VAULT_RULES}
 - 派发者的个人授权不会自动传给你；只有按团队授权的条目你才自动可用。本任务需要但你没有授权时，如实说明缺少哪个条目，请派发者转告用户去「设置 → 保险库」授权；不要要求把密钥写进任务说明。

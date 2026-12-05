@@ -99,6 +99,8 @@ export interface AgentServices {
   appBinDir?: string
   /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件、内置应用目录。 */
   protectedPaths?: string[]
+  /** 可读但不可写的路径：内置 / 用户技能目录。 */
+  readOnlyPaths?: string[]
   /** 执行命令前把新建 / 删除的应用同步成命令入口。 */
   syncApps?: () => Promise<void>
 }

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -40,6 +40,22 @@ function migrate(db: DatabaseSync, databasePath: string): void {
 function applyAdditiveMigrations(db: DatabaseSync): void {
   // 工具调用记录：重启后历史对话里仍能看到当时做了什么。
   addColumnIfMissing(db, 'conversation_messages', 'tools_json', 'tools_json TEXT')
+  // 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。
+  createSkillGrantsTable(db)
+}
+
+function createSkillGrantsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS skill_grants (
+      skill_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (skill_id, bot_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_skill_grants_skill ON skill_grants(skill_id);
+    CREATE INDEX IF NOT EXISTS ix_skill_grants_bot ON skill_grants(bot_id);
+  `)
 }
 
 function addColumnIfMissing(
@@ -227,6 +243,17 @@ function createSchema(db: DatabaseSync): void {
 
       CREATE INDEX IF NOT EXISTS ix_app_registrations_bot
         ON app_registrations(bot_id, status);
+
+      -- 技能可见关系：技能内容在磁盘上，这里只存「哪个 bot 能看到哪个技能」。
+      CREATE TABLE IF NOT EXISTS skill_grants (
+        skill_id TEXT NOT NULL,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (skill_id, bot_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS ix_skill_grants_skill ON skill_grants(skill_id);
+      CREATE INDEX IF NOT EXISTS ix_skill_grants_bot ON skill_grants(bot_id);
     `)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
     db.exec('COMMIT;')

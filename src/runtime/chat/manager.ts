@@ -47,6 +47,8 @@ import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
 import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
 import type { ArchiveResult, TaskStoreService } from '../tasks/store'
 import type { ModelSettingsService } from '../settings/model-settings'
+import type { SkillService } from '../skills/service'
+import type { SkillPromptEntry } from '../../shared/skills'
 import { VAULT_FILE_NAME } from '../../shared/vault'
 import { ChatDebugSnapshotStore } from './debug-snapshots'
 
@@ -60,6 +62,7 @@ interface ConversationManagerOptions {
   emitChat: (event: ChatEvent) => void
   modelSettings?: ModelSettingsService
   customApps?: CustomAppService
+  skills?: SkillService
 }
 
 function defaultTitle(instructions: string): string {
@@ -143,6 +146,7 @@ export class ConversationManager {
   private readonly emitChat: (event: ChatEvent) => void
   private readonly modelSettings?: ModelSettingsService
   private readonly customApps?: CustomAppService
+  private readonly skills?: SkillService
   private readonly services = new Map<string, ConversationService>()
   private readonly creating = new Map<string, Promise<ConversationService>>()
   private readonly appCatalog: AppCatalogService
@@ -160,6 +164,7 @@ export class ConversationManager {
     this.emitChat = options.emitChat
     this.modelSettings = options.modelSettings
     this.customApps = options.customApps
+    this.skills = options.skills
     this.appCatalog = new AppCatalogService(this.repo, this.customApps)
     this.debugSnapshots = new ChatDebugSnapshotStore(this.repo)
   }
@@ -643,6 +648,9 @@ export class ConversationManager {
       customApps: this.customApps,
       appBinDir: this.appBinDir,
       protectedPaths: this.protectedPaths(),
+      readOnlyPaths: this.skills
+        ? [this.skills.builtinRoot, this.skills.userRoot]
+        : undefined,
       syncApps: this.customApps ? () => this.syncApps() : undefined
     }
   }
@@ -694,6 +702,20 @@ export class ConversationManager {
     // 工具名白名单直接取装配结果：自定义应用工具也必须在白名单里才会挂上会话。
     const toolNames = (tools as Array<{ name: string }>).map((tool) => tool.name)
     return { tools, toolNames }
+  }
+
+  /**
+   * 技能目录损坏不应阻断聊天：读取失败时记录日志并按「没有技能」继续。
+   * 设置页仍然会显示具体错误。
+   */
+  private async skillsForBot(botId: string): Promise<SkillPromptEntry[]> {
+    if (!this.skills) return []
+    try {
+      return await this.skills.listForBot(botId)
+    } catch (error) {
+      console.error(`[raya:skills] list for bot failed bot=${botId}`, error)
+      return []
+    }
   }
 
   /* ------------------------------- 工具入口 ------------------------------- */
@@ -1221,6 +1243,7 @@ export class ConversationManager {
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'main', null)
       const apps = this.appCatalog.listForBot(mainBot.id)
+      const skills = await this.skillsForBot(mainBot.id)
       // 系统现状随提示词一起注入：省掉一轮「先查再答」，也避免它按旧记忆回答。
       const overview = renderMainBotOverview({
         repo: this.repo,
@@ -1250,7 +1273,7 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: buildMainBotSystemPrompt(apps, this.customApps?.userRoot, overview),
+        systemPrompt: buildMainBotSystemPrompt(apps, this.customApps?.userRoot, overview, skills),
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,
@@ -1292,6 +1315,7 @@ export class ConversationManager {
     await mkdir(sessionDir, { recursive: true })
     const persisted = this.bindDurableConversation(conversationId, 'chief', organization.id)
     const apps = this.appCatalog.listForBot(chief.id)
+    const skills = await this.skillsForBot(chief.id)
     const role = agentRoleForBot(chief)
     const identity: AgentIdentity = {
       botId: chief.id,
@@ -1315,7 +1339,7 @@ export class ConversationManager {
       subjectTitle: chief.title,
       organizationId: organization.id,
       workspaceDir,
-      systemPrompt: buildChiefSystemPrompt(organization, chief, tasks, apps),
+      systemPrompt: buildChiefSystemPrompt(organization, chief, tasks, apps, skills),
       backend: this.backend,
       emit: this.emitChat,
       customTools: tools,
@@ -1401,6 +1425,7 @@ export class ConversationManager {
     await mkdir(sessionDir, { recursive: true })
 
     const apps = this.appCatalog.listForBot(executor.id)
+    const skills = await this.skillsForBot(executor.id)
     const role = agentRoleForBot(executor)
     const identity: AgentIdentity = {
       botId: executor.id,
@@ -1425,7 +1450,8 @@ export class ConversationManager {
       dispatcherName: task.dispatcherName,
       hasReportTool: task.dispatcherKind === 'bot',
       workspaceDir,
-      apps
+      apps,
+      skills
     })
 
     const service = new ConversationService({

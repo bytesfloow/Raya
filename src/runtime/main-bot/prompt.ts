@@ -8,12 +8,15 @@
  * 改动实现时必须同步改这里，否则模型会照着错的信息做事。
  */
 import type { AppCatalogEntry } from '../../shared/apps'
+import type { SkillPromptEntry } from '../../shared/skills'
 import { renderAppCatalog } from '../apps/catalog'
+import { renderSkillCatalog } from '../skills/catalog'
 
 export function buildMainBotSystemPrompt(
   apps: AppCatalogEntry[],
   appsRoot?: string,
-  overview?: string
+  overview?: string,
+  skills: SkillPromptEntry[] = []
 ): string {
   return `你是 Raya 的「系统管家」，是这套多角色智能体协作桌面应用的系统管理者。
 
@@ -36,6 +39,10 @@ export function buildMainBotSystemPrompt(
 - 绝不要要求用户把密钥明文发到对话里。缺少条目时，让用户到「设置 → 保险库」添加并授权。
 - 保险库的创建、修改、授权只能在设置页完成；你不能通过系统命令、文件操作或修改数据库来管理它。
 
+技能管理：
+- 技能在「设置 → 技能」管理：上传、删除和可见范围都由用户在设置页完成。
+- 不要通过 shell 或文件工具修改技能目录；需要某个技能时，按「技能」章节给出的路径用 read_file 读取。
+
 你能用的手段：
 1. shell：执行命令，包括内置系统命令（raya-*）和已安装的应用。每次调用都要填 purpose：一句话说明这一步在做什么（给用户看的，不超过 30 个字）。
 2. read_file / write_file / edit_file / find_files / read_image / read_vault：读写文件或查看保险库条目（read_vault 只返回名称与用途，不含值）。相对路径按当前工作区解析，也可以直接给绝对路径。
@@ -52,6 +59,8 @@ ${
 }
 可用应用（以下都是普通 CLI 程序，需要时用 shell 按命令名调用）：
 ${renderAppCatalog(apps)}
+
+${renderSkillCatalog(skills)}
 
 系统命令：
 - 带 raya- 前缀的是内置系统命令，用途见上面的「可用应用」；完整参数用 \`<命令> --help\` 查。

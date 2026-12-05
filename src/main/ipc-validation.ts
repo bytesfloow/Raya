@@ -1,4 +1,6 @@
+import { isAbsolute } from 'node:path'
 import type { ModelSettingsOperation } from '../shared/model-settings'
+import { parseSkillId } from '../shared/skills'
 import type {
   VaultCreateInput,
   VaultGrant,
@@ -102,4 +104,34 @@ export function requireVaultUpdateInput(value: unknown): VaultUpdateInput {
 export function requireVaultId(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error('保险库条目标识无效。')
   return value.trim()
+}
+
+/* --------------------------------- 技能 --------------------------------- */
+
+export function requireSkillId(value: unknown): string {
+  if (typeof value !== 'string' || !parseSkillId(value.trim())) {
+    throw new Error('技能标识无效。')
+  }
+  return value.trim()
+}
+
+/** 上传源目录：主进程只检查结构；是否真实存在、是否在受管目录内由 runtime 裁决。 */
+export function requireSkillUploadPath(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('技能目录无效。')
+  const source = value.trim()
+  if (!isAbsolute(source)) throw new Error('技能目录必须是绝对路径。')
+  return source
+}
+
+export function requireSkillBotIds(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('技能可见对象无效。')
+  const ids = Array.from(
+    new Set(
+      value
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+    )
+  )
+  if (ids.length > 500) throw new Error('一次最多选择 500 个可见对象。')
+  return ids
 }

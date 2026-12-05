@@ -27,15 +27,24 @@ import type {
 import type { AppAdminView, DeleteAppResult } from './apps'
 import type { GeneralSettingsView } from './general-settings'
 import type { ChatDebugSnapshot } from './debug'
+import type {
+  SkillDetail,
+  SkillVisibilityResult,
+  SkillRefreshResult,
+  SkillSummary,
+  SkillUploadPreview,
+  SkillUploadResult
+} from './skills'
 import type { VaultAgentEntry } from './vault'
 
 /**
  * 10：用户只能与团队 Chief 对话，移除用户–成员直达任务（task-start / archive / delete）；
  * 执行者的任务会话只保留只读查看。
  * 11：新增保险库解析 / 列表请求。
+ * 12：新增技能管理请求。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 12
+export const RUNTIME_PROTOCOL_VERSION = 13
 
 export interface PingRequest {
   type: 'ping'
@@ -211,6 +220,66 @@ export interface AppsDeleteRequest {
   appId: string
 }
 
+/* ------------------------------- 技能管理 ------------------------------- */
+
+export interface SkillsListRequest {
+  type: 'skills-list'
+  requestId: string
+}
+
+export interface SkillsDetailRequest {
+  type: 'skills-detail'
+  requestId: string
+  skillId: string
+}
+
+/** 上传前只读解析：只读源目录，不复制、不落库。 */
+export interface SkillsInspectUploadRequest {
+  type: 'skills-inspect-upload'
+  requestId: string
+  sourceDir: string
+}
+
+export interface SkillsUploadRequest {
+  type: 'skills-upload'
+  requestId: string
+  sourceDir: string
+  overwrite: boolean
+}
+
+export interface SkillsRefreshRequest {
+  type: 'skills-refresh'
+  requestId: string
+}
+
+export interface SkillsSetVisibilityRequest {
+  type: 'skills-set-visibility'
+  requestId: string
+  skillId: string
+  botIds: string[]
+}
+
+export interface SkillsDeleteRequest {
+  type: 'skills-delete'
+  requestId: string
+  skillId: string
+}
+
+/** 对 skills-* 请求的统一应答。 */
+export interface SkillsAckMessage {
+  type: 'skills-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  skills?: SkillSummary[]
+  builtinRootAvailable?: boolean
+  detail?: SkillDetail
+  preview?: SkillUploadPreview
+  upload?: SkillUploadResult
+  refresh?: SkillRefreshResult
+  visibility?: SkillVisibilityResult
+}
+
 /** 保险库：runtime 只报条目名，主进程校验授权并返回本次要用的值。 */
 export interface VaultListRequest {
   type: 'vault-list'
@@ -288,6 +357,13 @@ export type MainToRuntimeMessage =
   | SettingsCheckBlockRequest
   | AppsListRequest
   | AppsDeleteRequest
+  | SkillsListRequest
+  | SkillsDetailRequest
+  | SkillsInspectUploadRequest
+  | SkillsUploadRequest
+  | SkillsRefreshRequest
+  | SkillsSetVisibilityRequest
+  | SkillsDeleteRequest
   | VaultAckMessage
   | RuntimeCloseRequest
   | SettingsCryptoResponse
@@ -410,6 +486,7 @@ export type RuntimeToMainMessage =
   | TaskAckMessage
   | SettingsAckMessage
   | AppsAckMessage
+  | SkillsAckMessage
   | VaultListRequest
   | VaultResolveRequest
   | SettingsEncryptRequest

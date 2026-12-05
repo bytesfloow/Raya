@@ -17,10 +17,11 @@ import * as appState from './app-state-store'
 import * as apps from './app-store'
 import * as conversations from './conversation-store'
 import * as orgs from './organization-store'
+import * as skills from './skill-store'
 import * as tasks from './task-store'
 import type {
   CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
-  PersistenceOpenResult, SnapshotBase, TaskRecordPatch, UpsertConversationInput
+  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, UpsertConversationInput
 } from './repository'
 import type { ConversationRecord } from './rows'
 import { initializeDatabase } from './schema'
@@ -30,7 +31,7 @@ export { DRIVER } from './db'
 export { nowIso } from './db'
 export type {
   CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
-  PersistenceOpenResult, SnapshotBase, TaskRecordPatch, UpsertConversationInput
+  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, UpsertConversationInput
 } from './repository'
 export type { ConversationRecord }
 
@@ -294,6 +295,29 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     const db = this.conn
     transaction(db, () => apps.deleteAppRecord(db, appId))
     this.touchRevision()
+  }
+
+  /* ------------------------------ 技能授权 ------------------------------ */
+
+  listSkillGrants(): SkillGrantRecord[] { return skills.listSkillGrants(this.conn) }
+
+  setSkillGrants(skillId: string, botIds: Iterable<string>): { added: string[]; removed: string[] } {
+    const db = this.conn
+    const result = transaction(db, () => skills.setSkillGrants(db, skillId, botIds))
+    if (result.added.length > 0 || result.removed.length > 0) this.touchRevision()
+    return result
+  }
+
+  deleteSkillGrants(skillId: string): string[] {
+    const db = this.conn
+    const affected = transaction(db, () => skills.deleteSkillGrants(db, skillId))
+    if (affected.length > 0) this.touchRevision()
+    return affected
+  }
+
+  pruneSkillGrants(existingSkillIds: Iterable<string>): string[] {
+    const db = this.conn
+    return transaction(db, () => skills.pruneSkillGrants(db, existingSkillIds))
   }
 
   /** 每次取连接都重新检查：close() 之后 db 为 null，绝不缓存 prepare 语句。 */

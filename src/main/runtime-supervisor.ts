@@ -25,6 +25,14 @@ import type {
   ModelSettingsView
 } from '../shared/model-settings'
 import type { AppAdminView } from '../shared/apps'
+import type {
+  SkillDetail,
+  SkillVisibilityResult,
+  SkillListResult,
+  SkillRefreshResult,
+  SkillUploadPreview,
+  SkillUploadResult
+} from '../shared/skills'
 import { writeStderr, writeStdout } from './stdio-guard'
 import {
   RUNTIME_PROTOCOL_VERSION,
@@ -42,6 +50,7 @@ import {
   type RuntimeReadyMessage,
   type RuntimeToMainMessage,
   type SettingsAckMessage,
+  type SkillsAckMessage,
   type TaskAckMessage,
   type VaultAckMessage
 } from '../shared/runtime-protocol'
@@ -106,6 +115,8 @@ export class RuntimeSupervisor {
     private readonly builtinAppsDir: string,
     private readonly appBinDir: string,
     private readonly databasePath: string,
+    private readonly skillsDir: string,
+    private readonly builtinSkillsDir: string,
     private readonly vault: VaultService
   ) {}
 
@@ -155,6 +166,8 @@ export class RuntimeSupervisor {
         RAYA_BUILTIN_APPS_DIR: this.builtinAppsDir,
         RAYA_APP_BIN_DIR: this.appBinDir,
         RAYA_DB_PATH: this.databasePath,
+        RAYA_SKILLS_DIR: this.skillsDir,
+        RAYA_BUILTIN_SKILLS_DIR: this.builtinSkillsDir,
         RAYA_APP_VAULT_PATH: this.vault.getPath()
       }
     })
@@ -497,6 +510,82 @@ export class RuntimeSupervisor {
     return ack.apps.map((app) => ({ ...app }))
   }
 
+  /* ------------------------------- 技能管理 ------------------------------- */
+
+  async listSkills(): Promise<SkillListResult> {
+    const ack = await this.request<SkillsAckMessage>(
+      { type: 'skills-list', requestId: randomUUID() },
+      '列出技能',
+      ARCHIVE_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok) throw new Error(ack.error ?? '列出技能失败。')
+    return {
+      skills: ack.skills ?? [],
+      builtinRootAvailable: ack.builtinRootAvailable !== false
+    }
+  }
+
+  async getSkillDetail(skillId: string): Promise<SkillDetail> {
+    const ack = await this.request<SkillsAckMessage>(
+      { type: 'skills-detail', requestId: randomUUID(), skillId },
+      '读取技能详情',
+      ARCHIVE_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.detail) throw new Error(ack.error ?? '读取技能详情失败。')
+    return ack.detail
+  }
+
+  /** 上传前解析源目录；不复制、不落库。 */
+  async inspectSkillUpload(sourceDir: string): Promise<SkillUploadPreview> {
+    const ack = await this.request<SkillsAckMessage>(
+      { type: 'skills-inspect-upload', requestId: randomUUID(), sourceDir },
+      '检查技能目录',
+      ARCHIVE_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.preview) throw new Error(ack.error ?? '检查技能目录失败。')
+    return ack.preview
+  }
+
+  async uploadSkill(sourceDir: string, overwrite: boolean): Promise<SkillUploadResult> {
+    const ack = await this.request<SkillsAckMessage>(
+      { type: 'skills-upload', requestId: randomUUID(), sourceDir, overwrite },
+      '导入技能',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.upload) throw new Error(ack.error ?? '导入技能失败。')
+    return ack.upload
+  }
+
+  async refreshSkills(): Promise<SkillRefreshResult> {
+    const ack = await this.request<SkillsAckMessage>(
+      { type: 'skills-refresh', requestId: randomUUID() },
+      '刷新技能',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.refresh) throw new Error(ack.error ?? '刷新技能失败。')
+    return ack.refresh
+  }
+
+  async setSkillVisibility(skillId: string, botIds: string[]): Promise<SkillVisibilityResult> {
+    const ack = await this.request<SkillsAckMessage>(
+      { type: 'skills-set-visibility', requestId: randomUUID(), skillId, botIds },
+      '更新技能可见范围',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.visibility) throw new Error(ack.error ?? '更新技能可见范围失败。')
+    return ack.visibility
+  }
+
+  async deleteSkill(skillId: string): Promise<SkillVisibilityResult> {
+    const ack = await this.request<SkillsAckMessage>(
+      { type: 'skills-delete', requestId: randomUUID(), skillId },
+      '删除技能',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.visibility) throw new Error(ack.error ?? '删除技能失败。')
+    return ack.visibility
+  }
+
   async getArchive(archiveId: string): Promise<ArchiveDetail> {
     const ack = await this.request<TaskAckMessage>(
       { type: 'task-get-archive', requestId: randomUUID(), archiveId },
@@ -716,6 +805,9 @@ export class RuntimeSupervisor {
         this.resolveRequest(message.requestId, message)
         return
       case 'apps-ack':
+        this.resolveRequest(message.requestId, message)
+        return
+      case 'skills-ack':
         this.resolveRequest(message.requestId, message)
         return
       case 'vault-list':
