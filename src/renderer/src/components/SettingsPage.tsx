@@ -54,7 +54,7 @@ function summaryOf(names: string[]): string {
   return `已预选 ${names.length} 个模型：${names.slice(0, 2).join('、')} 等`
 }
 
-/** 自定义应用的中性缩写头像：中文取首字，英文取前两个字母。 */
+/** 自定义工具包的中性缩写头像：中文取首字，英文取前两个字母。 */
 function appInitials(name: string): string {
   const trimmed = name.trim()
   if (!trimmed) return 'AP'
@@ -79,7 +79,7 @@ function displayBlockText(text: string): string {
 
 /** 删除确认里的开通对象说明：团队名 + bot 名，不包含任何密钥。 */
 function grantSummary(grants: AppGrantView[]): string {
-  if (!grants.length) return '当前没有已开通的 bot，这个应用仍会从系统中移除。'
+  if (!grants.length) return '当前没有已开通的 bot，这个工具包仍会从系统中移除。'
   const parts = grants.map(
     (grant) => `「${grant.organizationName ?? '系统'}」的${grant.botName}`
   )
@@ -132,7 +132,7 @@ export function SettingsPage({
     if (category !== 'apps') return
     const api = window.raya?.apps
     if (!api) {
-      setAppsError('未检测到应用列表桥接，无法读取应用。')
+      setAppsError('未检测到工具包列表接口，无法读取工具包。')
       return
     }
     let active = true
@@ -405,7 +405,7 @@ export function SettingsPage({
     if (!target || deleteAppBusy) return
     const api = window.raya?.apps
     if (!api) {
-      setDeleteAppError('未检测到应用列表桥接，无法删除应用。')
+      setDeleteAppError('未检测到工具包列表接口，无法删除工具包。')
       return
     }
     setDeleteAppBusy(true)
@@ -456,7 +456,7 @@ export function SettingsPage({
                   : 'models-empty'
                 : `providers-${providerView}`
 
-  // 内置系统命令也是已安装的应用：展示、不可删除。
+  // 内置系统命令也是已安装的工具包：展示、不可删除。
   const builtinApps = apps?.filter((app) => app.kind === 'builtin') ?? []
   const customApps = apps?.filter((app) => app.kind !== 'builtin') ?? []
 
@@ -506,7 +506,7 @@ export function SettingsPage({
           data-settings-cat="apps"
           onClick={() => switchCategory('apps')}
         >
-          应用
+          工具包
         </button>
         <button
           type="button"
@@ -598,7 +598,7 @@ export function SettingsPage({
               <div className="settings-inner empty-state">
                 <h2>还没有绑定供应商</h2>
                 <p className="settings-lead">
-                  先绑定要用的服务商，填写密钥，再勾选准备在应用里使用的模型。之后就可以在「模型」里设置默认和按 bot 覆盖。
+                  先绑定要用的服务商，填写密钥，再勾选准备在 Raya 里使用的模型。之后就可以在「模型」里设置默认和按 bot 覆盖。
                 </p>
                 <p className="settings-hint">
                   没有绑定时，对话沿用本机已有的模型凭据，所以不绑定也能聊天；绑定之后才由 Raya 管理密钥与模型分配。
@@ -869,9 +869,9 @@ export function SettingsPage({
           {baseView === 'apps' ? (
             <section className="settings-view" data-settings-view="apps">
               <div className="settings-inner">
-                <h2>应用</h2>
+                <h2>工具包</h2>
                 <p className="settings-lead">
-                  这里列出已经装到系统里的应用，系统内置的命令应用不可删除。要新增应用，请和系统管家对话，让它把命令程序写进应用目录；出现合法清单后会自动出现在这里。设置里不提供创建入口。
+                  这里列出已经装到系统里的工具包，系统内置的工具包不可删除。要新增工具包，请和系统管家对话，让它把命令程序写进工具包目录；出现合法清单后会自动出现在这里。设置里不提供创建入口。
                 </p>
                 {appsError ? (
                   <p className="settings-error" role="status" data-apps-error>
@@ -880,12 +880,12 @@ export function SettingsPage({
                 ) : null}
                 {appsLoading && !apps ? (
                   <p className="settings-hint" data-apps-loading>
-                    正在读取应用…
+                    正在读取工具包…
                   </p>
                 ) : null}
                 {!appsLoading && apps && apps.length === 0 ? (
                   <p className="settings-hint" data-apps-empty>
-                    还没有安装任何应用。
+                    还没有安装任何工具包。
                   </p>
                 ) : null}
                 <div className="app-list" data-apps-list>
@@ -976,7 +976,7 @@ export function SettingsPage({
                 <div className="set-section">
                   <h3>默认模型</h3>
                   <label className="set-field">
-                    <span>应用默认</span>
+                    <span>全局默认</span>
                     <select
                       data-settings-default
                       value={
@@ -1186,7 +1186,7 @@ export function SettingsPage({
           >
             <h2>删除「{deleteAppTarget.name}」？</h2>
             <p className="lead">
-              删除后，这个应用将从系统中移除，并取消它已开通给各个 bot 的授权。
+              删除后，这个工具包将从系统中移除，并取消它已开通给各个 bot 的授权。
               {grantSummary(deleteAppTarget.activeGrants)}此操作无法恢复。
             </p>
             {deleteAppError ? (

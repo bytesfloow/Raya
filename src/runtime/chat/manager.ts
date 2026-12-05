@@ -58,6 +58,8 @@ interface ConversationManagerOptions {
   backend: SessionBackend
   workspaceRoot: string
   appBinDir: string
+  /** 运行时 RPC 命名管道；系统管家会话的 shell 会用到。 */
+  rpcPipe?: string
   tasks: TaskStoreService
   emitChat: (event: ChatEvent) => void
   modelSettings?: ModelSettingsService
@@ -102,7 +104,7 @@ function rebuildReasonFor(action: SystemAction): string {
   switch (action.kind) {
     case 'grant_app':
     case 'revoke_app':
-      return '应用开通关系已变更，会话已按新的应用目录重建。'
+      return '工具包开通关系已变更，会话已按新的工具包目录重建。'
     default:
       return '团队编制或角色已变更，会话已按新角色重建。'
   }
@@ -142,6 +144,7 @@ export class ConversationManager {
   private readonly backend: SessionBackend
   private readonly workspaceRoot: string
   private readonly appBinDir: string
+  private readonly rpcPipe?: string
   private readonly tasks: TaskStoreService
   private readonly emitChat: (event: ChatEvent) => void
   private readonly modelSettings?: ModelSettingsService
@@ -160,6 +163,7 @@ export class ConversationManager {
     this.backend = options.backend
     this.workspaceRoot = options.workspaceRoot
     this.appBinDir = options.appBinDir
+    this.rpcPipe = options.rpcPipe
     this.tasks = options.tasks
     this.emitChat = options.emitChat
     this.modelSettings = options.modelSettings
@@ -186,7 +190,7 @@ export class ConversationManager {
     this.assertDebugSnapshotAccess(conversationId)
     const snapshot = this.debugSnapshots.get(conversationId)
     if (!snapshot || snapshot.apps) return snapshot
-    // 早期快照还没有 apps 字段：按当前 bot 的应用目录补齐，避免调试页显示为空。
+    // 早期快照还没有 apps 字段：按当前 bot 的工具包目录补齐，避免调试页显示为空。
     const botId = this.botIdForConversation(conversationId)
     if (!botId) return snapshot
     return { ...snapshot, apps: this.appCatalog.listForBot(botId) }
@@ -347,7 +351,7 @@ export class ConversationManager {
    * 拿到新工具 / 新角色的 botId。空集表示与任何 bot 的工具、角色都无关。
    *
    * 两类来源：
-   * - 应用开通 → 提示词里的应用目录变了；
+   * - 工具包开通 → 提示词里的工具包目录变了；
    * - 团队与成员结构 → 谁是 Chief、谁属于哪个团队变了（角色与名册）。
    *
    * 不要把这里改回 kind 白名单：新增 action kind 时，先问「它改谁的角色或工具集」，
@@ -372,7 +376,7 @@ export class ConversationManager {
     switch (action.kind) {
       case 'grant_app':
       case 'revoke_app':
-        // 提示词里的应用目录变化：只有被开通 / 取消的那一个 bot。
+        // 提示词里的工具包目录变化：只有被开通 / 取消的那一个 bot。
         affected.add(action.input.botId)
         return affected
       case 'create_bot':
@@ -647,6 +651,7 @@ export class ConversationManager {
       tasks: this,
       customApps: this.customApps,
       appBinDir: this.appBinDir,
+      rpcPipe: this.rpcPipe,
       protectedPaths: this.protectedPaths(),
       readOnlyPaths: this.skills
         ? [this.skills.builtinRoot, this.skills.userRoot]
@@ -655,7 +660,7 @@ export class ConversationManager {
     }
   }
 
-  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件与内置应用目录。 */
+  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件与内置工具包目录。 */
   private protectedPaths(): string[] {
     const databasePath = this.repo.databasePath
     const dataDir = dirname(databasePath)
@@ -673,7 +678,7 @@ export class ConversationManager {
     return paths
   }
 
-  /** 扫描应用目录并重建命令入口；新建的应用下一次 shell 调用即可用。 */
+  /** 扫描工具包目录并重建命令入口；新建的工具包下一次 shell 调用即可用。 */
   private async syncApps(): Promise<void> {
     if (!this.customApps) return
     try {
@@ -681,7 +686,7 @@ export class ConversationManager {
       this.repo.syncBuiltinAppGrants()
     } catch (error) {
       console.warn(
-        `[raya:apps] 同步应用目录失败：${error instanceof Error ? error.message : String(error)}`
+        `[raya:toolkits] 同步工具包目录失败：${error instanceof Error ? error.message : String(error)}`
       )
     }
   }
@@ -699,7 +704,7 @@ export class ConversationManager {
       services: this.toolServices(),
       identity
     })
-    // 工具名白名单直接取装配结果：自定义应用工具也必须在白名单里才会挂上会话。
+    // 工具名白名单直接取装配结果：自定义工具包工具也必须在白名单里才会挂上会话。
     const toolNames = (tools as Array<{ name: string }>).map((tool) => tool.name)
     return { tools, toolNames }
   }
@@ -1249,7 +1254,7 @@ export class ConversationManager {
         repo: this.repo,
         modelSettings: this.modelSettings
       })
-      // 系统管家是单体：不派发任务，系统级变更走系统 CLI（raya-*）。
+      // 系统管家是单体：不派发任务，系统级操作走 raya CLI。
       const role = agentRoleForBot(mainBot)
       const identity: AgentIdentity = {
         botId: mainBot.id,

@@ -1,5 +1,5 @@
 /**
- * 自定义应用 manifest `parameters` 声明与 argv 契约验收。
+ * 自定义工具包 manifest `parameters` 声明与 argv 契约验收。
  *
  * 不启动 Electron、不读 AppData：只调用 normalizeManifest /
  * buildArgsFromParameters / manifestHashOf 这几个纯函数。
@@ -310,7 +310,7 @@ async function main(): Promise<void> {
 
   /* --------------------------- argv 非法输入 --------------------------- */
 
-  expectArgsRejected('argv-reject-unknown-key', manifest, { country: 'cn' }, '没有在应用清单里声明')
+  expectArgsRejected('argv-reject-unknown-key', manifest, { country: 'cn' }, '没有在工具包清单里声明')
   expectArgsRejected('argv-reject-string-for-number', manifest, { days: '3' }, '期望 number')
   expectArgsRejected('argv-reject-number-for-boolean', manifest, { verbose: 1 }, '期望 boolean')
   expectArgsRejected('argv-reject-string-for-array', manifest, { tags: 'a' }, '期望 string 数组')

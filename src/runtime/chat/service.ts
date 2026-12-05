@@ -84,9 +84,9 @@ export interface ConversationServiceOptions {
   model?: unknown
   /** 叠加 Raya 密钥后的 PI 模型运行时。 */
   modelRuntime?: unknown
-  /** 从持久化恢复的最后一轮调试快照时间；用于应用重启后立即显示按钮。 */
+  /** 从持久化恢复的最后一轮调试快照时间；用于 Raya 重启后立即显示按钮。 */
   initialDebugSnapshotAt?: string | null
-  /** 当前会话装配时该 bot 已启用的应用；写入调试快照。 */
+  /** 当前会话装配时该 bot 已启用的工具包；写入调试快照。 */
   debugApps?: AppCatalogEntry[]
   /** 每轮开始时保存调试快照；返回 true 表示已持久化。 */
   onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
@@ -275,7 +275,7 @@ export class ConversationService {
           modelRuntime: this.modelRuntime
         })
 
-        // 创建期间用户开始了新对话 / 关闭了应用：丢弃刚建好的会话。
+        // 创建期间用户开始了新对话 / 关闭了 Raya：丢弃刚建好的会话。
         if (this.closed || epoch !== this.epoch) {
           await handle.close()
           return
@@ -461,7 +461,7 @@ export class ConversationService {
     }
   }
 
-  /** 应用退出 / 会话彻底关闭。 */
+  /** Raya 退出 / 会话彻底关闭。 */
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true

@@ -271,7 +271,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     conversations.clearConversationMessages(this.conn, conversationId)
   }
 
-  /* ------------------------------ 应用注册 ------------------------------ */
+  /* ------------------------------ 工具包注册 ------------------------------ */
 
   listApps(): AppRecord[] { return apps.listApps(this.conn) }
   getApp(appId: string): AppRecord | null { return apps.getApp(this.conn, appId) }
@@ -288,13 +288,23 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     return apps.revokeApp(this.conn, appId, botId, revokedBy)
   }
 
-  /** 内置应用登记之后调用：保证系统管家始终开通它们。 */
+  /** 内置工具包登记之后调用：保证系统管家始终开通它们。 */
   syncBuiltinAppGrants(): void { apps.syncBuiltinAppRegistrations(this.conn) }
 
   deleteApp(appId: string): void {
     const db = this.conn
     transaction(db, () => apps.deleteAppRecord(db, appId))
     this.touchRevision()
+  }
+
+  removeStaleBuiltinApp(appId: string): boolean {
+    const db = this.conn
+    let removed = false
+    transaction(db, () => {
+      removed = apps.deleteStaleBuiltinAppRecord(db, appId)
+    })
+    if (removed) this.touchRevision()
+    return removed
   }
 
   /* ------------------------------ 技能授权 ------------------------------ */

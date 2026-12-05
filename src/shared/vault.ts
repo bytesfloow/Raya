@@ -63,7 +63,7 @@ export const VAULT_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/
 
 export const VAULT_ENV_PREFIX = 'RAYA_VAULT_'
 
-/** 保险库密文文件；与 SQLite、模型密钥文件放在同一个应用数据目录。 */
+/** 保险库密文文件；与 SQLite、模型密钥文件放在同一个 Raya 数据目录。 */
 export const VAULT_FILE_NAME = 'raya-vault.json'
 
 /** 环境变量名 → 引用名；输入必须已经是合法引用名。 */

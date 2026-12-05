@@ -2,8 +2,8 @@
  * 按角色装配常驻工具：电脑工具 + shell + 角色专属工具。
  *
  * 职责边界：
- * - 所有角色都能用 shell：应用就是普通 CLI 程序，按命令名直接调用；
- * - 系统管家是单体：只管文件与命令，系统级变更走系统 CLI（raya-*），不派发任务；
+ * - 所有角色都能用 shell：工具包就是普通 CLI 程序，按命令名直接调用；
+ * - 系统管家是单体：只管文件与命令，系统级操作走 `raya` CLI，不派发任务；
  * - 团队 Chief 派发任务、收口汇报；worker 汇报与查看自己的任务；
 
  */
@@ -11,10 +11,6 @@ import { createComputerTools } from './tools'
 import { createShellTool } from './shell'
 import { createTaskTools } from '../agent-tools/tasks'
 import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
-import { firstCommandWord } from '../bridge/attribution'
-import { BRIDGE_ENV } from '../bridge/protocol'
-import { canApply, canQuery, type BridgeCaller } from '../bridge/registry'
-import { createBridgeHost } from '../bridge/server'
 import { vaultClient } from '../vault/client'
 import { wrapToolsWithVaultRedaction } from '../vault/redaction'
 import { createReadVaultTool } from '../vault/tool'
@@ -40,58 +36,16 @@ function createShell(
   identity: AgentIdentity
 ): unknown {
   if (!services.appBinDir) {
-    throw new Error('装配 shell 工具需要应用命令目录；当前运行时没有注入。')
+    throw new Error('装配 shell 工具需要工具包命令目录；当前运行时没有注入。')
   }
   return createShellTool({
     workspaceDir,
     binDir: services.appBinDir,
     beforeRun: services.syncApps,
-    bridgeEnv: {
-      [BRIDGE_ENV.botId]: identity.botId,
-      [BRIDGE_ENV.conversationId]: identity.conversationId,
-      [BRIDGE_ENV.role]: identity.role,
-      [BRIDGE_ENV.workspaceDir]: workspaceDir
-    },
-    vaultResolve: (names) => vaultClient.resolve(identity, names),
-    bridge: (linkDir, command) => {
-      const caller = resolveCaller(services, identity, command)
-      // 两边都没权限时不必起桥，省掉每 100ms 的轮询。
-      if (!canQuery(caller) && !canApply(caller)) return null
-      return createBridgeHost({
-        linkDir,
-        caller,
-        ctx: {
-          identity,
-          repo: services.repo,
-          actions: services.actions,
-          modelSettings: services.modelSettings
-        }
-      })
-    }
+    // 系统命令只给系统管家：团队 bot 不注入 RPC 管道。
+    rpcPipe: identity.role === 'system' ? services.rpcPipe : undefined,
+    vaultResolve: (names) => vaultClient.resolve(identity, names)
   })
-}
-
-/**
- * 调用方身份：会话角色来自运行时注入，应用则由命令名反查。
- * 复合命令（管道 / 分号 / 重定向）不猜测归属，按「无应用」处理。
- */
-function resolveCaller(
-  services: AgentServices,
-  identity: AgentIdentity,
-  command: string
-): BridgeCaller {
-  const word = firstCommandWord(command)
-  if (!word) return { role: identity.role, app: null }
-  const scanned = services.customApps?.lookup(word) ?? null
-  if (!scanned) return { role: identity.role, app: null }
-  return {
-    role: identity.role,
-    app: {
-      id: scanned.appId,
-      command: scanned.manifest.command,
-      kind: services.repo.getApp(scanned.appId)?.kind ?? 'custom'
-    }
-  }
 }
 
 export async function createToolsForRole(options: RayaToolsetOptions): Promise<unknown[]> {

@@ -27,7 +27,7 @@ export interface SessionCreateOptions {
   systemPrompt: string
   /** 流式增量与过程状态回调。 */
   onEvent: (event: SessionBackendEvent) => void
-  /** 应用自定义工具；由 SDK 后端转换为 ToolDefinition。 */
+  /** 工具包自定义工具；由 SDK 后端转换为 ToolDefinition。 */
   customTools?: unknown[]
   /** 需要启用的工具名；不传则由后端决定（Chief 会话不启用工具）。 */
   toolNames?: string[]

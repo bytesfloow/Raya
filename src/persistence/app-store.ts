@@ -30,31 +30,31 @@ export function getAppByCommand(db: DatabaseSync, command: string): AppRecord | 
 export function upsertApp(db: DatabaseSync, input: CreateAppInput): AppRecord {
   const command = (input.command ?? '').trim()
   if (!APP_COMMAND_PATTERN.test(command)) {
-    throw new Error('应用命令名必须是 2–32 位小写字母、数字或短横线，且以字母开头。')
+    throw new Error('工具包命令名必须是 2–32 位小写字母、数字或短横线，且以字母开头。')
   }
   const kind = input.kind ?? 'custom'
   if (kind === 'custom' && isReservedCommand(command)) {
-    throw new Error(`${command} 是系统命令保留名，自定义应用不能占用。`)
+    throw new Error(`${command} 是系统命令保留名，自定义工具包不能占用。`)
   }
   const entry = (input.entry ?? '').trim()
   if (!entry || entry.length > 160 || /[\\/]|\.\./.test(entry)) {
-    throw new Error('应用入口必须是已登记的入口标识，不能是任意文件路径。')
+    throw new Error('工具包入口必须是已登记的入口标识，不能是任意文件路径。')
   }
-  const name = requireText(input.name, '应用名称', 60)
-  const description = requireText(input.description, '应用用途', 200)
+  const name = requireText(input.name, '工具包名称', 60)
+  const description = requireText(input.description, '工具包用途', 200)
   const version = (input.version ?? '1').trim() || '1'
   const now = nowIso()
   const id = input.id?.trim() || `app-${randomUUID()}`
   const existing = getApp(db, id)
   if (existing && existing.kind !== kind) {
-    throw new Error('不能修改应用的内置 / 自定义类型。')
+    throw new Error('不能修改工具包的内置 / 自定义类型。')
   }
   if (existing?.kind === 'builtin' && command !== existing.command) {
-    throw new Error('内置应用的命令名不可修改。')
+    throw new Error('内置工具包的命令名不可修改。')
   }
   const commandOwner = getAppByCommand(db, command)
   if (commandOwner && commandOwner.id !== id) {
-    throw new Error(`命令名「${command}」已被其他应用占用。`)
+    throw new Error(`命令名「${command}」已被其他工具包占用。`)
   }
   db.prepare(
     `INSERT INTO apps (id, command, name, description, kind, status, entry, version, created_at, updated_at)
@@ -68,17 +68,31 @@ export function upsertApp(db: DatabaseSync, input: CreateAppInput): AppRecord {
        updated_at = excluded.updated_at`
   ).run(id, command, name, description, kind, entry, version, now, now)
   const stored = getApp(db, id)
-  if (!stored) throw new Error('保存应用失败。')
+  if (!stored) throw new Error('保存工具包失败。')
   return stored
 }
 
-/** 删除应用本体与全部开通关系；事务由 facade 包住。 */
+/** 删除工具包本体与全部开通关系；事务由 facade 包住。 */
 export function deleteAppRecord(db: DatabaseSync, appId: string): void {
   const app = getApp(db, appId)
-  if (!app) throw new Error('要删除的应用不存在。')
-  if (app.kind === 'builtin') throw new Error('内置应用不可删除。')
-  // 显式清空全部开通关系（含已撤销的历史行），再移除登记；
-  // 外键级联只是兜底，不依赖它保证设置页删除语义。
+  if (!app) throw new Error('要删除的工具包不存在。')
+  if (app.kind === 'builtin') throw new Error('内置工具包不可删除。')
+  removeAppRows(db, appId)
+}
+
+/**
+ * 内置工具包目录已从安装包里移除时清理登记（例如某个系统命令下线）。
+ * 只处理内置工具包；返回是否真的删掉了一条记录。
+ */
+export function deleteStaleBuiltinAppRecord(db: DatabaseSync, appId: string): boolean {
+  const app = getApp(db, appId)
+  if (!app || app.kind !== 'builtin') return false
+  removeAppRows(db, appId)
+  return true
+}
+
+/** 显式清空全部开通关系（含已撤销的历史行），再移除登记。 */
+function removeAppRows(db: DatabaseSync, appId: string): void {
   db.prepare('DELETE FROM app_registrations WHERE app_id = ?').run(appId)
   db.prepare('DELETE FROM apps WHERE id = ?').run(appId)
 }
@@ -113,9 +127,9 @@ export function grantApp(
   grantedBy = 'system'
 ): AppRegistrationRecord {
   const app = getApp(db, appId)
-  if (!app) throw new Error('要开通的应用不存在。')
-  if (app.status !== 'active') throw new Error('该应用已停用，不能开通。')
-  if (!getBot(db, botId)) throw new Error('要开通应用的 bot 不存在。')
+  if (!app) throw new Error('要开通的工具包不存在。')
+  if (app.status !== 'active') throw new Error('该工具包已停用，不能开通。')
+  if (!getBot(db, botId)) throw new Error('要开通工具包的 bot 不存在。')
   const now = nowIso()
   db.prepare(
     `INSERT INTO app_registrations
@@ -129,7 +143,7 @@ export function grantApp(
        revoked_by = NULL`
   ).run(app.id, botId, now, grantedBy)
   const registration = getAppRegistration(db, app.id, botId)
-  if (!registration) throw new Error('保存应用注册关系失败。')
+  if (!registration) throw new Error('保存工具包注册关系失败。')
   return registration
 }
 
@@ -139,7 +153,7 @@ export function revokeApp(
   botId: string,
   revokedBy = 'system'
 ): AppRegistrationRecord {
-  if (!getApp(db, appId)) throw new Error('要取消注册的应用不存在。')
+  if (!getApp(db, appId)) throw new Error('要取消注册的工具包不存在。')
   if (!getBot(db, botId)) throw new Error('要取消注册的 bot 不存在。')
   const now = nowIso()
   db.prepare(
@@ -152,12 +166,12 @@ export function revokeApp(
        revoked_by = excluded.revoked_by`
   ).run(appId, botId, now, revokedBy, now, revokedBy)
   const registration = getAppRegistration(db, appId, botId)
-  if (!registration) throw new Error('保存应用注册关系失败。')
+  if (!registration) throw new Error('保存工具包注册关系失败。')
   return registration
 }
 
 /**
- * 内置应用随安装包提供，始终对系统管家可用：登记缺失时补一条开通关系。
+ * 内置工具包随安装包提供，始终对系统管家可用：登记缺失时补一条开通关系。
  * 只授予系统管家（is_main）——团队 bot 拿不到系统命令。
  */
 export function ensureBuiltinAppRegistrations(db: DatabaseSync, botId: string): void {

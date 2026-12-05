@@ -18,10 +18,7 @@ import type {
   CredentialStore
 } from '@earendil-works/pi-ai'
 import type { OrganizationRepository } from '../../persistence'
-import type {
-  BotRecord,
-  OrganizationView
-} from '../../shared/organization'
+import type { BotRecord } from '../../shared/organization'
 import type {
   BoundProvider,
   BoundProviderView,
@@ -31,7 +28,11 @@ import type {
   ModelCatalogView,
   ModelRef,
   ModelSettingsOperation,
-  ModelSettingsView
+  ModelSettingsView,
+  ProviderDefaultView,
+  ProviderOverrideView,
+  ProviderOverview,
+  ProviderOverviewItem
 } from '../../shared/model-settings'
 
 export const MODEL_SETTINGS_STATE_KEY = 'raya.model_settings.v1'
@@ -561,7 +562,7 @@ export class ModelSettingsService {
     const bots = uses.map((use) => use.bot).filter((bot): bot is BotRecord => Boolean(bot))
     const model = this.modelName(providerId, modelId)
     const parts: string[] = []
-    if (isDefault) parts.push('它是当前的应用默认模型')
+    if (isDefault) parts.push('它是当前的全局默认模型')
     for (const bot of bots) {
       const team = bot.isMain ? '' : `「${this.botTeamName(bot)}」的`
       parts.push(`${team}${bot.name}${bot.isMain ? ' ' : ''}正在用它作为覆盖`)
@@ -584,7 +585,7 @@ export class ModelSettingsService {
         this.cachedSettings.defaultProviderId === providerId &&
         this.cachedSettings.defaultModelId === modelId
       ) {
-        parts.push(`应用默认模型正在使用它的预选模型「${this.modelName(providerId, modelId)}」`)
+        parts.push(`全局默认模型正在使用它的预选模型「${this.modelName(providerId, modelId)}」`)
         isDefault = true
       }
       for (const [botId, ref] of Object.entries(this.cachedSettings.overrides)) {
@@ -926,44 +927,88 @@ export class ModelSettingsService {
     return this.runtime.getModel(ref.providerId, ref.modelId) ?? null
   }
 
-  /** 供 Main bot 只读展示，永远不包含密钥。 */
-  describeForBot(): Record<string, unknown> {
+  /**
+   * 系统命令的只读概览：目录 + 绑定 / 密钥状态 + 默认与覆盖。
+   * 只暴露布尔状态，永远不返回密钥明文。
+   */
+  getProviderOverview(): ProviderOverview {
     const view = this.getView()
     const catalog = this.getCatalog()
-    const allBots = [
-      this.repo.getSnapshotBase().mainBot,
-      ...this.repo.getSnapshotBase().organizations.flatMap((org: OrganizationView) => org.bots)
-    ]
-    return {
-      default: view.customized
-        ? { providerId: view.defaultProviderId, modelId: view.defaultModelId }
-        : null,
-      overrides: Object.fromEntries(
-        Object.entries(view.overrides).map(([botId, ref]) => [
+    const catalogById = new Map(catalog.providers.map((provider) => [provider.id, provider]))
+    const boundById = new Map(view.boundProviders.map((provider) => [provider.providerId, provider]))
+
+    const providers: ProviderOverviewItem[] = catalog.providers.map((provider) => {
+      const bound = boundById.get(provider.id)
+      return {
+        id: provider.id,
+        name: provider.name,
+        bound: Boolean(bound),
+        keyRequired: provider.keyRequired,
+        keyConfigured: bound ? bound.keyConfigured : null,
+        available: bound ? bound.available : null,
+        preselected: bound ? bound.preselectedModels.map((model) => ({ ...model })) : [],
+        modelCount: provider.models.length
+      }
+    })
+    // 目录可能暂时读不到 / 不完整：已绑定的供应商仍然要出现。
+    for (const bound of view.boundProviders) {
+      if (catalogById.has(bound.providerId)) continue
+      providers.push({
+        id: bound.providerId,
+        name: bound.name,
+        bound: true,
+        keyRequired: bound.keyRequired,
+        keyConfigured: bound.keyConfigured,
+        available: bound.available,
+        preselected: bound.preselectedModels.map((model) => ({ ...model })),
+        modelCount: bound.models.length
+      })
+    }
+    providers.sort((a, b) => {
+      if (a.bound !== b.bound) return a.bound ? -1 : 1
+      return a.name.localeCompare(b.name, 'zh-CN')
+    })
+
+    const defaultProvider = catalogById.get(view.defaultProviderId)
+    const defaultModel = defaultProvider?.models.find(
+      (model) => model.id === view.defaultModelId
+    )
+    const defaultView: ProviderDefaultView | null = view.customized
+      ? {
+          providerId: view.defaultProviderId,
+          modelId: view.defaultModelId,
+          providerName: defaultProvider?.name ?? view.defaultProviderId,
+          modelName: defaultModel?.name ?? view.defaultModelId,
+          available: view.defaultAvailable
+        }
+      : null
+
+    const overrides: ProviderOverrideView[] = Object.entries(view.overrides).map(
+      ([botId, ref]) => {
+        const bot = this.botById(botId)
+        const provider = catalogById.get(ref.providerId)
+        const model = provider?.models.find((item) => item.id === ref.modelId)
+        const team = bot?.organizationId ? this.repo.getOrganization(bot.organizationId) : null
+        return {
           botId,
-          { ...ref, botName: allBots.find((bot) => bot.id === botId)?.name ?? botId }
-        ])
-      ),
-      boundProviders: view.boundProviders.map((item) => ({
-        providerId: item.providerId,
-        name: item.name,
-        keyConfigured: item.keyConfigured,
-        preselected: item.preselected
-      })),
-      candidates: view.candidates.map((item) => ({
-        label: item.label,
-        keyConfigured: item.keyConfigured,
-        available: item.available
-      })),
-      defaultAvailable: view.defaultAvailable,
-      providers: catalog.providers.map((item) => ({
-        id: item.id,
-        name: item.name,
-        keyRequired: item.keyRequired,
-        configured: item.configured,
-        models: item.models.map((model) => model.id)
-      })),
-      note: '密钥只显示已配置 / 未配置，不返回明文。预选模型是「模型」页候选的唯一来源。'
+          botName: bot?.name ?? botId,
+          teamName: team?.name ?? null,
+          providerId: ref.providerId,
+          modelId: ref.modelId,
+          providerName: provider?.name ?? ref.providerId,
+          modelName: model?.name ?? ref.modelId
+        }
+      }
+    )
+    overrides.sort((a, b) => a.botName.localeCompare(b.botName, 'zh-CN'))
+
+    return {
+      customized: view.customized,
+      default: defaultView,
+      overrides,
+      providers,
+      source: catalog.source,
+      error: catalog.error
     }
   }
 }

@@ -51,8 +51,8 @@ const TOOL_LABEL: Record<string, string> = {
   archive_task: '归档任务',
   read_archives: '查看任务归档',
   read_task_workspace: '查看任务工作区',
-  read_apps: '读取应用清单',
-  manage_app_access: '提交应用开通变更',
+  read_apps: '读取工具包清单',
+  manage_app_access: '提交工具包开通变更',
   read_models: '读取模型设置',
   manage_model: '提交模型分配变更',
   read_vault: '查看保险库',
@@ -90,7 +90,7 @@ function argValue(value: unknown): string | null {
  * 也不回显 content / edits 这类大块内容。
  */
 /**
- * shell 的原始命令是本应用的内部实现，不给用户看；改展示模型自己写的一句话说明
+ * shell 的原始命令是 Raya 的内部实现，不给用户看；改展示模型自己写的一句话说明
  * （purpose），没写就留空——界面上只显示「执行命令」。
  */
 const HIDDEN_ARG_TOOLS = new Set(['shell'])

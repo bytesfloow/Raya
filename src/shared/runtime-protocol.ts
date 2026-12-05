@@ -136,7 +136,7 @@ export interface OrgSetCurrentRequest {
   organizationId: string
 }
 
-/** 界面发起系统变更：校验、落库与 Main bot 的系统命令共用同一条执行路径。 */
+/** 界面发起系统变更：校验与落库都在运行时服务里完成。 */
 export interface OrgApplyRequest {
   type: 'org-apply'
   requestId: string
@@ -207,13 +207,13 @@ export interface SettingsCheckBlockRequest {
   modelId?: string
 }
 
-/** 设置页应用列表：内置应用 + 已绑定自定义应用。 */
+/** 设置页工具包列表：内置工具包 + 已绑定自定义工具包。 */
 export interface AppsListRequest {
   type: 'apps-list'
   requestId: string
 }
 
-/** 设置页删除自定义应用；内置应用在服务层拒绝。 */
+/** 设置页删除自定义工具包；内置工具包在服务层拒绝。 */
 export interface AppsDeleteRequest {
   type: 'apps-delete'
   requestId: string

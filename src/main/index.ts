@@ -45,7 +45,7 @@ let appPaths: AppPaths | null = null
 
 /**
  * 路径必须在 app ready 之后再解析：早于 ready 时 `--user-data-dir` 还没生效，
- * 多开测试台会共用默认的 userData 目录（应用命令入口会互相覆盖）。
+ * 多开测试台会共用默认的 userData 目录（工具包命令入口会互相覆盖）。
  */
 function resolveAppPaths(): AppPaths {
   const userDataDir = app.getPath('userData')
@@ -207,7 +207,7 @@ async function openUserSkillDirectory(skillIdValue: unknown): Promise<void> {
   if (!parsed || parsed.source !== 'user') {
     throw new Error('内置技能不提供打开目录。')
   }
-  if (!appPaths) throw new Error('应用路径尚未初始化。')
+  if (!appPaths) throw new Error('Raya 路径尚未初始化。')
   const target = join(appPaths.skillsDir, parsed.dirName)
   const info = await stat(target).catch(() => null)
   if (!info?.isDirectory()) throw new Error('技能目录不存在或已被移除。')
@@ -309,7 +309,7 @@ function registerIpcHandlers(): void {
   )
   ipcMain.handle(IPC_CHANNELS.appsList, () => requireSupervisor().listApps())
   ipcMain.handle(IPC_CHANNELS.appsDelete, (_event, appId: unknown) =>
-    requireSupervisor().deleteApp(requireString(appId, '应用标识'))
+    requireSupervisor().deleteApp(requireString(appId, '工具包标识'))
   )
   ipcMain.handle(IPC_CHANNELS.skillsList, () => requireSupervisor().listSkills())
   ipcMain.handle(IPC_CHANNELS.skillsDetail, (_event, skillId: unknown) =>

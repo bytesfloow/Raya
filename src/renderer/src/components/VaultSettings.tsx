@@ -395,7 +395,7 @@ export function VaultSettings({ snapshot }: VaultSettingsProps): JSX.Element {
         </label>
         <div className={`vault-grant-groups${allChecked ? ' is-disabled' : ''}`}>
           {groups.length === 0 ? (
-            <p className="settings-hint">还没有可授权的成员。先创建团队或 bot。</p>
+            <p className="settings-hint">还没有可授权的成员。团队或 bot 创建命令尚未开放。</p>
           ) : null}
           {groups.map((group) => {
             const teamChecked = group.organizationId

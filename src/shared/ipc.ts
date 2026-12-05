@@ -132,7 +132,7 @@ export interface RayaApi {
   org: {
     getSnapshot: () => Promise<OrganizationSnapshot>
     setCurrentOrganization: (organizationId: string) => Promise<OrganizationSnapshot>
-    /** 界面直接执行系统变更；校验与生效逻辑和 Main bot 的系统命令共用。 */
+    /** 界面直接执行系统变更；校验与生效逻辑在运行时统一。 */
     apply: (action: SystemAction) => Promise<OrganizationSnapshot>
     onSnapshot: (listener: (snapshot: OrganizationSnapshot) => void) => () => void
   }
@@ -168,9 +168,9 @@ export interface RayaApi {
     ) => Promise<ModelBlockInfo | null>
   }
   apps: {
-    /** 设置页预留：内置应用 + 已绑定自定义应用；本轮不做界面。 */
+    /** 设置页预留：内置工具包 + 已绑定自定义工具包；本轮不做界面。 */
     list: () => Promise<AppAdminView[]>
-    /** 删除自定义应用；内置应用在服务层拒绝。 */
+    /** 删除自定义工具包；内置工具包在服务层拒绝。 */
     delete: (appId: string) => Promise<AppAdminView[]>
   }
   skills: {

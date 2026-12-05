@@ -313,7 +313,7 @@ export function SessionDebugDialog({
                 data-debug-tab="apps"
                 onClick={() => setTab('apps')}
               >
-                应用 <span>{apps.length}</span>
+                工具包 <span>{apps.length}</span>
               </button>
             </div>
 
@@ -340,7 +340,7 @@ export function SessionDebugDialog({
                 )
               ) : apps.length === 0 ? (
                 <div className="debug-empty" data-debug-apps-empty>
-                  这一轮没有启用任何应用。
+                  这一轮没有启用任何工具包。
                 </div>
               ) : (
                 <div className="debug-apps" data-debug-apps>
@@ -360,7 +360,7 @@ export function SessionDebugDialog({
                     ? '复制提示词'
                     : tab === 'tools'
                       ? '复制工具 JSON'
-                      : '复制应用 JSON'}
+                      : '复制工具包 JSON'}
               </button>
             </footer>
           </>

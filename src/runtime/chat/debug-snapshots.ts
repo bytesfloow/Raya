@@ -2,7 +2,7 @@
  * 会话最后一轮调试快照的持久化。
  *
  * 只用既有 app_state 键值表，不新增数据库表：每个会话一个键，内容是
- * ChatDebugSnapshot 的 JSON。快照在每轮开始时覆盖，应用重启后仍可读取。
+ * ChatDebugSnapshot 的 JSON。快照在每轮开始时覆盖，Raya 重启后仍可读取。
  */
 import type { AppCatalogEntry } from '../../shared/apps'
 import type { OrganizationRepository } from '../../persistence'

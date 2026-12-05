@@ -12,6 +12,7 @@
  * 会话实现通过 ConversationManager + SessionBackend 封装；以后换成
  * `pi --mode rpc` 只需要替换 backend，不影响 IPC 协议。
  */
+import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { MessagePortMain } from 'electron'
@@ -50,6 +51,7 @@ import { ModelSettingsService } from './settings/model-settings'
 import { readGeneralSettings, writeDebugMode } from './settings/general-settings'
 import { CustomAppService } from './apps/custom'
 import { deleteCustomApp, listAppAdminViews } from './apps/service'
+import { createRpcServer, type RpcServer } from './rpc/server'
 import {
   recordActiveConversation,
   resolveActiveConversation
@@ -87,6 +89,7 @@ let taskStore: TaskStoreService | null = null
 let modelSettings: ModelSettingsService | null = null
 let customApps: CustomAppService | null = null
 let skillService: SkillService | null = null
+let rpcServer: RpcServer | null = null
 let storageStatus: RuntimeReadyMessage['storageStatus'] = 'error'
 let storageMessage = 'SQLite 尚未初始化。'
 /** 存储打不开时的可读说明；有值时所有需要数据库的请求都直接把它报给界面。 */
@@ -327,20 +330,21 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
 
   customApps = new CustomAppService({ userRoot: appsRoot, builtinRoot: builtinAppsRoot, binRoot: appBinDir })
   await customApps.ensureRoots().catch((error: unknown) => {
-    console.error(`[raya:runtime] 创建应用目录失败 path=${appsRoot}`, error)
+    console.error(`[raya:runtime] 创建工具包目录失败 path=${appsRoot}`, error)
   })
   await customApps.sync(activeRepo).catch((error: unknown) => {
-    console.error('[raya:runtime] 扫描应用目录失败', error)
+    console.error('[raya:runtime] 扫描工具包目录失败', error)
   })
   activeRepo.syncBuiltinAppGrants()
-  modelSettings = await ModelSettingsService.create(activeRepo, databasePath)
+  const settings = await ModelSettingsService.create(activeRepo, databasePath)
+  modelSettings = settings
   skillService = new SkillService({
     repo: activeRepo,
     userRoot: skillsRoot,
     builtinRoot: builtinSkillsRoot
   })
   await skillService.initialize().catch((error: unknown) => {
-    // 技能目录出问题不应阻塞应用启动；设置页会显示具体错误。
+    // 技能目录出问题不应阻塞 Raya 启动；设置页会显示具体错误。
     console.error('[raya:skills] initialize failed', error)
   })
   actions = new SystemActionService(
@@ -359,6 +363,23 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   })
   // 用户只能与团队 Chief 对话：清掉旧版本遗留的用户–成员直达会话。
   taskStore.purgeUserDirectTasks()
+
+  // 系统命令的本地 RPC：CLI 通过命名管道把请求送进运行时。
+  let rpcPipe: string | undefined
+  const rpcPipeName = `\\\\.\\pipe\\raya-runtime-${randomUUID()}`
+  const server = createRpcServer({
+    pipeName: rpcPipeName,
+    context: { modelSettings: settings }
+  })
+  try {
+    await server.start()
+    rpcServer = server
+    rpcPipe = rpcPipeName
+  } catch (error) {
+    console.error('[raya:rpc] start failed', error)
+    await server.stop().catch(() => undefined)
+  }
+
   manager = new ConversationManager({
     repo: activeRepo,
     actions,
@@ -366,6 +387,7 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     backend: new SdkSessionBackend(),
     workspaceRoot,
     appBinDir,
+    rpcPipe,
     emitChat: postChatEvent,
     modelSettings,
     customApps,
@@ -675,11 +697,11 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'apps-list': {
       try {
         if (!repo) throw new Error('数据库尚未初始化。')
-        // 目录即事实：先扫描一次，新建 / 删除的应用立刻反映到设置页。
+        // 目录即事实：先扫描一次，新建 / 删除的工具包立刻反映到设置页。
         await customApps?.sync(repo)
         postAppsAck(message.requestId, true, { apps: listAppAdminViews(repo) })
       } catch (error) {
-        console.error('[raya:apps] list apps failed', error)
+        console.error('[raya:toolkits] list toolkits failed', error)
         postAppsAck(message.requestId, false, { error: errorText(error) })
       }
       return
@@ -695,7 +717,7 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
         const deleted = await deleteCustomApp(activeRepo, customApps, message.appId)
         await manager?.rebuildSessionsForBots(
           affectedBotIds,
-          '应用已删除，会话已按新工具重建。'
+          '工具包已删除，会话已按新工具重建。'
         )
         emitSnapshot()
         postAppsAck(message.requestId, true, {
@@ -703,7 +725,7 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
           deleted
         })
       } catch (error) {
-        console.error('[raya:apps] delete app failed', error)
+        console.error('[raya:toolkits] delete toolkit failed', error)
         postAppsAck(message.requestId, false, { error: errorText(error) })
       }
       return
@@ -813,6 +835,10 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     }
 
     case 'runtime-close': {
+      await rpcServer?.stop().catch((error: unknown) => {
+        console.error('[raya:rpc] stop failed', error)
+      })
+      rpcServer = null
       await manager?.closeAll().catch((error: unknown) => {
         console.error('[raya:runtime] close all conversations failed', error)
       })
@@ -848,7 +874,11 @@ function shutdown(reason: string): void {
   console.log(`[raya:runtime] shutdown reason=${reason}`)
   const forceExit = setTimeout(() => process.exit(0), 1_500)
   forceExit.unref()
-  void (manager?.closeAll() ?? Promise.resolve())
+  void (rpcServer?.stop() ?? Promise.resolve())
+    .catch((error: unknown) => {
+      console.error('[raya:rpc] stop during shutdown failed', error)
+    })
+    .then(() => manager?.closeAll() ?? Promise.resolve())
     .catch((error: unknown) => {
       console.error('[raya:runtime] close conversations during shutdown failed', error)
     })

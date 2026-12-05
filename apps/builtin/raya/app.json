@@ -1,0 +1,10 @@
+{
+  "id": "raya",
+  "name": "系统查询",
+  "command": "raya",
+  "description": "查询模型提供商、模型分配与可用模型。",
+  "runtime": "node",
+  "entry": "index.js",
+  "version": "1.0.0",
+  "usage": "raya provider list [--json]，详见 raya --help"
+}

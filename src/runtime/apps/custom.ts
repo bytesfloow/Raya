@@ -1,11 +1,11 @@
 /**
- * 受控应用目录与命令入口生成。
+ * 受控工具包目录与命令入口生成。
  *
- * - 应用就是普通 CLI 程序：`{appsRoot}/{appId}/app.json` 加一个入口文件；
+ * - 工具包就是普通 CLI 程序：`{appsRoot}/{appId}/app.json` 加一个入口文件；
  * - 目录即事实：扫描到合法清单就登记进 apps 表，删掉目录就等于卸载；
- * - 每个应用在 bin 目录生成一个 `{command}.cmd` 包一层解释器，agent 在 shell 里
+ * - 每个工具包在 bin 目录生成一个 `{command}.cmd` 包一层解释器，agent 在 shell 里
  *   直接按命令名调用，不需要写脚本路径；
- * - 命令名全局唯一：应用之间、以及与系统已有命令冲突时都会拒绝登记。
+ * - 命令名全局唯一：工具包之间、以及与系统已有命令冲突时都会拒绝登记。
  */
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -95,6 +95,8 @@ export interface AppScanResult {
   problems: Array<{ appId: string; message: string }>
   /** 成功读到的目录数；两个都读不到时不做任何删除，避免把登记一起清空。 */
   readableRoots: number
+  /** 内置目录是否可读；只有可读时才能清掉安装包里已不存在的内置登记。 */
+  readableBuiltin: boolean
 }
 
 export interface AppSyncResult {
@@ -103,9 +105,9 @@ export interface AppSyncResult {
 }
 
 export interface AppRoots {
-  /** 用户创建的应用，可写；删除时移入回收目录。 */
+  /** 用户创建的工具包，可写；删除时移入回收目录。 */
   userRoot: string
-  /** 随程序分发的内置应用，可能只读；用户不能删除。 */
+  /** 随程序分发的内置工具包，可能只读；用户不能删除。 */
   builtinRoot: string
   /** 汇总两源的命令入口，必须在可写位置。 */
   binRoot: string
@@ -151,7 +153,7 @@ export function assertSafeAppId(appId: string): string {
   if (!isSafeAppId(text)) {
     throw new CustomAppError(
       'invalid_app_id',
-      '应用 id 必须是 2–64 位小写字母、数字或短横线，且以字母开头。'
+      '工具包 id 必须是 2–64 位小写字母、数字或短横线，且以字母开头。'
     )
   }
   return text
@@ -163,11 +165,11 @@ function normalizeEntry(entry: string): string {
   if (!text) throw new CustomAppError('manifest_invalid', '清单字段「entry」不能为空。')
   if (text.length > 160) throw new CustomAppError('manifest_invalid', '入口路径过长。')
   if (text.startsWith('/') || /^[a-zA-Z]:/.test(text) || text.includes('\0')) {
-    throw new CustomAppError('entry_outside', '入口必须是应用目录内的相对路径，不能是绝对路径。')
+    throw new CustomAppError('entry_outside', '入口必须是工具包目录内的相对路径，不能是绝对路径。')
   }
   const parts = text.split('/')
   if (parts.some((part) => part === '' || part === '.' || part === '..')) {
-    throw new CustomAppError('entry_outside', '入口不能包含空段、`.` 或 `..`，也不能逃出应用目录。')
+    throw new CustomAppError('entry_outside', '入口不能包含空段、`.` 或 `..`，也不能逃出工具包目录。')
   }
   return parts.join('/')
 }
@@ -189,7 +191,7 @@ export function normalizeManifest(
   options: { allowReservedCommand?: boolean } = {}
 ): CustomAppManifest {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new CustomAppError('manifest_invalid', '应用清单必须是 JSON 对象。')
+    throw new CustomAppError('manifest_invalid', '工具包清单必须是 JSON 对象。')
   }
   const record = raw as Record<string, unknown>
   const id = requireText(record.id, 'id', 64)
@@ -206,7 +208,7 @@ export function normalizeManifest(
   if (isReservedCommand(command) && !options.allowReservedCommand) {
     throw new CustomAppError(
       'manifest_invalid',
-      'raya 与 raya-* 是系统命令保留名，只有内置应用可以使用。'
+      'raya 与 raya-* 是系统命令保留名，只有内置工具包可以使用。'
     )
   }
   const updatedAt =
@@ -311,19 +313,19 @@ export class CustomAppService {
     } catch {
       throw new CustomAppError(
         'manifest_missing',
-        `应用目录 ${safeId} 中缺少 ${CUSTOM_APP_MANIFEST_FILE}，请先写清单。`
+        `工具包目录 ${safeId} 中缺少 ${CUSTOM_APP_MANIFEST_FILE}，请先写清单。`
       )
     }
     let parsed: unknown
     try {
       parsed = JSON.parse(raw) as unknown
     } catch {
-      throw new CustomAppError('manifest_invalid', `应用 ${safeId} 的 ${CUSTOM_APP_MANIFEST_FILE} 不是合法 JSON。`)
+      throw new CustomAppError('manifest_invalid', `工具包 ${safeId} 的 ${CUSTOM_APP_MANIFEST_FILE} 不是合法 JSON。`)
     }
     return normalizeManifest(safeId, parsed, { allowReservedCommand: source === 'builtin' })
   }
 
-  /** 校验单个应用目录：清单可读、入口在目录内且存在。 */
+  /** 校验单个工具包目录：清单可读、入口在目录内且存在。 */
   async validate(appId: string, source: AppSource = 'user'): Promise<ScannedApp> {
     const safeId = assertSafeAppId(appId)
     const appDir = this.appDir(safeId, source)
@@ -331,12 +333,12 @@ export class CustomAppService {
     try {
       realDir = await realpath(appDir)
     } catch {
-      throw new CustomAppError('manifest_missing', `应用目录中不存在应用「${safeId}」。`)
+      throw new CustomAppError('manifest_missing', `工具包目录中不存在工具包「${safeId}」。`)
     }
     const manifest = await this.readManifest(safeId, source)
     const entryPath = path.resolve(realDir, manifest.entry)
     if (!isInside(realDir, entryPath)) {
-      throw new CustomAppError('entry_outside', '入口路径逃出了应用目录，已拒绝。')
+      throw new CustomAppError('entry_outside', '入口路径逃出了工具包目录，已拒绝。')
     }
     let realEntry: string
     try {
@@ -345,11 +347,11 @@ export class CustomAppService {
       throw new CustomAppError('manifest_invalid', `入口文件不存在：${manifest.entry}`)
     }
     if (!isInside(realDir, realEntry)) {
-      throw new CustomAppError('entry_outside', '入口文件经链接指向应用目录之外，已拒绝。')
+      throw new CustomAppError('entry_outside', '入口文件经链接指向工具包目录之外，已拒绝。')
     }
     const info = await lstat(realEntry)
     if (!info.isFile()) {
-      throw new CustomAppError('manifest_invalid', '入口必须是应用目录中的普通文件。')
+      throw new CustomAppError('manifest_invalid', '入口必须是工具包目录中的普通文件。')
     }
     return {
       appId: safeId,
@@ -361,13 +363,14 @@ export class CustomAppService {
     }
   }
 
-  /** 扫描两源目录；内置应用优先，同一 appId / 命令名都以先扫到的为准。 */
+  /** 扫描两源目录；内置工具包优先，同一 appId / 命令名都以先扫到的为准。 */
   async scan(): Promise<AppScanResult> {
     const apps: ScannedApp[] = []
     const problems: Array<{ appId: string; message: string }> = []
     const seenApps = new Set<string>()
     const takenCommands = new Map<string, string>()
     let readableRoots = 0
+    let readableBuiltin = false
 
     for (const source of ['builtin', 'user'] as const) {
       const root = source === 'user' ? this.userRoot : this.builtinRoot
@@ -375,6 +378,7 @@ export class CustomAppService {
       try {
         entries = await readdir(root)
         readableRoots += 1
+        if (source === 'builtin') readableBuiltin = true
       } catch {
         continue
       }
@@ -385,12 +389,12 @@ export class CustomAppService {
           problems.push({
             appId: name,
             message: source === 'user'
-              ? '同名应用已由内置应用占用，用户目录里的这一份被忽略。'
-              : '同名应用同时出现在内置目录与用户目录，已使用内置目录的版本。'
+              ? '同名工具包已由内置工具包占用，用户目录里的这一份被忽略。'
+              : '同名工具包同时出现在内置目录与用户目录，已使用内置目录的版本。'
           })
           continue
         }
-        // 目录存在即遮蔽同名应用，即使它自己的清单有问题。
+        // 目录存在即遮蔽同名工具包，即使它自己的清单有问题。
         seenApps.add(name)
         let app: ScannedApp
         try {
@@ -407,7 +411,9 @@ export class CustomAppService {
           problems.push({ appId: name, message: `命令名「${command}」是保留命令，已被拒绝登记。` })
           continue
         }
-        if (await this.commandExistsOnSystem(command)) {
+        // 内置工具包使用 raya / raya-* 这类保留名是设计的一部分：bin 目录在 PATH 最前面，
+        // 由它接管这些名字；用户工具包仍然拒绝与系统命令重名。
+        if (source === 'user' && (await this.commandExistsOnSystem(command))) {
           problems.push({
             appId: name,
             message: `命令名「${command}」与系统已有命令重名，会被 shell 优先解析到系统命令，已拒绝登记。`
@@ -418,7 +424,7 @@ export class CustomAppService {
         if (owner) {
           problems.push({
             appId: name,
-            message: `命令名「${command}」已被应用「${owner}」占用，已拒绝登记。`
+            message: `命令名「${command}」已被工具包「${owner}」占用，已拒绝登记。`
           })
           continue
         }
@@ -431,17 +437,18 @@ export class CustomAppService {
     this.byCommand = new Map(apps.map((app) => [app.manifest.command, app]))
     this.lastProblems = problems
     for (const problem of problems) {
-      console.warn(`[raya:apps] 跳过应用 ${problem.appId}：${problem.message}`)
+      console.warn(`[raya:toolkits] 跳过工具包 ${problem.appId}：${problem.message}`)
     }
-    return { apps, problems, readableRoots }
+    return { apps, problems, readableRoots, readableBuiltin }
   }
 
   /**
    * 扫描后把结果同步进 apps 表，并重建命令入口。
-   * 目录消失的自定义应用会从表里移除（连同开通关系）；内置应用不受影响。
+   * 目录消失的自定义工具包会从表里移除（连同开通关系）；内置目录可读时，
+   * 安装包里已不存在的内置工具包也会被清理，避免旧系统命令留在提示词里。
    */
   async sync(repo: OrganizationRepository): Promise<AppSyncResult> {
-    const { apps, readableRoots } = await this.scan()
+    const { apps, readableRoots, readableBuiltin } = await this.scan()
     let changed = false
     for (const app of apps) {
       const existing = repo.getApp(app.appId)
@@ -473,21 +480,25 @@ export class CustomAppService {
         changed = true
       } catch (error) {
         console.warn(
-          `[raya:apps] 登记应用 ${app.appId} 失败：${error instanceof Error ? error.message : String(error)}`
+          `[raya:toolkits] 登记工具包 ${app.appId} 失败：${error instanceof Error ? error.message : String(error)}`
         )
       }
     }
     for (const record of repo.listApps()) {
       if (readableRoots === 0) break
-      if (record.kind !== 'custom') continue
       if (this.scanned.has(record.id)) continue
       try {
-        repo.deleteApp(record.id)
-        changed = true
-        console.log(`[raya:apps] 应用目录已不存在，移除登记 ${record.id}`)
+        if (record.kind === 'custom') {
+          repo.deleteApp(record.id)
+          changed = true
+          console.log(`[raya:toolkits] 工具包目录已不存在，移除登记 ${record.id}`)
+        } else if (readableBuiltin && repo.removeStaleBuiltinApp(record.id)) {
+          changed = true
+          console.log(`[raya:toolkits] 内置工具包已从安装包移除，清理登记 ${record.id}`)
+        }
       } catch (error) {
         console.warn(
-          `[raya:apps] 移除失效应用 ${record.id} 失败：${error instanceof Error ? error.message : String(error)}`
+          `[raya:toolkits] 移除失效工具包 ${record.id} 失败：${error instanceof Error ? error.message : String(error)}`
         )
       }
     }
@@ -515,12 +526,12 @@ export class CustomAppService {
     }
   }
 
-  /** 删除用户目录里的应用：移入回收目录，等待下一次 sync 移除登记。 */
+  /** 删除用户目录里的工具包：移入回收目录，等待下一次 sync 移除登记。 */
   async moveToTrash(appId: string): Promise<boolean> {
     const safeId = assertSafeAppId(appId)
     const app = this.scanned.get(safeId)
     if (app?.source === 'builtin') {
-      throw new CustomAppError('entry_outside', '内置应用随安装包提供，不能在设置页删除。')
+      throw new CustomAppError('entry_outside', '内置工具包随安装包提供，不能在设置页删除。')
     }
     const source = path.join(this.userRoot, safeId)
     try {

@@ -81,8 +81,8 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   archive_task: '正在归档任务…',
   read_archives: '正在查看任务归档…',
   read_task_workspace: '正在查看任务工作区…',
-  read_apps: '正在读取应用清单…',
-  manage_app_access: '正在提交应用开通变更…',
+  read_apps: '正在读取工具包清单…',
+  manage_app_access: '正在提交工具包开通变更…',
   read_models: '正在读取模型设置…',
   manage_model: '正在提交模型分配变更…',
   read_vault: '正在查看保险库…'

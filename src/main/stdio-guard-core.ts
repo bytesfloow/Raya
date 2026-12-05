@@ -27,7 +27,7 @@ export const BROKEN_CODES: ReadonlySet<string> = new Set([
 /** 连续这么多次非断流类写失败，也当成通道不可用：高频路径不能无界写日志。 */
 export const CONSECUTIVE_FAILURE_LIMIT = 3
 
-/** ready 之前最多先攒这么多行诊断，避免应用起不来时无界增长。 */
+/** ready 之前最多先攒这么多行诊断，避免Raya 起不来时无界增长。 */
 const MAX_BUFFERED_LINES = 200
 
 export interface StdioGuard {

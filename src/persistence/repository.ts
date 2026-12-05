@@ -157,21 +157,23 @@ export interface OrganizationRepository {
   upsertConversationMessage(conversationId: string, message: ChatMessage): void
   clearConversationMessages(conversationId: string): void
 
-  /* ------------------------------- 应用注册 ------------------------------- */
+  /* ------------------------------- 工具包注册 ------------------------------- */
 
   listApps(): AppRecord[]
   getApp(appId: string): AppRecord | null
   getAppByCommand(command: string): AppRecord | null
-  /** 内置应用不可删除；自定义应用可下线。 */
+  /** 内置工具包不可删除；自定义工具包可下线。 */
   upsertApp(input: CreateAppInput): AppRecord
   deleteApp(appId: string): void
+  /** 内置工具包目录已从安装包移除时清理登记；只处理内置工具包。 */
+  removeStaleBuiltinApp(appId: string): boolean
   listAppRegistrations(appId?: string): AppRegistrationRecord[]
   listEnabledAppsForBot(botId: string): AppRecord[]
-  /** 按 bot 开通应用；同一 bot 再次开通会恢复为 active。 */
+  /** 按 bot 开通工具包；同一 bot 再次开通会恢复为 active。 */
   grantApp(appId: string, botId: string, grantedBy?: string): AppRegistrationRecord
   /** 取消注册；该 bot 的执行器随即不能再调用。 */
   revokeApp(appId: string, botId: string, revokedBy?: string): AppRegistrationRecord
-  /** 内置应用登记之后调用：保证系统管家始终开通它们。 */
+  /** 内置工具包登记之后调用：保证系统管家始终开通它们。 */
   syncBuiltinAppGrants(): void
 
   /* ------------------------------- 技能授权 ------------------------------- */

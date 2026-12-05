@@ -170,7 +170,7 @@ export function Sidebar({
         <div className="team-block">
           <div className="nav-label">团队</div>
           <div className="session-empty" data-team-empty>
-            还没有团队。和系统管家说一声，就能建一个。
+            还没有团队。团队创建命令尚未开放，后续版本会补上。
           </div>
         </div>
       ) : (

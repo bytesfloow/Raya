@@ -1,22 +1,21 @@
 /**
  * 常驻 shell 工具（Windows PowerShell）。
  *
- * - agent 直接按命令名调用应用：PATH 最前面是应用 bin 目录，命令由生成的 .cmd 入口转发；
- * - cwd 是当前会话工作区，命令不限制在工作区内（权限由用户创建应用时自行兜底）；
+ * - agent 直接按命令名调用工具包：PATH 最前面是工具包 bin 目录，命令由生成的 .cmd 入口转发；
+ * - cwd 是当前会话工作区，命令不限制在工作区内（权限由用户创建工具包时自行兜底）；
  * - 有超时、输出上限，取消或超时会连同子进程树一起结束；
- * - 注入桥环境变量，并在执行期间轮询 CLI 的请求；
+ * - 系统管家会话注入 RPC 管道环境变量，CLI 直接连接运行时；
  * - 保险库引用只解析命令里明确出现的名称，按身份由主进程校验后注入环境变量。
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { vaultEnvName } from '../../shared/vault'
 import { POSITIVE_INT, numberParam, requiredText } from '../agent-tools/params'
 import { failureResult, type ToolResult } from '../agent-tools/result'
-import { BRIDGE_ENV, BRIDGE_PROTOCOL_VERSION, RESPONSES_DIR, REQUESTS_DIR } from '../bridge/protocol'
-import type { BridgeHost } from '../bridge/server'
+import { RPC_ENV } from '../rpc/protocol'
 import { VaultCommandError, prepareVaultCommand } from '../vault/command'
 import { registerVaultSecrets } from '../vault/redaction'
 
@@ -27,14 +26,12 @@ const TIMER_TICK_MS = 200
 
 export interface ShellToolOptions {
   workspaceDir: string
-  /** 应用命令入口目录，拼在 PATH 最前面。 */
+  /** 工具包命令入口目录，拼在 PATH 最前面。 */
   binDir: string
-  /** 每次执行前的准备动作，例如把新建的应用同步成命令入口。 */
+  /** 每次执行前的准备动作，例如把新建的工具包同步成命令入口。 */
   beforeRun?: () => Promise<void>
-  /** 桥环境变量（会话、bot、角色等），随命令注入子进程。 */
-  bridgeEnv?: Record<string, string>
-  /** 为本次调用创建桥；返回 null 表示这条命令不支持桥。 */
-  bridge?: (linkDir: string, command: string, signal?: AbortSignal) => BridgeHost | null
+  /** 运行时 RPC 命名管道；只有系统管家会话会注入。 */
+  rpcPipe?: string
   /**
    * 保险库解析：只传命令里明确引用到的名称，主进程按 bot / 团队校验授权。
    * 任何一个名称失败都应抛错，调用方会整体拒绝执行（fail closed）。
@@ -70,7 +67,6 @@ function runPowerShell(
 ): Promise<ShellRunResult> {
   const startedAt = Date.now()
   const scriptPath = path.join(os.tmpdir(), `raya-shell-${randomUUID()}.ps1`)
-  const linkDir = options.bridge ? path.join(os.tmpdir(), `raya-bridge-${randomUUID()}`) : null
   // 用临时脚本而不是 -Command：报错里只出现用户命令的行号，不会把编码前缀重复一遍。
   // 末尾把原生命令的退出码带出去：PowerShell 脚本本身默认以 0 结束，
   // 不接管的话失败的 CLI 会被记成「已完成」，模型只能靠文本猜结果。
@@ -87,26 +83,15 @@ function runPowerShell(
   }
   env.PATH = `${options.binDir}${path.delimiter}${process.env.PATH ?? ''}`
   env.RAYA_BIN_DIR = options.binDir
-  Object.assign(env, options.bridgeEnv ?? {})
+  // 管道只来自本次会话的装配；不继承运行时进程里可能残留的同名变量。
+  delete env[RPC_ENV.pipe]
+  if (options.rpcPipe) env[RPC_ENV.pipe] = options.rpcPipe
   // 只注入本次命令明确引用到的条目；值只存在于这个子进程的环境里。
   Object.assign(env, vaultEnv ?? {})
-  if (linkDir) {
-    env[BRIDGE_ENV.linkDir] = linkDir
-    env[BRIDGE_ENV.protocol] = String(BRIDGE_PROTOCOL_VERSION)
-  }
   delete env.ELECTRON_RUN_AS_NODE
 
-  return Promise.all([
-    // Windows PowerShell 读无 BOM 的脚本按系统代码页解码：中文参数会变乱码。
-    writeFile(scriptPath, `\ufeff${script}`, 'utf8'),
-    linkDir
-      ? Promise.all([
-          mkdir(path.join(linkDir, REQUESTS_DIR), { recursive: true }),
-          mkdir(path.join(linkDir, RESPONSES_DIR), { recursive: true })
-        ])
-      : Promise.resolve()
-  ]).then(
-    () => execute(scriptPath, linkDir),
+  return writeFile(scriptPath, `\ufeff${script}`, 'utf8').then(
+    () => execute(scriptPath),
     (error: unknown) => {
       const detail = error instanceof Error ? error.message : String(error)
       return {
@@ -120,7 +105,7 @@ function runPowerShell(
     }
   )
 
-  function execute(file: string, bridgeDir: string | null): Promise<ShellRunResult> {
+  function execute(file: string): Promise<ShellRunResult> {
     return new Promise<ShellRunResult>((resolve) => {
       const child = spawn(
         'powershell.exe',
@@ -139,7 +124,6 @@ function runPowerShell(
       let cancelled = false
       let settled = false
       let timer: NodeJS.Timeout | null = null
-      const host = bridgeDir ? options.bridge?.(bridgeDir, command, signal) ?? null : null
 
       const append = (chunk: Buffer): void => {
         if (output.length >= MAX_OUTPUT_BYTES) {
@@ -160,20 +144,18 @@ function runPowerShell(
         settled = true
         if (timer) clearInterval(timer)
         signal?.removeEventListener('abort', onAbort)
-        const cleanup = Promise.all([
-          rm(file, { force: true }).catch(() => undefined),
-          host ? host.stop().catch(() => undefined) : Promise.resolve()
-        ])
-        void cleanup.then(() =>
-          resolve({
-            exitCode,
-            output: output.toString('utf8'),
-            truncated,
-            timedOut,
-            cancelled,
-            durationMs: Date.now() - startedAt
-          })
-        )
+        void rm(file, { force: true })
+          .catch(() => undefined)
+          .then(() =>
+            resolve({
+              exitCode,
+              output: output.toString('utf8'),
+              truncated,
+              timedOut,
+              cancelled,
+              durationMs: Date.now() - startedAt
+            })
+          )
       }
 
       const onAbort = (): void => {
@@ -181,8 +163,6 @@ function runPowerShell(
         killTree(child.pid)
         finish(null)
       }
-
-      host?.start()
 
       child.stdout?.on('data', (chunk: Buffer) => append(chunk))
       child.stderr?.on('data', (chunk: Buffer) => append(chunk))
@@ -216,7 +196,7 @@ export function createShellTool(options: ShellToolOptions): unknown {
     label: '执行命令',
     description:
       '在当前工作区执行一条 PowerShell 命令，返回合并后的 stdout / stderr 与退出码。' +
-      '应用就是普通 CLI 程序：直接用命令名调用，例如 `web_search "today weather"`，不要写脚本路径。' +
+      '工具包就是普通 CLI 程序：直接用命令名调用，例如 `web_search "today weather"`，不要写脚本路径。' +
       '命令在当前会话工作区内执行；默认超时 120 秒，可用 timeout 覆盖（最多 600 秒）；输出超限会截断。' +
       '非 0 退出码是命令自身的运行结果，按输出判断原因。' +
       '需要保险库里的密码 / API Key 时，先用 read_vault 查看可用条目，再用 `$env:RAYA_VAULT_<名称>` 引用（放在双引号里）；不要回显或写入文件。',

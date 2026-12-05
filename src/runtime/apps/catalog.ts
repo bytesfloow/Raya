@@ -1,8 +1,8 @@
 /**
- * 应用短目录。
+ * 工具包短目录。
  *
- * 系统提示词只注入「当前 bot 已开通应用」的最短目录：命令名、一句话用途与用法。
- * 应用本身是普通 CLI 程序，调用走 shell；这里只负责让模型知道有哪些命令可用。
+ * 系统提示词只注入「当前 bot 已开通工具包」的最短目录：命令名、一句话用途与用法。
+ * 工具包本身是普通 CLI 程序，调用走 shell；这里只负责让模型知道有哪些命令可用。
  */
 import type { AppCatalogEntry, AppRecord } from '../../shared/apps'
 import type { OrganizationRepository } from '../../persistence'
@@ -36,12 +36,12 @@ export class AppCatalogService {
 
 /** 生成系统提示词中的短目录：命令、用途与用法。 */
 export function renderAppCatalog(apps: AppCatalogEntry[]): string {
-  if (apps.length === 0) return '- 当前 bot 没有开通任何应用。'
+  if (apps.length === 0) return '- 当前 bot 没有开通任何工具包。'
   return apps
     .map((app) => {
       const description = app.description.replace(/[。.]\s*$/, '')
       const usage = app.usage?.trim()
-      return `- ${app.command}：${description}。${usage ? `用法：\`${usage}\`` : '用法见应用的 --help。'}`
+      return `- ${app.command}：${description}。${usage ? `用法：\`${usage}\`` : '用法见工具包的 --help。'}`
     })
     .join('\n')
 }

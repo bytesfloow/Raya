@@ -1,9 +1,9 @@
 /**
- * 设置页应用列表 / 删除的后端服务。
+ * 设置页工具包列表 / 删除的后端服务。
  *
  * 删除是服务层硬约束：
- * - 内置应用随安装包提供，永远拒绝；
- * - 用户应用把目录移入 userRoot/.trash，再让目录扫描移除登记（连同开通关系）。
+ * - 内置工具包随安装包提供，永远拒绝；
+ * - 用户工具包把目录移入 userRoot/.trash，再让目录扫描移除登记（连同开通关系）。
  */
 import { canDeleteApp, isSystemApp } from '../../shared/apps'
 import type {
@@ -58,8 +58,8 @@ function toGrantView(
 }
 
 /**
- * 设置页应用列表。内置应用永远排在最上面；自定义应用按最近一次有效开通时间倒序，
- * 没有开通记录时按应用创建时间倒序，保证顺序稳定。
+ * 设置页工具包列表。内置工具包永远排在最上面；自定义工具包按最近一次有效开通时间倒序，
+ * 没有开通记录时按工具包创建时间倒序，保证顺序稳定。
  */
 export function listAppAdminViews(repo: OrganizationRepository): AppAdminView[] {
   const registrations = repo.listAppRegistrations()
@@ -110,9 +110,9 @@ export async function deleteCustomApp(
   appId: string
 ): Promise<DeleteAppResult> {
   const app = repo.getApp(appId)
-  if (!app) throw new Error('要删除的应用不存在。')
+  if (!app) throw new Error('要删除的工具包不存在。')
   if (app.kind === 'builtin') {
-    throw new Error('内置应用随安装包提供，不能在设置页删除。')
+    throw new Error('内置工具包随安装包提供，不能在设置页删除。')
   }
   const registrations = repo.listAppRegistrations(app.id)
   let filesMoved = false

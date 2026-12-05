@@ -2,7 +2,7 @@
  * 工具层共用的身份、服务契约与目标解析。
  *
  * 身份由运行时按会话注入，模型只能传业务参数，不能改这里的字段。
- * bot / 团队 / 应用统一按 id 或名称解析；解析失败抛出带错误码的异常，
+ * bot / 团队 / 工具包统一按 id 或名称解析；解析失败抛出带错误码的异常，
  * 由各工具的结果层转成可读文本。
  */
 import type {
@@ -93,15 +93,17 @@ export interface AgentServices {
   actions: SystemActionService
   modelSettings?: ModelSettingsService
   tasks?: TaskGateway
-  /** 受控应用目录服务：扫描目录、登记应用、生成命令入口。 */
+  /** 受控工具包目录服务：扫描目录、登记工具包、生成命令入口。 */
   customApps?: CustomAppService
-  /** 应用命令入口目录；shell 工具把它拼在 PATH 最前面。 */
+  /** 工具包命令入口目录；shell 工具把它拼在 PATH 最前面。 */
   appBinDir?: string
-  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件、内置应用目录。 */
+  /** 运行时 RPC 命名管道；系统管家会话的 shell 会注入给 CLI。 */
+  rpcPipe?: string
+  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件、内置工具包目录。 */
   protectedPaths?: string[]
   /** 可读但不可写的路径：内置 / 用户技能目录。 */
   readOnlyPaths?: string[]
-  /** 执行命令前把新建 / 删除的应用同步成命令入口。 */
+  /** 执行命令前把新建 / 删除的工具包同步成命令入口。 */
   syncApps?: () => Promise<void>
 }
 
@@ -160,12 +162,12 @@ export function resolveOrganization(repo: OrganizationRepository, ref: string): 
 
 export function resolveAppRef(repo: OrganizationRepository, ref: string): AppRecord {
   const text = (ref ?? '').trim()
-  if (!text) throw new ToolArgumentError('请指明应用（id、命令或名称）。')
+  if (!text) throw new ToolArgumentError('请指明工具包（id、命令或名称）。')
   const app =
     repo.getApp(text) ??
     repo.getAppByCommand(text) ??
     repo.listApps().find((item) => item.name === text) ??
     null
-  if (!app) throw new LookupError('not_found', `找不到应用「${text}」。`)
+  if (!app) throw new LookupError('not_found', `找不到工具包「${text}」。`)
   return app
 }

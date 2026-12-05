@@ -12,7 +12,7 @@ export interface ModelRef {
   modelId: string
 }
 
-/** 真正写入应用状态的设置（不含密钥）。 */
+/** 真正写入 Raya 状态的设置（不含密钥）。 */
 export interface ModelSettingsData {
   defaultProviderId: string
   defaultModelId: string
@@ -21,7 +21,7 @@ export interface ModelSettingsData {
   updatedAt: string | null
 }
 
-/** 已绑定的一家供应商，以及它在本应用内预选的模型 id。 */
+/** 已绑定的一家供应商，以及它在Raya 内预选的模型 id。 */
 export interface BoundProvider {
   providerId: string
   preselected: string[]
@@ -37,6 +37,49 @@ export interface ModelCandidate extends ModelRef {
   keyConfigured: boolean
   /** 是否真的可用：不需要密钥，或已经有 Raya / 本机 PI 的凭据。 */
   available: boolean
+}
+
+/** 系统命令读取的提供商概览：目录 + 绑定 / 密钥状态；不含任何密钥明文。 */
+export interface ProviderOverviewItem {
+  id: string
+  name: string
+  bound: boolean
+  keyRequired: boolean
+  /** Raya 是否保存了密钥；未绑定时为 null（不适用）。 */
+  keyConfigured: boolean | null
+  /** 已绑定的供应商是否可用；未绑定时为 null（不适用）。 */
+  available: boolean | null
+  preselected: Array<{ id: string; name: string }>
+  /** 本机目录里的模型数量；完整模型列表留给后续独立命令，避免列表输出过大。 */
+  modelCount: number
+}
+
+export interface ProviderDefaultView {
+  providerId: string
+  modelId: string
+  providerName: string
+  modelName: string
+  available: boolean
+}
+
+export interface ProviderOverrideView {
+  botId: string
+  botName: string
+  teamName: string | null
+  providerId: string
+  modelId: string
+  providerName: string
+  modelName: string
+}
+
+/** `raya provider list` 的只读数据：默认模型、bot 覆盖与全部提供商目录。 */
+export interface ProviderOverview {
+  customized: boolean
+  default: ProviderDefaultView | null
+  overrides: ProviderOverrideView[]
+  providers: ProviderOverviewItem[]
+  source: string
+  error: string | null
 }
 
 /** 界面看到的已绑定供应商：只有布尔状态，没有密钥明文。 */

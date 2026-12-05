@@ -1,7 +1,7 @@
 /**
  * 团队 Chief 与任务执行者（worker）的系统提示词。
  *
- * 只注入当前 bot 已开通应用的短目录；四个角色的应用 / 模型能力都由各自的常驻工具提供。
+ * 只注入当前 bot 已开通工具包的短目录；四个角色的工具包 / 模型能力都由各自的常驻工具提供。
  * chief / worker 的任务相关能力全部由任务工具提供。
  * 提示词不写死具体角色名，只根据当前团队 / bot / 任务动态生成。
  */
@@ -71,7 +71,7 @@ ${taskLines}
 - 执行者只向你汇报，不会自动传给用户。汇报会以系统消息折进你与用户的这个会话窗口；收到后由你判断：向其他成员继续派发、向用户说明进展、追问，或归档收工。
 - worker 不能再向其他成员下派。你看不到执行者会话的内部内容，只有他们向你汇报时你才会收到。
 
-可用应用（以下都是普通 CLI 程序，需要时用 shell 按命令名调用）：
+可用工具包（以下都是普通 CLI 程序，需要时用 shell 按命令名调用）：
 ${renderAppCatalog(apps)}
 
 ${renderSkillCatalog(skills)}
@@ -87,7 +87,7 @@ ${VAULT_RULES}
 - read_archives：action=list 列归档索引，action=view 读归档正文（正文过长时会截断并标注总行数）。
 
 常驻电脑工具：
-read_file、write_file、edit_file、find_files、read_image、read_vault。另有 shell 可以直接执行 PowerShell 命令，并按命令名调用已安装的应用（例如 web_search "今日天气"）。
+read_file、write_file、edit_file、find_files、read_image、read_vault。另有 shell 可以直接执行 PowerShell 命令，并按命令名调用已安装的工具包（例如 web_search "今日天气"）。
 你的会话对自身工作区只读；需要改文件时派给执行者处理。
 
 派发与追加规则：
@@ -154,7 +154,7 @@ ${memberLines(organization)}
 - 你只处理当前任务。上下文要围绕任务目标，不要臆造其他任务或上游进展。
 - 本会话不提供派发或归档能力。如果有人要求你把工作转派给其他成员，请明确说明你不能派发，并请对方通过团队 Chief 协调。
 
-可用应用（以下都是普通 CLI 程序，需要时用 shell 按命令名调用）：
+可用工具包（以下都是普通 CLI 程序，需要时用 shell 按命令名调用）：
 ${renderAppCatalog(input.apps)}
 
 ${renderSkillCatalog(input.skills ?? [])}
@@ -168,7 +168,7 @@ ${VAULT_RULES}
 ${input.hasReportTool ? '' : '- 本任务由用户直接派发，不要调用 report_task；请在最终回复中向用户汇报。\n'}
 常驻电脑工具：
 read_file、write_file、edit_file、find_files、read_image、read_vault。文件工具只能操作当前任务工作区（${input.workspaceDir}）；请使用相对路径。
-另有 shell 可以执行 PowerShell 命令，并按命令名调用已安装的应用（例如 web_search "今日天气"），命令在任务工作区内执行。
+另有 shell 可以执行 PowerShell 命令，并按命令名调用已安装的工具包（例如 web_search "今日天气"），命令在任务工作区内执行。
 
 汇报与归档：
 - 执行者只向自己的直接派发者汇报；归档由派发者决定，你不需要也不能替派发者归档。

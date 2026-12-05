@@ -218,7 +218,7 @@ export class RuntimeSupervisor {
           status: 'stopped',
           pid: null,
           latencyMs: null,
-          detail: '应用退出，后台运行时已停止'
+          detail: 'Raya 退出，后台运行时已停止'
         })
         for (const state of this.chatStates.values()) {
           this.applyChatState({
@@ -468,10 +468,10 @@ export class RuntimeSupervisor {
   async applyModelOperation(operation: ModelSettingsOperation): Promise<ModelSettingsView> {
     const ack = await this.request<SettingsAckMessage>(
       { type: 'settings-apply-operation', requestId: randomUUID(), operation },
-      '应用供应商与模型设置',
+      '保存供应商与模型设置',
       ORG_REQUEST_TIMEOUT_MS
     )
-    if (!ack.ok || !ack.settings) throw new Error(ack.error ?? '应用供应商与模型设置失败。')
+    if (!ack.ok || !ack.settings) throw new Error(ack.error ?? '保存供应商与模型设置失败。')
     return ack.settings
   }
 
@@ -492,21 +492,21 @@ export class RuntimeSupervisor {
   async listApps(): Promise<AppAdminView[]> {
     const ack = await this.request<AppsAckMessage>(
       { type: 'apps-list', requestId: randomUUID() },
-      '列出应用',
+      '列出工具包',
       ORG_REQUEST_TIMEOUT_MS
     )
-    if (!ack.ok || !ack.apps) throw new Error(ack.error ?? '列出应用失败。')
+    if (!ack.ok || !ack.apps) throw new Error(ack.error ?? '列出工具包失败。')
     return ack.apps.map((app) => ({ ...app }))
   }
 
   async deleteApp(appId: string): Promise<AppAdminView[]> {
     const ack = await this.request<AppsAckMessage>(
       { type: 'apps-delete', requestId: randomUUID(), appId },
-      '删除应用',
+      '删除工具包',
       ARCHIVE_REQUEST_TIMEOUT_MS
     )
-    if (!ack.ok) throw new Error(ack.error ?? '删除应用失败。')
-    if (!ack.apps) throw new Error('删除应用后没有返回最新应用列表。')
+    if (!ack.ok) throw new Error(ack.error ?? '删除工具包失败。')
+    if (!ack.apps) throw new Error('删除工具包后没有返回最新工具包列表。')
     return ack.apps.map((app) => ({ ...app }))
   }
 
@@ -634,7 +634,7 @@ export class RuntimeSupervisor {
     }
   }
 
-  /** 应用退出时先请求 runtime 释放会话和 SQLite，再终止进程。 */
+  /** Raya 退出时先请求 runtime 释放会话和 SQLite，再终止进程。 */
   async shutdown(): Promise<void> {
     if (!this.child) return
     this.stopping = true
@@ -657,7 +657,7 @@ export class RuntimeSupervisor {
       status: 'stopped',
       pid: null,
       latencyMs: null,
-      detail: '应用退出，后台运行时已停止'
+      detail: 'Raya 退出，后台运行时已停止'
     })
     for (const state of this.chatStates.values()) {
       this.applyChatState({

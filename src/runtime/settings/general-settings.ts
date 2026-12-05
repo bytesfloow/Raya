@@ -2,7 +2,7 @@
  * 通用设置服务。
  *
  * 与模型设置分开：调试模式不依赖 PI 模型目录，模型读取失败时也应该能开关。
- * 非密钥偏好复用 SQLite app_state，跟随应用数据一起持久化。
+ * 非密钥偏好复用 SQLite app_state，跟随 Raya 数据一起持久化。
  */
 import type { OrganizationRepository } from '../../persistence'
 import type { GeneralSettingsView } from '../../shared/general-settings'

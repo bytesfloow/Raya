@@ -13,7 +13,7 @@ export interface GeneralSettingsState {
 }
 
 /**
- * 通用设置在应用启动时读取一次，不依赖设置页是否打开。
+ * 通用设置在 Raya 启动时读取一次，不依赖设置页是否打开。
  * ChatPanel / 只读任务会话需要根据调试开关决定是否显示按钮。
  */
 export function useGeneralSettings(): GeneralSettingsState {

@@ -2,10 +2,10 @@
  * 常驻电脑操作工具。
  *
  * 只保留：读文件、写文件、编辑文件、文件搜索、读图片。
- * 执行命令与应用调用由 shell 工具承担。
+ * 执行命令与工具包调用由 shell 工具承担。
  *
  * 路径不再限制在会话工作区：相对路径按工作区解析，绝对路径按原样访问。
- * 只有受保护路径（数据库、密钥 / 保险库文件、内置应用目录）一律拒绝。
+ * 只有受保护路径（数据库、密钥 / 保险库文件、内置工具包目录）一律拒绝。
  */
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -40,7 +40,7 @@ interface ToolError extends Error {
 export interface ComputerToolOptions {
   workspaceDir: string
   access: 'readwrite' | 'readonly'
-  /** 一律拒绝访问的路径（数据库、密钥 / 保险库文件、内置应用目录）。 */
+  /** 一律拒绝访问的路径（数据库、密钥 / 保险库文件、内置工具包目录）。 */
   protectedPaths?: string[]
   /** 可读但不可写的路径（内置 / 用户技能目录）。 */
   readOnlyPaths?: string[]
@@ -223,7 +223,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     label: '读取文件',
     description:
       '读取文本文件。相对路径按当前工作区解析，也可以直接给绝对路径；' +
-      '数据库、密钥文件与内置应用目录拒绝访问，技能目录可读。图片请使用 read_image。',
+      '数据库、密钥文件与内置工具包目录拒绝访问，技能目录可读。图片请使用 read_image。',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
@@ -293,7 +293,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     label: '写入文件',
     description:
       '把文本写入文件；父目录不存在时自动创建。相对路径按当前工作区解析，也可以直接给绝对路径。' +
-      '会覆盖已有文件；数据库、密钥文件与内置应用目录拒绝访问，技能目录只读。',
+      '会覆盖已有文件；数据库、密钥文件与内置工具包目录拒绝访问，技能目录只读。',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',

@@ -44,7 +44,7 @@ const CHIEF_STARTERS = [
   '介绍一下这个团队里有谁'
 ]
 
-const MAIN_STARTERS = ['列出当前团队和 bot', '创建一个新团队，并指定 Chief']
+const MAIN_STARTERS = ['列出当前团队和 bot', '列出本机支持的模型提供商']
 
 type TimelineItem =
   | { key: string; at: string; kind: 'day'; label: string }
@@ -555,7 +555,7 @@ export function ChatPanel({
 
   const headerTitle = subjectName
   const headerSub = isMain
-    ? '系统管理，用对话调整应用、模型与团队'
+    ? '系统管理，用对话查询工具包、模型与团队'
     : `${organizationName ?? '团队'}的对话入口`
 
   const composerPlaceholder = isReadOnly
@@ -565,12 +565,12 @@ export function ChatPanel({
       : `给 ${subjectName} 发消息…`
 
   const composerHint = isMain
-    ? '创建或调整团队、bot 会直接生效；删除类操作会先与你确认。'
+    ? '当前只开放只读查询；变更命令会逐步开放。'
     : null
 
   const emptyTitle = isMain ? '和系统管家开始工作' : '和 Chief 开始工作'
   const emptyBody = isMain
-    ? '用对话调整应用、模型与团队。操作会直接生效，删除类操作会先与你确认。'
+    ? '用对话查询工具包、模型与团队。当前只开放只读查询，变更命令会逐步开放。'
     : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (

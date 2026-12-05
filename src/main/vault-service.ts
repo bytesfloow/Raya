@@ -310,7 +310,7 @@ export class VaultService {
     return this.listView()
   }
 
-  /** 应用退出前把合并中的最近使用时间写盘。 */
+  /** Raya 退出前把合并中的最近使用时间写盘。 */
   async flush(): Promise<void> {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer)
