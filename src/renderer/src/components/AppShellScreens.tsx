@@ -68,7 +68,7 @@ export function SettingsShell({
           </button>
         </div>
         <div className="sub" data-settings-subtitle>
-          通用与模型设置会立即生效。密钥需单独保存。
+          通用与模型设置会立即生效。密钥和保险库条目需按表单保存。
         </div>
       </header>
       <SettingsPage

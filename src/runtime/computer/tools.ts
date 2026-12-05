@@ -5,7 +5,7 @@
  * 执行命令与应用调用由 shell 工具承担。
  *
  * 路径不再限制在会话工作区：相对路径按工作区解析，绝对路径按原样访问。
- * 只有受保护路径（数据库、密钥文件、内置应用目录）一律拒绝。
+ * 只有受保护路径（数据库、密钥 / 保险库文件、内置应用目录）一律拒绝。
  */
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -40,7 +40,7 @@ interface ToolError extends Error {
 export interface ComputerToolOptions {
   workspaceDir: string
   access: 'readwrite' | 'readonly'
-  /** 一律拒绝访问的路径（数据库、密钥文件、内置应用目录）。 */
+  /** 一律拒绝访问的路径（数据库、密钥 / 保险库文件、内置应用目录）。 */
   protectedPaths?: string[]
 }
 

@@ -4,17 +4,21 @@
  * - agent 直接按命令名调用应用：PATH 最前面是应用 bin 目录，命令由生成的 .cmd 入口转发；
  * - cwd 是当前会话工作区，命令不限制在工作区内（权限由用户创建应用时自行兜底）；
  * - 有超时、输出上限，取消或超时会连同子进程树一起结束；
- * - 注入桥环境变量，并在执行期间轮询 CLI 的请求。
+ * - 注入桥环境变量，并在执行期间轮询 CLI 的请求；
+ * - 保险库引用只解析命令里明确出现的名称，按身份由主进程校验后注入环境变量。
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { vaultEnvName } from '../../shared/vault'
 import { POSITIVE_INT, numberParam, requiredText } from '../agent-tools/params'
 import { failureResult, type ToolResult } from '../agent-tools/result'
 import { BRIDGE_ENV, BRIDGE_PROTOCOL_VERSION, RESPONSES_DIR, REQUESTS_DIR } from '../bridge/protocol'
 import type { BridgeHost } from '../bridge/server'
+import { VaultCommandError, prepareVaultCommand } from '../vault/command'
+import { registerVaultSecrets } from '../vault/redaction'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_TIMEOUT_MS = 600_000
@@ -31,6 +35,11 @@ export interface ShellToolOptions {
   bridgeEnv?: Record<string, string>
   /** 为本次调用创建桥；返回 null 表示这条命令不支持桥。 */
   bridge?: (linkDir: string, command: string, signal?: AbortSignal) => BridgeHost | null
+  /**
+   * 保险库解析：只传命令里明确引用到的名称，主进程按 bot / 团队校验授权。
+   * 任何一个名称失败都应抛错，调用方会整体拒绝执行（fail closed）。
+   */
+  vaultResolve?: (names: string[]) => Promise<Record<string, string>>
 }
 
 interface ShellRunResult {
@@ -52,7 +61,13 @@ function killTree(pid: number | undefined): void {
   killer.on('error', () => undefined)
 }
 
-function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: number, signal?: AbortSignal): Promise<ShellRunResult> {
+function runPowerShell(
+  command: string,
+  options: ShellToolOptions,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  vaultEnv?: Record<string, string>
+): Promise<ShellRunResult> {
   const startedAt = Date.now()
   const scriptPath = path.join(os.tmpdir(), `raya-shell-${randomUUID()}.ps1`)
   const linkDir = options.bridge ? path.join(os.tmpdir(), `raya-bridge-${randomUUID()}`) : null
@@ -65,12 +80,16 @@ function runPowerShell(command: string, options: ShellToolOptions, timeoutMs: nu
     'if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }',
     ''
   ].join('\n')
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    PATH: `${options.binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-    RAYA_BIN_DIR: options.binDir,
-    ...(options.bridgeEnv ?? {})
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  // RAYA_VAULT_* 只允许来自本次解析结果；清掉外部同名变量，避免被误认为密钥引用。
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith('RAYA_VAULT_')) delete env[key]
   }
+  env.PATH = `${options.binDir}${path.delimiter}${process.env.PATH ?? ''}`
+  env.RAYA_BIN_DIR = options.binDir
+  Object.assign(env, options.bridgeEnv ?? {})
+  // 只注入本次命令明确引用到的条目；值只存在于这个子进程的环境里。
+  Object.assign(env, vaultEnv ?? {})
   if (linkDir) {
     env[BRIDGE_ENV.linkDir] = linkDir
     env[BRIDGE_ENV.protocol] = String(BRIDGE_PROTOCOL_VERSION)
@@ -199,7 +218,8 @@ export function createShellTool(options: ShellToolOptions): unknown {
       '在当前工作区执行一条 PowerShell 命令，返回合并后的 stdout / stderr 与退出码。' +
       '应用就是普通 CLI 程序：直接用命令名调用，例如 `web_search "today weather"`，不要写脚本路径。' +
       '命令在当前会话工作区内执行；默认超时 120 秒，可用 timeout 覆盖（最多 600 秒）；输出超限会截断。' +
-      '非 0 退出码是命令自身的运行结果，按输出判断原因。',
+      '非 0 退出码是命令自身的运行结果，按输出判断原因。' +
+      '需要保险库里的密码 / API Key 时，先用 read_vault 查看可用条目，再用 `$env:RAYA_VAULT_<名称>` 引用（放在双引号里）；不要回显或写入文件。',
     annotations: { openWorldHint: true },
     parameters: {
       type: 'object',
@@ -225,11 +245,55 @@ export function createShellTool(options: ShellToolOptions): unknown {
     ): Promise<ToolResult> {
       let command = ''
       try {
-        command = requiredText(params, 'command', 'PowerShell 命令')
+        const rawCommand = requiredText(params, 'command', 'PowerShell 命令')
+        // 只把占位符归一化成环境变量名；临时脚本里永远不会出现密钥值。
+        const prepared = prepareVaultCommand(rawCommand)
+        command = prepared.command
+        let vaultEnv: Record<string, string> | undefined
+        if (prepared.names.length > 0) {
+          if (!options.vaultResolve) {
+            return failureResult(
+              '当前会话没有接入保险库，无法使用密钥引用。命令未执行。',
+              'vault_unavailable',
+              { command }
+            )
+          }
+          let values: Record<string, string>
+          try {
+            values = await options.vaultResolve(prepared.names)
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            return failureResult(
+              `保险库解析失败：${detail}。命令未执行。`,
+              'vault_denied',
+              { command }
+            )
+          }
+          vaultEnv = {}
+          for (const name of prepared.names) {
+            const value = values[name]
+            if (typeof value !== 'string' || value.length === 0) {
+              return failureResult(
+                `保险库条目「${name}」没有可用的值。命令未执行。`,
+                'vault_unavailable',
+                { command }
+              )
+            }
+            vaultEnv[vaultEnvName(name)] = value
+          }
+          // 在命令执行前登记，输出一旦回显也能在返回前打码。
+          registerVaultSecrets(values)
+        }
         const requested = numberParam(params, 'timeout', POSITIVE_INT) ?? DEFAULT_TIMEOUT_MS
         const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1000, requested))
         await options.beforeRun?.()
-        const result = await runPowerShell(command, { ...options, workspaceDir }, timeoutMs, signal)
+        const result = await runPowerShell(
+          command,
+          { ...options, workspaceDir },
+          timeoutMs,
+          signal,
+          vaultEnv
+        )
         const head = [
           `退出码：${result.exitCode === null ? '未知' : result.exitCode}`,
           `用时：${(result.durationMs / 1000).toFixed(1)}s`,
@@ -261,6 +325,13 @@ export function createShellTool(options: ShellToolOptions): unknown {
           isError: result.exitCode !== 0
         }
       } catch (error) {
+        if (error instanceof VaultCommandError) {
+          return failureResult(
+            `保险库引用无效：${error.message} 命令未执行。`,
+            'invalid_vault_reference',
+            { command }
+          )
+        }
         const detail = error instanceof Error ? error.message : String(error)
         return failureResult(`执行命令失败：${detail}`, 'failed', { command })
       }

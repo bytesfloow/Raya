@@ -55,6 +55,7 @@ const TOOL_LABEL: Record<string, string> = {
   manage_app_access: '提交应用开通变更',
   read_models: '读取模型设置',
   manage_model: '提交模型分配变更',
+  read_vault: '查看保险库',
   read_organization: '读取团队结构',
   manage_bot: '提交成员变更',
   manage_team: '提交团队变更',

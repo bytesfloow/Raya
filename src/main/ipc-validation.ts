@@ -1,4 +1,9 @@
 import type { ModelSettingsOperation } from '../shared/model-settings'
+import type {
+  VaultCreateInput,
+  VaultGrant,
+  VaultUpdateInput
+} from '../shared/vault'
 
 /**
  * 主进程只做结构检查；业务合法性由 ModelSettingsService.validateOperation 裁决。
@@ -25,4 +30,76 @@ export function requireModelOperation(value: unknown): ModelSettingsOperation {
     if (op.kind !== 'set_override') throw new Error('供应商标识无效。')
   }
   return value as ModelSettingsOperation
+}
+
+/**
+ * 保险库 IPC 边界只做结构检查：字段类型与必填；
+ * 引用名格式、值大小、授权对象去重等业务校验由 VaultService 统一裁决。
+ */
+function vaultString(value: unknown, name: string, optional = false): string {
+  if (value === undefined || value === null) {
+    if (optional) return ''
+    throw new Error(`${name}无效。`)
+  }
+  if (typeof value !== 'string') throw new Error(`${name}无效。`)
+  return value
+}
+
+function requireVaultGrants(value: unknown): VaultGrant[] {
+  if (!Array.isArray(value)) throw new Error('授权范围无效。')
+  return value.map((item) => {
+    if (!item || typeof item !== 'object') throw new Error('授权范围无效。')
+    const grant = item as Record<string, unknown>
+    if (grant.type === 'all') return { type: 'all' }
+    if (grant.type !== 'organization' && grant.type !== 'bot') {
+      throw new Error('授权范围无效。')
+    }
+    if (typeof grant.id !== 'string' || !grant.id.trim()) {
+      throw new Error('授权对象无效。')
+    }
+    return { type: grant.type, id: grant.id }
+  })
+}
+
+export function requireVaultCreateInput(value: unknown): VaultCreateInput {
+  if (!value || typeof value !== 'object') throw new Error('保险库条目参数无效。')
+  const input = value as Record<string, unknown>
+  if (typeof input.name !== 'string' || !input.name.trim()) {
+    throw new Error('引用名不能为空。')
+  }
+  if (typeof input.value !== 'string' || input.value.length === 0) {
+    throw new Error('密钥值不能为空。')
+  }
+  return {
+    name: input.name,
+    description: vaultString(input.description, '用途说明', true),
+    value: input.value,
+    grants: requireVaultGrants(input.grants ?? []),
+    enabled: input.enabled !== false
+  }
+}
+
+export function requireVaultUpdateInput(value: unknown): VaultUpdateInput {
+  if (!value || typeof value !== 'object') throw new Error('保险库条目参数无效。')
+  const input = value as Record<string, unknown>
+  if (typeof input.id !== 'string' || !input.id.trim()) {
+    throw new Error('保险库条目标识无效。')
+  }
+  if (input.value !== undefined && input.value !== null && typeof input.value !== 'string') {
+    throw new Error('密钥值无效。')
+  }
+  return {
+    id: input.id.trim(),
+    description: vaultString(input.description, '用途说明', true),
+    grants: requireVaultGrants(input.grants ?? []),
+    enabled: input.enabled !== false,
+    ...(typeof input.value === 'string' && input.value.length > 0
+      ? { value: input.value }
+      : {})
+  }
+}
+
+export function requireVaultId(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('保险库条目标识无效。')
+  return value.trim()
 }

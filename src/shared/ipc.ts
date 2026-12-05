@@ -23,6 +23,7 @@ import type {
   ModelSettingsView
 } from './model-settings'
 import type { AppAdminView } from './apps'
+import type { VaultCreateInput, VaultUpdateInput, VaultView } from './vault'
 
 export const IPC_CHANNELS = {
   runtimeGetHealth: 'runtime:get-health',
@@ -55,6 +56,12 @@ export const IPC_CHANNELS = {
   settingsCheckBlock: 'settings:check-block',
   appsList: 'apps:list',
   appsDelete: 'apps:delete',
+  vaultList: 'vault:list',
+  vaultCreate: 'vault:create',
+  vaultUpdate: 'vault:update',
+  vaultDelete: 'vault:delete',
+  vaultSetEnabled: 'vault:set-enabled',
+  vaultReset: 'vault:reset',
   appOpenExternal: 'app:open-external'
 } as const
 
@@ -148,6 +155,16 @@ export interface RayaApi {
     list: () => Promise<AppAdminView[]>
     /** 删除自定义应用；内置应用在服务层拒绝。 */
     delete: (appId: string) => Promise<AppAdminView[]>
+  }
+  vault: {
+    /** 列出全部条目（设置页视图）；绝不返回密钥值。 */
+    list: () => Promise<VaultView>
+    create: (input: VaultCreateInput) => Promise<VaultView>
+    update: (input: VaultUpdateInput) => Promise<VaultView>
+    remove: (id: string) => Promise<VaultView>
+    setEnabled: (id: string, enabled: boolean) => Promise<VaultView>
+    /** 保险库文件损坏时的恢复入口：清空所有条目与密钥。 */
+    reset: () => Promise<VaultView>
   }
   app: {
     getInfo: () => Promise<AppInfo>

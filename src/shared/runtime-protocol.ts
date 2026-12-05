@@ -27,13 +27,15 @@ import type {
 import type { AppAdminView, DeleteAppResult } from './apps'
 import type { GeneralSettingsView } from './general-settings'
 import type { ChatDebugSnapshot } from './debug'
+import type { VaultAgentEntry } from './vault'
 
 /**
  * 10：用户只能与团队 Chief 对话，移除用户–成员直达任务（task-start / archive / delete）；
  * 执行者的任务会话只保留只读查看。
+ * 11：新增保险库解析 / 列表请求。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 11
+export const RUNTIME_PROTOCOL_VERSION = 12
 
 export interface PingRequest {
   type: 'ping'
@@ -209,6 +211,33 @@ export interface AppsDeleteRequest {
   appId: string
 }
 
+/** 保险库：runtime 只报条目名，主进程校验授权并返回本次要用的值。 */
+export interface VaultListRequest {
+  type: 'vault-list'
+  requestId: string
+  botId: string
+  organizationId: string | null
+}
+
+export interface VaultResolveRequest {
+  type: 'vault-resolve'
+  requestId: string
+  botId: string
+  organizationId: string | null
+  conversationId: string
+  names: string[]
+}
+
+/** 对保险库请求的统一应答；entries 与 values 互斥。 */
+export interface VaultAckMessage {
+  type: 'vault-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  entries?: VaultAgentEntry[]
+  values?: Record<string, string>
+}
+
 /** utilityProcess 中没有 safeStorage，密钥加解密由主进程代理。 */
 export interface SettingsEncryptRequest {
   type: 'settings-encrypt'
@@ -259,6 +288,7 @@ export type MainToRuntimeMessage =
   | SettingsCheckBlockRequest
   | AppsListRequest
   | AppsDeleteRequest
+  | VaultAckMessage
   | RuntimeCloseRequest
   | SettingsCryptoResponse
 
@@ -380,6 +410,8 @@ export type RuntimeToMainMessage =
   | TaskAckMessage
   | SettingsAckMessage
   | AppsAckMessage
+  | VaultListRequest
+  | VaultResolveRequest
   | SettingsEncryptRequest
   | SettingsDecryptRequest
   | RuntimeClosedMessage

@@ -16,5 +16,7 @@ Thumbs.db
 *.pem
 *.p12
 **/raya-model-keys.json
+**/raya-vault.json
+**/raya-vault.json.tmp
 **/auth.json
 **/*.db

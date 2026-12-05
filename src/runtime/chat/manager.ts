@@ -47,6 +47,7 @@ import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
 import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
 import type { ArchiveResult, TaskStoreService } from '../tasks/store'
 import type { ModelSettingsService } from '../settings/model-settings'
+import { VAULT_FILE_NAME } from '../../shared/vault'
 import { ChatDebugSnapshotStore } from './debug-snapshots'
 
 interface ConversationManagerOptions {
@@ -646,10 +647,20 @@ export class ConversationManager {
     }
   }
 
-  /** 文件工具一律拒绝访问的路径：数据库、密钥文件与内置应用目录。 */
+  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件与内置应用目录。 */
   private protectedPaths(): string[] {
     const databasePath = this.repo.databasePath
-    const paths = [databasePath, join(dirname(databasePath), 'raya-model-keys.json')]
+    const dataDir = dirname(databasePath)
+    // 主进程用 RAYA_APP_VAULT_PATH 把真实位置传进来；内存库测试时 dirname(:memory:) 不可用。
+    // 不能使用 RAYA_VAULT_ 前缀，那个命名空间保留给注入给 shell 的密钥变量。
+    const vaultPath =
+      process.env.RAYA_APP_VAULT_PATH?.trim() || join(dataDir, VAULT_FILE_NAME)
+    const paths = [
+      databasePath,
+      join(dataDir, 'raya-model-keys.json'),
+      vaultPath,
+      `${vaultPath}.tmp`
+    ]
     if (this.customApps) paths.push(this.customApps.builtinRoot)
     return paths
   }

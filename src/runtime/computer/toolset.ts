@@ -15,6 +15,9 @@ import { firstCommandWord } from '../bridge/attribution'
 import { BRIDGE_ENV } from '../bridge/protocol'
 import { canApply, canQuery, type BridgeCaller } from '../bridge/registry'
 import { createBridgeHost } from '../bridge/server'
+import { vaultClient } from '../vault/client'
+import { wrapToolsWithVaultRedaction } from '../vault/redaction'
+import { createReadVaultTool } from '../vault/tool'
 
 export interface RayaToolsetOptions {
   role: AgentRole
@@ -49,6 +52,7 @@ function createShell(
       [BRIDGE_ENV.role]: identity.role,
       [BRIDGE_ENV.workspaceDir]: workspaceDir
     },
+    vaultResolve: (names) => vaultClient.resolve(identity, names),
     bridge: (linkDir, command) => {
       const caller = resolveCaller(services, identity, command)
       // 两边都没权限时不必起桥，省掉每 100ms 的轮询。
@@ -98,20 +102,29 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
     protectedPaths: services.protectedPaths
   })
   const shell = createShell(services, workspaceDir, identity)
+  const readVault = createReadVaultTool(identity)
+  let tools: unknown[] = []
   switch (role) {
     case 'system':
-      return [...computerTools, shell]
+      tools = [...computerTools, shell, readVault]
+      break
     case 'chief':
-      return [
+      tools = [
         ...computerTools,
         shell,
+        readVault,
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
+      break
     case 'worker':
-      return [
+      tools = [
         ...computerTools,
         shell,
+        readVault,
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
+      break
   }
+  // 所有工具结果在交给模型 / 界面 / 会话文件前统一过一遍密钥打码。
+  return wrapToolsWithVaultRedaction(tools)
 }

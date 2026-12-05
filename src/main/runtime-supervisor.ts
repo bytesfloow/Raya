@@ -42,8 +42,10 @@ import {
   type RuntimeReadyMessage,
   type RuntimeToMainMessage,
   type SettingsAckMessage,
-  type TaskAckMessage
+  type TaskAckMessage,
+  type VaultAckMessage
 } from '../shared/runtime-protocol'
+import type { VaultService } from './vault-service'
 
 const READY_TIMEOUT_MS = 8_000
 const PING_TIMEOUT_MS = 4_000
@@ -103,7 +105,8 @@ export class RuntimeSupervisor {
     private readonly appsDir: string,
     private readonly builtinAppsDir: string,
     private readonly appBinDir: string,
-    private readonly databasePath: string
+    private readonly databasePath: string,
+    private readonly vault: VaultService
   ) {}
 
   getHealth(): RuntimeHealth {
@@ -151,7 +154,8 @@ export class RuntimeSupervisor {
         RAYA_APPS_DIR: this.appsDir,
         RAYA_BUILTIN_APPS_DIR: this.builtinAppsDir,
         RAYA_APP_BIN_DIR: this.appBinDir,
-        RAYA_DB_PATH: this.databasePath
+        RAYA_DB_PATH: this.databasePath,
+        RAYA_APP_VAULT_PATH: this.vault.getPath()
       }
     })
     this.child = child
@@ -620,6 +624,57 @@ export class RuntimeSupervisor {
     }
   }
 
+  /** `read_vault`：只回条目名与用途，值永远不经过这条通道。 */
+  private handleVaultList(message: {
+    requestId: string
+    botId: string
+    organizationId: string | null
+  }): void {
+    try {
+      const entries = this.vault.listForAgent({
+        botId: message.botId,
+        organizationId: message.organizationId
+      })
+      this.postVaultAck({ requestId: message.requestId, ok: true, entries })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error(`[raya:main] vault list failed: ${detail}`)
+      this.postVaultAck({ requestId: message.requestId, ok: false, error: detail })
+    }
+  }
+
+  /** shell 执行前的解析：主进程逐项校验授权，任何一个失败都整体失败。 */
+  private handleVaultResolve(message: {
+    requestId: string
+    botId: string
+    organizationId: string | null
+    conversationId: string
+    names: string[]
+  }): void {
+    try {
+      if (!Array.isArray(message.names) || message.names.length === 0) {
+        throw new Error('保险库引用为空。')
+      }
+      const values = this.vault.resolveForAgent(
+        { botId: message.botId, organizationId: message.organizationId },
+        message.names,
+        message.conversationId
+      )
+      this.postVaultAck({ requestId: message.requestId, ok: true, values })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      // 失败原因只包含条目名和授权说明，不含密钥值。
+      console.error(`[raya:main] vault resolve failed bot=${message.botId}: ${detail}`)
+      this.postVaultAck({ requestId: message.requestId, ok: false, error: detail })
+    }
+  }
+
+  private postVaultAck(
+    payload: Omit<VaultAckMessage, 'type'>
+  ): void {
+    this.child?.postMessage({ type: 'vault-ack', ...payload } satisfies MainToRuntimeMessage)
+  }
+
   private handleRuntimeMessage(message: RuntimeToMainMessage): void {
     if (!message || typeof message !== 'object') return
 
@@ -662,6 +717,12 @@ export class RuntimeSupervisor {
         return
       case 'apps-ack':
         this.resolveRequest(message.requestId, message)
+        return
+      case 'vault-list':
+        this.handleVaultList(message)
+        return
+      case 'vault-resolve':
+        this.handleVaultResolve(message)
         return
       case 'settings-encrypt':
         this.handleCryptoRequest(message.requestId, 'encrypt', message.text)

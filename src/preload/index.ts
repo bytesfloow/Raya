@@ -135,6 +135,32 @@ const api: RayaApi = {
         import('../shared/apps').AppAdminView[]
       >
   },
+  vault: {
+    list: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultList) as Promise<
+        import('../shared/vault').VaultView
+      >,
+    create: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultCreate, input) as Promise<
+        import('../shared/vault').VaultView
+      >,
+    update: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultUpdate, input) as Promise<
+        import('../shared/vault').VaultView
+      >,
+    remove: (id) =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultDelete, id) as Promise<
+        import('../shared/vault').VaultView
+      >,
+    setEnabled: (id, enabled) =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultSetEnabled, id, enabled) as Promise<
+        import('../shared/vault').VaultView
+      >,
+    reset: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultReset) as Promise<
+        import('../shared/vault').VaultView
+      >
+  },
   app: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.appGetInfo) as Promise<AppInfo>,
     openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.appOpenExternal, url) as Promise<void>

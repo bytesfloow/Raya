@@ -1,12 +1,19 @@
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron'
 import type { AppInfo } from '../shared/ipc'
 import type { SystemAction } from '../shared/organization'
 import type { ListWorkspaceInput, ReadWorkspaceFileInput } from '../shared/workspace'
 import { IPC_CHANNELS } from '../shared/ipc'
-import { requireModelOperation } from './ipc-validation'
+import { VAULT_FILE_NAME } from '../shared/vault'
+import {
+  requireModelOperation,
+  requireVaultCreateInput,
+  requireVaultId,
+  requireVaultUpdateInput
+} from './ipc-validation'
 import { RuntimeSupervisor } from './runtime-supervisor'
 import { installStdioGuard } from './stdio-guard'
+import { VaultService } from './vault-service'
 
 // 必须在任何日志之前：调试时 stdout/stderr 可能是已断开的管道（EPIPE）。
 installStdioGuard()
@@ -20,9 +27,11 @@ interface AppPaths {
   builtinAppsDir: string
   appBinDir: string
   databasePath: string
+  vaultPath: string
 }
 
 let runtimeSupervisor: RuntimeSupervisor | null = null
+let vaultService: VaultService | null = null
 
 /**
  * 路径必须在 app ready 之后再解析：早于 ready 时 `--user-data-dir` 还没生效，
@@ -30,6 +39,15 @@ let runtimeSupervisor: RuntimeSupervisor | null = null
  */
 function resolveAppPaths(): AppPaths {
   const userDataDir = app.getPath('userData')
+  const rawDatabasePath = process.env.RAYA_DB_PATH?.trim()
+  const databasePath = resolve(rawDatabasePath ?? join(userDataDir, 'raya.db'))
+  // `:memory:` 只是测试开关，不能让 dirname(':memory:') 把保险库落到仓库目录。
+  // 刻意不用 RAYA_VAULT_ 前缀：那个命名空间保留给注入给 shell 的密钥变量。
+  const vaultPath = process.env.RAYA_APP_VAULT_PATH
+    ? resolve(process.env.RAYA_APP_VAULT_PATH)
+    : rawDatabasePath === ':memory:'
+      ? join(userDataDir, VAULT_FILE_NAME)
+      : join(dirname(databasePath), VAULT_FILE_NAME)
   return {
     workspaceDir: resolve(process.env.RAYA_WORKSPACE_DIR ?? join(userDataDir, 'workspaces')),
     appsDir: resolve(process.env.RAYA_APPS_DIR ?? join(userDataDir, 'apps')),
@@ -38,13 +56,19 @@ function resolveAppPaths(): AppPaths {
         join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'apps', 'builtin')
     ),
     appBinDir: resolve(process.env.RAYA_APP_BIN_DIR ?? join(userDataDir, 'bin')),
-    databasePath: resolve(process.env.RAYA_DB_PATH ?? join(userDataDir, 'raya.db'))
+    databasePath,
+    vaultPath
   }
 }
 
 function requireSupervisor(): RuntimeSupervisor {
   if (!runtimeSupervisor) throw new Error('运行时监督器尚未启动。')
   return runtimeSupervisor
+}
+
+function requireVault(): VaultService {
+  if (!vaultService) throw new Error('保险库服务尚未启动。')
+  return vaultService
 }
 
 /**
@@ -243,6 +267,22 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.appsDelete, (_event, appId: unknown) =>
     requireSupervisor().deleteApp(requireString(appId, '应用标识'))
   )
+  ipcMain.handle(IPC_CHANNELS.vaultList, () => requireVault().listView())
+  ipcMain.handle(IPC_CHANNELS.vaultCreate, (_event, input: unknown) =>
+    requireVault().create(requireVaultCreateInput(input))
+  )
+  ipcMain.handle(IPC_CHANNELS.vaultUpdate, (_event, input: unknown) =>
+    requireVault().update(requireVaultUpdateInput(input))
+  )
+  ipcMain.handle(IPC_CHANNELS.vaultDelete, (_event, id: unknown) =>
+    requireVault().remove(requireVaultId(id))
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.vaultSetEnabled,
+    (_event, id: unknown, enabled: unknown) =>
+      requireVault().setEnabled(requireVaultId(id), requireBoolean(enabled, '启用开关'))
+  )
+  ipcMain.handle(IPC_CHANNELS.vaultReset, () => requireVault().reset())
   ipcMain.handle(IPC_CHANNELS.appGetInfo, (): AppInfo => {
     return {
       name: 'Raya',
@@ -344,7 +384,7 @@ function broadcastOrganization(): void {
   })
 }
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) {
     // 已经有一个实例在跑：本实例不建窗口、不拉 runtime，直接退出。
     console.log('[raya:main] skipping startup without the single-instance lock')
@@ -352,13 +392,16 @@ void app.whenReady().then(() => {
     return
   }
   const paths = resolveAppPaths()
+  const vault = await VaultService.open(paths.vaultPath)
+  vaultService = vault
   runtimeSupervisor = new RuntimeSupervisor(
     join(__dirname, 'runtime.js'),
     paths.workspaceDir,
     paths.appsDir,
     paths.builtinAppsDir,
     paths.appBinDir,
-    paths.databasePath
+    paths.databasePath,
+    vault
   )
   console.log(
     `[raya:main] app ready name=${app.getName()} version=${app.getVersion()} db=${paths.databasePath} workspaces=${paths.workspaceDir}`
@@ -387,10 +430,13 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', (event) => {
   if (quitting) return
-  // 先让 runtime 释放会话和 SQLite，再终止 utilityProcess。
+  // 先让 runtime 释放会话和 SQLite，再终止 utilityProcess；保险库的合并写也在这里收口。
   event.preventDefault()
   quitting = true
-  void requireSupervisor().shutdown().finally(() => {
+  void Promise.all([
+    vaultService?.flush() ?? Promise.resolve(),
+    requireSupervisor().shutdown()
+  ]).finally(() => {
     app.quit()
   })
 })

@@ -5,8 +5,9 @@ import type { ModelCatalogView, ModelSettingsView } from '@shared/model-settings
 import type { OrganizationSnapshot } from '@shared/organization'
 import type { GeneralSettingsView } from '@shared/general-settings'
 import { decodeModelRef, encodeModelRef, type KeyDraft } from '../lib/model-settings'
+import { VaultSettings } from './VaultSettings'
 
-type Category = 'general' | 'providers' | 'models' | 'apps'
+type Category = 'general' | 'providers' | 'models' | 'vault' | 'apps'
 type ProviderView = 'empty' | 'list' | 'add' | 'edit'
 
 interface AddForm {
@@ -440,15 +441,17 @@ export function SettingsPage({
   const baseView =
     category === 'general'
       ? 'general'
-      : category === 'apps'
-        ? 'apps'
-        : !modelReady
-          ? 'loading'
-          : category === 'models'
-            ? candidates.some((item) => item.available)
-              ? 'models'
-              : 'models-empty'
-            : `providers-${providerView}`
+      : category === 'vault'
+        ? 'vault'
+        : category === 'apps'
+          ? 'apps'
+          : !modelReady
+            ? 'loading'
+            : category === 'models'
+              ? candidates.some((item) => item.available)
+                ? 'models'
+                : 'models-empty'
+              : `providers-${providerView}`
 
   // 内置系统命令也是已安装的应用：展示、不可删除。
   const builtinApps = apps?.filter((app) => app.kind === 'builtin') ?? []
@@ -486,6 +489,15 @@ export function SettingsPage({
         </button>
         <button
           type="button"
+          className={`settings-cat${category === 'vault' ? ' active' : ''}`}
+          aria-current={category === 'vault' ? 'page' : undefined}
+          data-settings-cat="vault"
+          onClick={() => switchCategory('vault')}
+        >
+          保险库
+        </button>
+        <button
+          type="button"
           className={`settings-cat${category === 'apps' ? ' active' : ''}`}
           aria-current={category === 'apps' ? 'page' : undefined}
           data-settings-cat="apps"
@@ -508,6 +520,8 @@ export function SettingsPage({
               {error}
             </p>
           ) : null}
+
+          {baseView === 'vault' ? <VaultSettings snapshot={snapshot} /> : null}
 
           {baseView === 'general' ? (
             <section className="settings-view" data-settings-view="general">
