@@ -15,6 +15,7 @@ import type {
   ChatSessionPreview,
   ChatSessionState,
   ChatVaultRequestPart,
+  ChatProviderKeyRequestPart,
   TaskConversationView
 } from '../../shared/chat'
 import type { ChatDebugSnapshot } from '../../shared/debug'
@@ -55,6 +56,7 @@ import { VAULT_FILE_NAME } from '../../shared/vault'
 import { ChatDebugSnapshotStore } from './debug-snapshots'
 import { signRpcIdentity } from '../rpc/auth'
 import type { VaultRequestBroker } from '../vault/request-broker'
+import type { ProviderKeyRequestBroker } from '../provider-keys/request-broker'
 
 interface ConversationManagerOptions {
   repo: OrganizationRepository
@@ -68,6 +70,8 @@ interface ConversationManagerOptions {
   rpcAuthSecret?: string
   /** 保险库填写请求 broker；用于会话取消 / 关闭时清理挂起卡片。 */
   vaultRequests?: VaultRequestBroker
+  /** 供应商密钥卡片 broker；同样需要在会话取消 / 关闭时清理。 */
+  providerKeys?: ProviderKeyRequestBroker
   tasks: TaskStoreService
   emitChat: (event: ChatEvent) => void
   modelSettings?: ModelSettingsService
@@ -194,6 +198,7 @@ export class ConversationManager {
   private readonly rpcPipe?: string
   private readonly rpcAuthSecret?: string
   private readonly vaultRequests?: VaultRequestBroker
+  private readonly providerKeys?: ProviderKeyRequestBroker
   private readonly tasks: TaskStoreService
   private readonly emitChat: (event: ChatEvent) => void
   private readonly modelSettings?: ModelSettingsService
@@ -215,6 +220,7 @@ export class ConversationManager {
     this.rpcPipe = options.rpcPipe
     this.rpcAuthSecret = options.rpcAuthSecret
     this.vaultRequests = options.vaultRequests
+    this.providerKeys = options.providerKeys
     this.tasks = options.tasks
     this.emitChat = options.emitChat
     this.modelSettings = options.modelSettings
@@ -240,6 +246,23 @@ export class ConversationManager {
   updateVaultRequestCard(conversationId: string, part: ChatVaultRequestPart): boolean {
     const service = this.services.get(conversationId)
     return service?.updateVaultRequestCard(part) ?? false
+  }
+
+  /** 供应商密钥卡片与保险库卡片走同一套消息生命周期。 */
+  appendProviderKeyCard(
+    conversationId: string,
+    part: ChatProviderKeyRequestPart
+  ): boolean {
+    const service = this.services.get(conversationId)
+    return service?.appendProviderKeyCard(part) ?? false
+  }
+
+  updateProviderKeyCard(
+    conversationId: string,
+    part: ChatProviderKeyRequestPart
+  ): boolean {
+    const service = this.services.get(conversationId)
+    return service?.updateProviderKeyCard(part) ?? false
   }
 
   /**
@@ -351,6 +374,10 @@ export class ConversationManager {
       conversationId,
       '本轮生成已停止，密钥填写已取消。'
     )
+    this.providerKeys?.cancelConversation(
+      conversationId,
+      '本轮生成已停止，密钥填写已取消。'
+    )
     await service.cancel()
     return service.getState()
   }
@@ -361,6 +388,10 @@ export class ConversationManager {
     }
     const service = await this.getService(conversationId)
     this.vaultRequests?.cancelConversation(
+      conversationId,
+      '会话已重开，密钥填写已取消。'
+    )
+    this.providerKeys?.cancelConversation(
       conversationId,
       '会话已重开，密钥填写已取消。'
     )
@@ -608,6 +639,10 @@ export class ConversationManager {
     this.deferredRebuilds.clear()
     for (const conversationId of this.services.keys()) {
       this.vaultRequests?.cancelConversation(
+        conversationId,
+        '会话已关闭，密钥填写已取消。'
+      )
+      this.providerKeys?.cancelConversation(
         conversationId,
         '会话已关闭，密钥填写已取消。'
       )

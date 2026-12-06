@@ -28,7 +28,8 @@ import {
   type ChatTextPart,
   type ChatToolCall,
   type ChatToolPart,
-  type ChatVaultRequestPart
+  type ChatVaultRequestPart,
+  type ChatProviderKeyRequestPart
 } from '../../shared/chat'
 import type { AppCatalogEntry } from '../../shared/apps'
 import type { TaskRecord } from '../../shared/organization'
@@ -282,11 +283,21 @@ export class ConversationService {
     }
   }
 
+  appendVaultRequestCard(part: ChatVaultRequestPart): boolean {
+    return this.appendRequestCard(part)
+  }
+
+  appendProviderKeyCard(part: ChatProviderKeyRequestPart): boolean {
+    return this.appendRequestCard(part)
+  }
+
   /**
-   * 把保险库填写卡片挂到当前助手消息。卡片插在工具段之后；
+   * 把需要用户填写值的卡片挂到当前助手消息。卡片插在工具段之后；
    * 若当前还有流式正文，先收口再插入，保证顺序与真实执行一致。
    */
-  appendVaultRequestCard(part: ChatVaultRequestPart): boolean {
+  private appendRequestCard(
+    part: ChatVaultRequestPart | ChatProviderKeyRequestPart
+  ): boolean {
     const run = this.pendingRun
     if (!run) return false
     this.flushStreamDeltas()
@@ -311,8 +322,18 @@ export class ConversationService {
     return true
   }
 
-  /** 卡片状态变化：优先更新当前 run；已经收口的消息也能原地更新并落库。 */
   updateVaultRequestCard(part: ChatVaultRequestPart): boolean {
+    return this.updateRequestCard(part)
+  }
+
+  updateProviderKeyCard(part: ChatProviderKeyRequestPart): boolean {
+    return this.updateRequestCard(part)
+  }
+
+  /** 卡片状态变化：优先更新当前 run；已经收口的消息也能原地更新并落库。 */
+  private updateRequestCard(
+    part: ChatVaultRequestPart | ChatProviderKeyRequestPart
+  ): boolean {
     const run = this.pendingRun
     if (run) {
       const index = run.parts.findIndex((item) => item.id === part.id)

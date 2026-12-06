@@ -12,6 +12,8 @@ import {
   requireAppBotIds,
   requireAppId,
   requireModelOperation,
+  requireProviderKeyCancelInput,
+  requireProviderKeySubmitInput,
   requireSkillBotIds,
   requireSkillId,
   requireSkillUploadPath,
@@ -367,6 +369,12 @@ function registerIpcHandlers(): void {
   )
   ipcMain.handle(IPC_CHANNELS.vaultRequestCancel, (_event, input: unknown) =>
     requireSupervisor().cancelVaultRequest(requireVaultRequestCancelInput(input))
+  )
+  ipcMain.handle(IPC_CHANNELS.providerKeySubmit, (_event, input: unknown) =>
+    requireSupervisor().submitProviderKey(requireProviderKeySubmitInput(input))
+  )
+  ipcMain.handle(IPC_CHANNELS.providerKeyCancel, (_event, input: unknown) =>
+    requireSupervisor().cancelProviderKey(requireProviderKeyCancelInput(input))
   )
   ipcMain.handle(IPC_CHANNELS.appGetInfo, (): AppInfo => {
     return {

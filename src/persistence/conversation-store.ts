@@ -72,9 +72,33 @@ export function listConversationMessages(db: DatabaseSync, conversationId: strin
     const tools = parseToolsJson(row.tools_json)
     if (tools) message.tools = tools
     const parts = parsePartsJson(row.parts_json)
-    if (parts) message.parts = parts
+    if (parts) message.parts = expireStaleRequestCards(parts)
     return message
   })
+}
+
+/** 从库里恢复出来的待填卡片已经失去运行时挂起请求，必须标成失效而不是继续可提交。 */
+function expireStaleRequestCards(parts: ChatMessagePart[]): ChatMessagePart[] {
+  const staleMessage = 'Raya 已重启，这张卡片已失效，没有保存任何内容。'
+  let changed = false
+  const next = parts.map((part) => {
+    if (part.kind === 'vault-request' && part.request.state === 'pending') {
+      changed = true
+      return {
+        ...part,
+        request: { ...part.request, state: 'expired' as const, error: staleMessage }
+      }
+    }
+    if (part.kind === 'provider-key-request' && part.request.state === 'pending') {
+      changed = true
+      return {
+        ...part,
+        request: { ...part.request, state: 'expired' as const, error: staleMessage }
+      }
+    }
+    return part
+  })
+  return changed ? next : parts
 }
 
 /** 工具调用记录已脱敏限长；解析失败按「没有记录」处理，绝不让坏数据打断会话恢复。 */

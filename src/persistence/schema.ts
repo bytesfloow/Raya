@@ -289,8 +289,17 @@ function seedMainBot(db: DatabaseSync): void {
     '系统管家',
     'SM',
     '系统管理',
-    '用系统命令查询模型提供商与模型分配；系统变更命令会逐步开放',
+    '用系统命令查询并管理模型提供商、绑定与模型分配',
     now,
     now
+  )
+  // 只替换旧版默认文案；用户手动改过的描述不动。
+  db.prepare(
+    'UPDATE bots SET responsibilities = ?, updated_at = ? WHERE id = ? AND responsibilities = ?'
+  ).run(
+    '用系统命令查询并管理模型提供商、绑定与模型分配',
+    now,
+    MAIN_BOT_ID,
+    '用系统命令查询模型提供商与模型分配；系统变更命令会逐步开放'
   )
 }

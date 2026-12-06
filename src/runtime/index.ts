@@ -34,7 +34,8 @@ import {
   type SettingsAckMessage,
   type SkillsAckMessage,
   type TaskAckMessage,
-  type AppsAckMessage
+  type AppsAckMessage,
+  type ProviderKeyAckMessage
 } from '../shared/runtime-protocol'
 import { SdkSessionBackend } from './chat/sdk-backend'
 import { openPrimaryStorage } from './storage/primary'
@@ -53,6 +54,7 @@ import { CustomAppService } from './apps/custom'
 import { deleteCustomApp, listAppAdminViews, setAppGrants } from './apps/service'
 import { createRpcServer, type RpcServer } from './rpc/server'
 import { VaultRequestBroker } from './vault/request-broker'
+import { ProviderKeyRequestBroker } from './provider-keys/request-broker'
 import {
   recordActiveConversation,
   resolveActiveConversation
@@ -92,6 +94,7 @@ let customApps: CustomAppService | null = null
 let skillService: SkillService | null = null
 let rpcServer: RpcServer | null = null
 let vaultBroker: VaultRequestBroker | null = null
+let providerKeyBroker: ProviderKeyRequestBroker | null = null
 let storageStatus: RuntimeReadyMessage['storageStatus'] = 'error'
 let storageMessage = 'SQLite 尚未初始化。'
 /** 存储打不开时的可读说明；有值时所有需要数据库的请求都直接把它报给界面。 */
@@ -289,6 +292,16 @@ function postSkillsAck(
   post(message)
 }
 
+function postProviderKeyAck(requestId: string, ok: boolean, error?: string): void {
+  const message: ProviderKeyAckMessage = {
+    type: 'provider-key-ack',
+    requestId,
+    ok,
+    ...(error ? { error } : {})
+  }
+  post(message)
+}
+
 async function bootstrap(): Promise<void> {
   // 只有显式内存模式才允许用内存库；否则打不开就如实报错，不假扮成功。
   const opened = await openPrimaryStorage(databasePath, { memory: explicitMemoryMode() })
@@ -384,12 +397,15 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   const rpcAuthSecret = randomBytes(32).toString('hex')
   const broker = new VaultRequestBroker(activeRepo, rpcAuthSecret)
   vaultBroker = broker
+  const keyBroker = new ProviderKeyRequestBroker(rpcAuthSecret)
+  providerKeyBroker = keyBroker
   const server = createRpcServer({
     pipeName: rpcPipeName,
     context: {
       modelSettings: settings,
       rpcAuthSecret,
-      vault: broker
+      vault: broker,
+      providerKeys: keyBroker
     }
   })
   try {
@@ -411,12 +427,14 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     rpcPipe,
     rpcAuthSecret,
     vaultRequests: broker,
+    providerKeys: keyBroker,
     emitChat: postChatEvent,
     modelSettings,
     customApps,
     skills: skillService ?? undefined
   })
   broker.attachHost(manager)
+  keyBroker.attachHost(manager)
   startAcceptFixtures(actions)
 }
 
@@ -884,6 +902,38 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       return
     }
 
+    case 'provider-key-submit': {
+      if (!providerKeyBroker) {
+        postProviderKeyAck(message.requestId, false, '供应商密钥服务尚未初始化。')
+        return
+      }
+      try {
+        const result = await providerKeyBroker.submit({
+          requestId: message.cardRequestId,
+          conversationId: message.conversationId,
+          value: message.value
+        })
+        postProviderKeyAck(message.requestId, result.ok, result.error)
+      } catch (error) {
+        console.error('[raya:provider-keys] submit failed', error)
+        postProviderKeyAck(message.requestId, false, errorText(error))
+      }
+      return
+    }
+
+    case 'provider-key-cancel': {
+      if (!providerKeyBroker) {
+        postProviderKeyAck(message.requestId, false, '供应商密钥服务尚未初始化。')
+        return
+      }
+      const result = providerKeyBroker.cancel({
+        requestId: message.cardRequestId,
+        conversationId: message.conversationId
+      })
+      postProviderKeyAck(message.requestId, result.ok, result.error)
+      return
+    }
+
     case 'vault-request-result': {
       vaultBroker?.handleResult(message)
       return
@@ -891,6 +941,7 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
 
     case 'runtime-close': {
       vaultBroker?.dispose()
+      providerKeyBroker?.dispose()
       await rpcServer?.stop().catch((error: unknown) => {
         console.error('[raya:rpc] stop failed', error)
       })
@@ -931,6 +982,7 @@ function shutdown(reason: string): void {
   const forceExit = setTimeout(() => process.exit(0), 1_500)
   forceExit.unref()
   vaultBroker?.dispose()
+  providerKeyBroker?.dispose()
   void (rpcServer?.stop() ?? Promise.resolve())
     .catch((error: unknown) => {
       console.error('[raya:rpc] stop during shutdown failed', error)

@@ -6,6 +6,7 @@
  * 令牌里没有密钥，只有身份字段；它等同于当前 shell 会话的权限。
  */
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { RpcError } from './errors'
 
 export type RpcIdentityRole = 'system' | 'chief' | 'worker'
 
@@ -90,10 +91,18 @@ export function requireRpcIdentity(
 ): RpcIdentity {
   const identity = verifyRpcIdentity(token, secret)
   if (!identity) {
-    throw new Error('当前命令不在可识别的 Raya 会话中运行，缺少有效的身份令牌。')
+    throw new RpcError(
+      'forbidden',
+      '当前命令不在可识别的 Raya 会话中运行，缺少有效的身份令牌。',
+      '请通过 Raya 的 shell 调用 raya。'
+    )
   }
   if (allowedRoles && !allowedRoles.includes(identity.role)) {
-    throw new Error('当前角色没有执行这个命令的权限。')
+    throw new RpcError(
+      'forbidden',
+      '当前角色没有执行这个命令的权限。',
+      '供应商与模型管理只对系统管家开放。'
+    )
   }
   return identity
 }

@@ -4,7 +4,7 @@
  * 目的：让它一开口就知道世界长什么样，不必每次先跑一轮查询，
  * 也减少它拿旧记忆回答「现在有哪些团队」这类问题。
  * 它是会话创建时的快照，可能过期；提示词里明确说明团队数据没有查询命令，
- * 模型提供商可以用 `raya provider list` 核对。
+ * 模型提供商与模型状态可以用 `raya provider list` 核对或直接管理。
  */
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
@@ -72,7 +72,7 @@ function describeModels(modelSettings?: ModelSettingsService): string | null {
     parts.push('默认模型沿用本机默认（未自定义）')
   }
   if (view.boundProviders.length === 0) {
-    parts.push('还没有绑定任何供应商（需要用户去设置页绑定并填密钥）')
+    parts.push('还没有绑定任何供应商（可以在对话里让我绑定并填写密钥）')
   } else {
     const missing = view.boundProviders.filter((provider) => provider.keyRequired && !provider.keyConfigured)
     parts.push(

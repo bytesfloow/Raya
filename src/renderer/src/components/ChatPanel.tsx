@@ -29,6 +29,7 @@ import { formatDayLabel } from '../lib/format'
 import { copyTextToClipboard, MarkdownBody } from '../lib/markdown'
 import { usePrefersReducedMotion, useSmoothText } from '../lib/smooth-stream'
 import { VaultRequestCard } from './VaultRequestCard'
+import { ProviderKeyCard } from './ProviderKeyCard'
 import { StreamingMarkdown } from '../lib/streaming-markdown'
 import { sortTimeline } from '../lib/timeline-order'
 import { ConfirmClearContext } from './ConfirmClearContext'
@@ -140,6 +141,14 @@ function samePart(a: ChatMessagePart, b: ChatMessagePart): boolean {
     return (
       a.kind === 'vault-request' &&
       b.kind === 'vault-request' &&
+      a.request.state === b.request.state &&
+      a.request.error === b.request.error
+    )
+  }
+  if (a.kind === 'provider-key-request' || b.kind === 'provider-key-request') {
+    return (
+      a.kind === 'provider-key-request' &&
+      b.kind === 'provider-key-request' &&
       a.request.state === b.request.state &&
       a.request.error === b.request.error
     )
@@ -491,6 +500,7 @@ function messageHasVisibleContent(message: ChatMessage): boolean {
       (part) =>
         part.kind === 'tool' ||
         part.kind === 'vault-request' ||
+        part.kind === 'provider-key-request' ||
         part.text.trim().length > 0
     )
   }
@@ -562,6 +572,17 @@ const PartBlock = memo(
           data-part-kind="vault-request"
         >
           <VaultRequestCard part={part} conversationId={conversationId} />
+        </div>
+      )
+    }
+    if (part.kind === 'provider-key-request') {
+      return (
+        <div
+          className="msg-part part-provider-key-request"
+          data-part-id={part.id}
+          data-part-kind="provider-key-request"
+        >
+          <ProviderKeyCard part={part} conversationId={conversationId} />
         </div>
       )
     }
@@ -1035,12 +1056,12 @@ export function ChatPanel({
       : `给 ${subjectName} 发消息…`
 
   const composerHint = isMain
-    ? '当前只开放只读查询；变更命令会逐步开放。'
+    ? '可以直接查询并管理模型提供商、绑定与模型分配；需要密钥时会弹出填写卡片。'
     : null
 
   const emptyTitle = isMain ? '和系统管家开始工作' : '和 Chief 开始工作'
   const emptyBody = isMain
-    ? '用对话查询工具包、模型与团队。当前只开放只读查询，变更命令会逐步开放。'
+    ? '用对话查询并管理模型、工具包与团队信息；需要密钥时会弹出填写卡片。'
     : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (

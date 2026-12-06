@@ -45,6 +45,12 @@ import type {
   VaultRequestSubmitInput,
   VaultRequestSubmitResult
 } from '../shared/vault'
+import type {
+  ProviderKeyCancelInput,
+  ProviderKeyCancelResult,
+  ProviderKeySubmitInput,
+  ProviderKeySubmitResult
+} from '../shared/provider-key'
 import { writeStderr, writeStdout } from './stdio-guard'
 import {
   RUNTIME_PROTOCOL_VERSION,
@@ -65,7 +71,8 @@ import {
   type SettingsAckMessage,
   type SkillsAckMessage,
   type TaskAckMessage,
-  type VaultAckMessage
+  type VaultAckMessage,
+  type ProviderKeyAckMessage
 } from '../shared/runtime-protocol'
 import type { VaultService } from './vault-service'
 
@@ -952,6 +959,53 @@ export class RuntimeSupervisor {
     return { ok: true }
   }
 
+  /**
+   * 供应商密钥卡片提交：主进程只做中转，值直接转给 runtime。
+   * 不记录值；runtime 负责校验卡片、写密钥并回执。
+   */
+  async submitProviderKey(input: ProviderKeySubmitInput): Promise<ProviderKeySubmitResult> {
+    try {
+      const ack = await this.request<ProviderKeyAckMessage>(
+        {
+          type: 'provider-key-submit',
+          requestId: randomUUID(),
+          cardRequestId: input.requestId,
+          conversationId: input.conversationId,
+          value: input.value
+        },
+        '保存供应商密钥',
+        15_000
+      )
+      return ack.ok ? { ok: true } : { ok: false, error: ack.error ?? '保存失败。' }
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
+  async cancelProviderKey(input: ProviderKeyCancelInput): Promise<ProviderKeyCancelResult> {
+    try {
+      const ack = await this.request<ProviderKeyAckMessage>(
+        {
+          type: 'provider-key-cancel',
+          requestId: randomUUID(),
+          cardRequestId: input.requestId,
+          conversationId: input.conversationId
+        },
+        '取消供应商密钥填写',
+        8_000
+      )
+      return ack.ok ? { ok: true } : { ok: false, error: ack.error ?? '取消失败。' }
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
   private postVaultRequestResult(payload: {
     requestId: string
     ok: boolean
@@ -1043,6 +1097,9 @@ export class RuntimeSupervisor {
         return
       case 'vault-request-close':
         this.handleVaultRequestClose(message)
+        return
+      case 'provider-key-ack':
+        this.resolveRequest(message.requestId, message)
         return
       case 'settings-encrypt':
         this.handleCryptoRequest(message.requestId, 'encrypt', message.text)

@@ -5,6 +5,8 @@
  * 管道名只注入受信任的会话；需要识别调用者身份的方法再附加签名令牌，
  * 令牌由运行时按会话签发，CLI 不能自行构造其他 bot 的身份。
  */
+import type { RpcErrorCode } from './errors'
+
 export const RPC_PROTOCOL_VERSION = 1
 
 export const RPC_ENV = {
@@ -23,16 +25,20 @@ export interface RpcRequest {
   token?: string
 }
 
-export interface RpcError {
-  code: 'bad_request' | 'unknown_method' | 'failed'
+export interface RpcErrorPayload {
+  code: 'bad_request' | 'unknown_method' | RpcErrorCode
   message: string
+  /** 可操作建议；CLI 直接展示。 */
+  hint?: string
+  /** 结构化细节，例如被引用的默认 / 覆盖位置。 */
+  details?: unknown
 }
 
 export interface RpcResponse {
   id?: string | number
   ok: boolean
   data?: unknown
-  error?: RpcError
+  error?: RpcErrorPayload
 }
 
 export function isRpcRequest(value: unknown): value is RpcRequest {

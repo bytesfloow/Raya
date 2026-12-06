@@ -8,6 +8,10 @@ import type {
   VaultRequestSubmitInput,
   VaultUpdateInput
 } from '../shared/vault'
+import type {
+  ProviderKeyCancelInput,
+  ProviderKeySubmitInput
+} from '../shared/provider-key'
 
 /**
  * 主进程只做结构检查；业务合法性由 ModelSettingsService.validateOperation 裁决。
@@ -130,6 +134,41 @@ export function requireVaultRequestSubmitInput(value: unknown): VaultRequestSubm
 
 export function requireVaultRequestCancelInput(value: unknown): VaultRequestCancelInput {
   if (!value || typeof value !== 'object') throw new Error('取消参数无效。')
+  const input = value as Record<string, unknown>
+  if (typeof input.requestId !== 'string' || !input.requestId.trim()) {
+    throw new Error('密钥请求标识无效。')
+  }
+  if (typeof input.conversationId !== 'string' || !input.conversationId.trim()) {
+    throw new Error('会话标识无效。')
+  }
+  return {
+    requestId: input.requestId.trim(),
+    conversationId: input.conversationId.trim()
+  }
+}
+
+/** 供应商密钥卡片：与保险库卡片相同的结构检查，值的业务校验由 runtime 裁决。 */
+export function requireProviderKeySubmitInput(value: unknown): ProviderKeySubmitInput {
+  if (!value || typeof value !== 'object') throw new Error('密钥提交参数无效。')
+  const input = value as Record<string, unknown>
+  if (typeof input.requestId !== 'string' || !input.requestId.trim()) {
+    throw new Error('密钥请求标识无效。')
+  }
+  if (typeof input.conversationId !== 'string' || !input.conversationId.trim()) {
+    throw new Error('会话标识无效。')
+  }
+  if (typeof input.value !== 'string' || input.value.length === 0) {
+    throw new Error('密钥值不能为空。')
+  }
+  return {
+    requestId: input.requestId.trim(),
+    conversationId: input.conversationId.trim(),
+    value: input.value
+  }
+}
+
+export function requireProviderKeyCancelInput(value: unknown): ProviderKeyCancelInput {
+  if (!value || typeof value !== 'object') throw new Error('取消失败：参数无效。')
   const input = value as Record<string, unknown>
   if (typeof input.requestId !== 'string' || !input.requestId.trim()) {
     throw new Error('密钥请求标识无效。')

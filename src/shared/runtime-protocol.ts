@@ -355,6 +355,30 @@ export interface VaultRequestResultMessage {
   error?: string
 }
 
+/** 供应商密钥卡片提交：值经主进程转给运行时，由运行时写模型密钥存储。 */
+export interface ProviderKeySubmitRequest {
+  type: 'provider-key-submit'
+  /** 本次主进程 → 运行时调用的回执标识。 */
+  requestId: string
+  cardRequestId: string
+  conversationId: string
+  value: string
+}
+
+export interface ProviderKeyCancelRequest {
+  type: 'provider-key-cancel'
+  requestId: string
+  cardRequestId: string
+  conversationId: string
+}
+
+export interface ProviderKeyAckMessage {
+  type: 'provider-key-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+}
+
 /** 对保险库请求的统一应答；entries / values / inspection 互斥。 */
 export interface VaultAckMessage {
   type: 'vault-ack'
@@ -428,6 +452,8 @@ export type MainToRuntimeMessage =
   | SkillsDeleteRequest
   | VaultAckMessage
   | VaultRequestResultMessage
+  | ProviderKeySubmitRequest
+  | ProviderKeyCancelRequest
   | RuntimeCloseRequest
   | SettingsCryptoResponse
 
@@ -569,6 +595,7 @@ export type RuntimeToMainMessage =
   | VaultInspectRequest
   | VaultRequestOpenRequest
   | VaultRequestCloseRequest
+  | ProviderKeyAckMessage
   | SettingsEncryptRequest
   | SettingsDecryptRequest
   | RuntimeClosedMessage

@@ -21,8 +21,8 @@ import { registerVaultSecrets } from '../vault/redaction'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_TIMEOUT_MS = 600_000
-/** `vault request` 会挂起等待用户填写；给这类命令单独放宽到 31 分钟。 */
-const VAULT_REQUEST_TIMEOUT_MS = 31 * 60_000
+/** 会挂起等待用户填写卡片的命令；单独放宽到 31 分钟。 */
+const CARD_REQUEST_TIMEOUT_MS = 31 * 60_000
 const MAX_OUTPUT_BYTES = 256 * 1024
 const TIMER_TICK_MS = 200
 
@@ -47,9 +47,13 @@ export interface ShellToolOptions {
   vaultResolve?: (names: string[]) => Promise<Record<string, string>>
 }
 
-/** 只识别常见的直接调用；agent 的 app.json usage 也要求直接调用，不包脚本。 */
-function isVaultRequestCommand(command: string): boolean {
-  return /\bvault(?:\.cmd)?\s+request\b/i.test(command)
+/**
+ * 只识别常见的直接调用；agent 的 app.json usage 也要求直接调用，不包脚本。
+ * provider bind 只在需要密钥时出卡片，但同样给足等待时间，避免用户填写中途被杀。
+ */
+function isCardRequestCommand(command: string): boolean {
+  if (/\bvault(?:\.cmd)?\s+request\b/i.test(command)) return true
+  return /\braya(?:\.cmd)?\s+provider\s+(?:bind|key\s+set)\b/i.test(command)
 }
 
 interface ShellRunResult {
@@ -220,7 +224,7 @@ export function createShellTool(options: ShellToolOptions): unknown {
       '在当前工作区执行一条 PowerShell 命令，返回合并后的 stdout / stderr 与退出码。' +
       '工具包就是普通 CLI 程序：直接用命令名调用，例如 `web_search "today weather"`，不要写脚本路径。' +
       '命令在当前会话工作区内执行；默认超时 120 秒，可用 timeout 覆盖（最多 600 秒）；输出超限会截断。' +
-      '`vault request` 会自动等待用户填写密钥，最多 31 分钟，不需要额外设置 timeout。' +
+      '`vault request`、`raya provider bind`、`raya provider key set` 可能等待用户在对话里填写密钥，最多 31 分钟，不需要额外设置 timeout。' +
       '非 0 退出码是命令自身的运行结果，按输出判断原因。' +
       vaultHint,
     annotations: { openWorldHint: true },
@@ -288,8 +292,8 @@ export function createShellTool(options: ShellToolOptions): unknown {
           registerVaultSecrets(values)
         }
         const requested = numberParam(params, 'timeout', POSITIVE_INT) ?? DEFAULT_TIMEOUT_MS
-        const timeoutMs = isVaultRequestCommand(command)
-          ? VAULT_REQUEST_TIMEOUT_MS
+        const timeoutMs = isCardRequestCommand(command)
+          ? CARD_REQUEST_TIMEOUT_MS
           : Math.min(MAX_TIMEOUT_MS, Math.max(1000, requested))
         await options.beforeRun?.()
         const result = await runPowerShell(

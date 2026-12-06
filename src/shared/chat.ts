@@ -147,11 +147,44 @@ export interface ChatVaultRequestPart {
   request: ChatVaultRequestView
 }
 
+/** 供应商密钥卡片的状态；值只走 renderer → 主进程 → runtime。 */
+export type ChatProviderKeyRequestState = 'pending' | 'submitted' | 'cancelled' | 'expired'
+
+/**
+ * 供应商密钥填写卡片：agent 执行 `raya provider bind` / `raya provider key set`
+ * 后挂到当前助手消息。供应商、用途和是否覆盖都由运行时预填且只读。
+ */
+export interface ChatProviderKeyRequestView {
+  requestId: string
+  providerId: string
+  providerName: string
+  /** 例如「绑定 DeepSeek 并预选 2 个模型」。 */
+  purpose: string
+  /** 已有 Raya 密钥，提交将覆盖。 */
+  replacing: boolean
+  /** 发起请求的 bot 展示名。 */
+  requesterName: string
+  /** ISO 8601；超过后卡片失效。 */
+  expiresAt: string
+  state: ChatProviderKeyRequestState
+  /** 保存失败时展示给用户的错误；不包含密钥值。 */
+  error?: string
+}
+
+export interface ChatProviderKeyRequestPart {
+  /** 卡片段 id，目前为 `provider-key:<requestId>`。 */
+  id: string
+  kind: 'provider-key-request'
+  status: ChatPartStatus
+  request: ChatProviderKeyRequestView
+}
+
 export type ChatMessagePart =
   | ChatReasoningPart
   | ChatTextPart
   | ChatToolPart
   | ChatVaultRequestPart
+  | ChatProviderKeyRequestPart
 
 export interface ChatMessage {
   id: string
@@ -187,6 +220,9 @@ export function cloneChatMessagePart(part: ChatMessagePart): ChatMessagePart {
         grants: part.request.grants.map((grant) => ({ ...grant }))
       }
     }
+  }
+  if (part.kind === 'provider-key-request') {
+    return { ...part, request: { ...part.request } }
   }
   return { ...part }
 }

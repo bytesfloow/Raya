@@ -20,15 +20,32 @@ import type {
 import type { OrganizationRepository } from '../../persistence'
 import type { BotRecord } from '../../shared/organization'
 import type {
+  BotLabelView,
   BoundProvider,
   BoundProviderView,
   ModelBlockInfo,
   ModelCandidate,
+  ModelCatalogModel,
   ModelCatalogProvider,
   ModelCatalogView,
   ModelRef,
+  ModelRefLabel,
   ModelSettingsOperation,
   ModelSettingsView,
+  ProviderBindResult,
+  ProviderCommandPreview,
+  ProviderCredentialSource,
+  ProviderDefaultResult,
+  ProviderDetailView,
+  ProviderKeyResult,
+  ProviderModelItem,
+  ProviderModelList,
+  ProviderOverrideResult,
+  ProviderReferenceView,
+  ProviderSelectResult,
+  ProviderStatusView,
+  ProviderUnbindResult,
+  ProviderUsageView,
   ProviderDefaultView,
   ProviderOverrideView,
   ProviderOverview,
@@ -58,6 +75,34 @@ export class ModelSettingsBlockedError extends Error {
     super(info.text)
     this.name = 'ModelSettingsBlockedError'
   }
+}
+
+/** 命令层可区分的业务错误；由 RPC 能力表转成结构化回执。 */
+export class ModelSettingsCommandError extends Error {
+  constructor(
+    readonly code: 'usage' | 'not_found' | 'ambiguous' | 'conflict',
+    message: string,
+    readonly hint?: string,
+    readonly details?: unknown
+  ) {
+    super(message)
+    this.name = 'ModelSettingsCommandError'
+  }
+}
+
+/**
+ * 需要用户填写供应商密钥时的回调。
+ * 命令层把它接到对话卡片上；`applyKey` 在卡片提交的调用栈里执行，
+ * 失败时卡片保留并显示错误，用户可以重试。
+ */
+export interface ModelKeyRequestPort {
+  request(info: {
+    providerId: string
+    providerName: string
+    purpose: string
+    replacing: boolean
+    applyKey: (value: string) => Promise<void>
+  }): Promise<void>
 }
 
 /** 只读读取本机 PI 的 auth.json；所有写操作只发生在内存快照里，绝不回写 PI 配置。 */
@@ -338,7 +383,14 @@ export class ModelSettingsService {
         // PI 的 auth.apiKey 是对象（有 name），不是 login 布尔；只要有该能力就允许填密钥。
         keyRequired: Boolean(provider.auth.apiKey),
         configured: Boolean(this.getPlainKey(provider.id)),
-        models: models.map((model) => ({ id: model.id, name: model.name || model.id }))
+        models: models.map((model) => ({
+          id: model.id,
+          name: model.name || model.id,
+          reasoning: typeof model.reasoning === 'boolean' ? model.reasoning : undefined,
+          contextWindow: typeof model.contextWindow === 'number' ? model.contextWindow : undefined,
+          maxTokens: typeof model.maxTokens === 'number' ? model.maxTokens : undefined,
+          input: Array.isArray(model.input) ? model.input.map((item) => String(item)) : undefined
+        }))
       })
     }
     providers.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
@@ -411,6 +463,16 @@ export class ModelSettingsService {
     return this.piAuth instanceof PiSnapshotCredentialStore
       ? this.piAuth.hasCredential(providerId)
       : false
+  }
+
+  /** 凭据来源只用于展示与命令提示，不暴露任何值。 */
+  credentialSource(providerId: string): ProviderCredentialSource {
+    const provider = this.providerById(providerId)
+    const bound = this.getView().boundProviders.find((item) => item.providerId === providerId)
+    return this.credentialSourceFor(
+      providerId,
+      provider?.keyRequired ?? bound?.keyRequired ?? false
+    )
   }
 
   private candidatesFrom(boundProviders: BoundProvider[]): ModelCandidate[] {
@@ -529,77 +591,52 @@ export class ModelSettingsService {
     return base.unassignedBots.find((bot) => bot.id === botId) ?? null
   }
 
-  private botTeamName(bot: BotRecord): string {
-    if (!bot.organizationId) return '系统'
-    return this.repo.getOrganization(bot.organizationId)?.name ?? bot.organizationId
-  }
-
-  /** 返回引用了某一预选模型的所有位置；默认与 bot 覆盖共用这一套规则。 */
-  private modelUsages(providerId: string, modelId: string): Array<{ bot?: BotRecord }> {
-    const uses: Array<{ bot?: BotRecord }> = []
-    if (
-      this.cachedSettings.defaultProviderId === providerId &&
-      this.cachedSettings.defaultModelId === modelId
-    ) {
-      uses.push({})
-    }
-    for (const [botId, ref] of Object.entries(this.cachedSettings.overrides)) {
-      if (ref.providerId === providerId && ref.modelId === modelId) {
-        const bot = this.botById(botId)
-        if (bot) uses.push({ bot })
-      }
-    }
-    return uses
-  }
-
-  /** 取消预选前调用；被引用时返回只有说明文字的拦截信息。 */
+  /** 取消预选前调用；被引用时返回拦截信息。 */
   checkUncheck(providerId: string, modelId: string): ModelBlockInfo | null {
     const bound = this.cachedSettings.boundProviders.find((item) => item.providerId === providerId)
     if (!bound || !bound.preselected.includes(modelId)) return null
-    const uses = this.modelUsages(providerId, modelId)
-    if (!uses.length) return null
-    const isDefault = uses.some((use) => !use.bot)
-    const bots = uses.map((use) => use.bot).filter((bot): bot is BotRecord => Boolean(bot))
+    const references = this.getModelReferences(providerId, modelId)
+    if (!references.length) return null
+    const isDefault = references.some((reference) => reference.kind === 'default')
     const model = this.modelName(providerId, modelId)
     const parts: string[] = []
     if (isDefault) parts.push('它是当前的全局默认模型')
-    for (const bot of bots) {
-      const team = bot.isMain ? '' : `「${this.botTeamName(bot)}」的`
-      parts.push(`${team}${bot.name}${bot.isMain ? ' ' : ''}正在用它作为覆盖`)
+    for (const reference of references) {
+      if (reference.kind !== 'override') continue
+      const team = reference.teamName ? `「${reference.teamName}」的` : ''
+      parts.push(`${team}${reference.botName ?? reference.botId} 正在用它作为覆盖`)
     }
     const tail = isDefault
       ? '请先在「模型」里改用其他预选模型，再取消这一项。'
       : '请先在「模型」里改掉，再取消这一项。'
-    return { title: `现在不能取消「${model}」`, text: `${parts.join('，')}。${tail}` }
+    return {
+      title: `现在不能取消「${model}」`,
+      text: `${parts.join('，')}。${tail}`,
+      hint: tail,
+      details: { references }
+    }
   }
 
-  /** 移除供应商前调用；任一预选被引用就拦截。 */
+  /** 移除供应商前调用；任一默认 / 覆盖引用就拦截。 */
   checkRemove(providerId: string): ModelBlockInfo | null {
     const bound = this.cachedSettings.boundProviders.find((item) => item.providerId === providerId)
     if (!bound) return null
-    const parts: string[] = []
-    let isDefault = false
-    for (const modelId of bound.preselected) {
-      const label = `${this.providerName(providerId)} / ${this.modelName(providerId, modelId)}`
-      if (
-        this.cachedSettings.defaultProviderId === providerId &&
-        this.cachedSettings.defaultModelId === modelId
-      ) {
-        parts.push(`全局默认模型正在使用它的预选模型「${this.modelName(providerId, modelId)}」`)
-        isDefault = true
+    const references = this.getProviderReferences(providerId)
+    if (!references.length) return null
+    const providerName = this.providerName(providerId)
+    const parts = references.map((reference) => {
+      if (reference.kind === 'default') {
+        return `全局默认模型正在使用它的预选模型「${reference.modelName}」`
       }
-      for (const [botId, ref] of Object.entries(this.cachedSettings.overrides)) {
-        if (ref.providerId !== providerId || ref.modelId !== modelId) continue
-        const bot = this.botById(botId)
-        if (!bot) continue
-        const team = bot.isMain ? '' : `「${this.botTeamName(bot)}」的`
-        parts.push(`${team}${bot.name}${bot.isMain ? ' ' : ''}${isDefault ? '也' : ''}覆盖为「${label}」`)
-      }
-    }
-    if (!parts.length) return null
+      const team = reference.teamName ? `「${reference.teamName}」的` : ''
+      return `${team}${reference.botName ?? reference.botId} 覆盖为「${providerName} / ${reference.modelName}」`
+    })
+    const tail = '请先在「模型」里改掉这些设置，再来移除。'
     return {
-      title: `现在不能移除「${this.providerName(providerId)}」`,
-      text: `${parts.join('，')}。请先在「模型」里改掉这些设置，再来移除。`
+      title: `现在不能移除「${providerName}」`,
+      text: `${parts.join('，')}。${tail}`,
+      hint: tail,
+      details: { references }
     }
   }
 
@@ -947,7 +984,8 @@ export class ModelSettingsService {
         keyConfigured: bound ? bound.keyConfigured : null,
         available: bound ? bound.available : null,
         preselected: bound ? bound.preselectedModels.map((model) => ({ ...model })) : [],
-        modelCount: provider.models.length
+        modelCount: provider.models.length,
+        credentialSource: this.credentialSourceFor(provider.id, provider.keyRequired)
       }
     })
     // 目录可能暂时读不到 / 不完整：已绑定的供应商仍然要出现。
@@ -961,7 +999,8 @@ export class ModelSettingsService {
         keyConfigured: bound.keyConfigured,
         available: bound.available,
         preselected: bound.preselectedModels.map((model) => ({ ...model })),
-        modelCount: bound.models.length
+        modelCount: bound.models.length,
+        credentialSource: this.credentialSourceFor(bound.providerId, bound.keyRequired)
       })
     }
     providers.sort((a, b) => {
@@ -1010,5 +1049,819 @@ export class ModelSettingsService {
       source: catalog.source,
       error: catalog.error
     }
+  }
+
+  /* ------------------------- 供应商 / 模型命令 ------------------------- */
+
+  /** 按 id 或唯一名称解析供应商；目录暂时缺失但已绑定时仍允许只读查询。 */
+  resolveProvider(ref: string): ModelCatalogProvider {
+    const text = (ref ?? '').trim()
+    if (!text) {
+      throw new ModelSettingsCommandError('usage', '请提供供应商标识或名称。', '例如 raya provider show deepseek。')
+    }
+    const catalog = this.getCatalog().providers
+    const byId = catalog.find((provider) => provider.id === text)
+    if (byId) return byId
+
+    const exact = catalog.filter((provider) => provider.name === text)
+    const insensitive = catalog.filter(
+      (provider) => provider.name.toLocaleLowerCase() === text.toLocaleLowerCase()
+    )
+    const matches = exact.length > 0 ? exact : insensitive
+    if (matches.length === 1) return matches[0]
+    if (matches.length > 1) {
+      throw new ModelSettingsCommandError(
+        'ambiguous',
+        `供应商名称「${text}」不唯一。`,
+        `请改用 id 指定：${matches.map((provider) => `${provider.name}（${provider.id}）`).join('、')}。`,
+        { candidates: matches.map((provider) => ({ id: provider.id, name: provider.name })) }
+      )
+    }
+
+    const bound = this.getView().boundProviders.find(
+      (provider) => provider.providerId === text || provider.name === text
+    )
+    if (bound) {
+      return {
+        id: bound.providerId,
+        name: bound.name,
+        keyRequired: bound.keyRequired,
+        configured: bound.keyConfigured,
+        models: bound.models.map((model) => ({ ...model }))
+      }
+    }
+
+    const ids = catalog.slice(0, 8).map((provider) => `${provider.id}（${provider.name}）`)
+    throw new ModelSettingsCommandError(
+      'not_found',
+      `找不到供应商「${text}」。`,
+      ids.length > 0 ? `可用供应商：${ids.join('、')}。用 raya provider list 查看全部。` : '用 raya provider list 查看可用供应商。'
+    )
+  }
+
+  /** 按 id 或唯一名称解析模型；模型 id 优先，名称重名时要求改用 id。 */
+  resolveModelRef(providerId: string, ref: string): ModelCatalogModel {
+    const provider = this.providerById(providerId)
+    if (!provider) {
+      throw new ModelSettingsCommandError(
+        'not_found',
+        `找不到供应商「${providerId}」。`,
+        '用 raya provider list 查看可用供应商。'
+      )
+    }
+    const text = (ref ?? '').trim()
+    if (!text) {
+      throw new ModelSettingsCommandError(
+        'usage',
+        '请提供模型 id 或名称。',
+        `先用 raya provider models ${provider.id} 查看可用模型。`
+      )
+    }
+    const byId = provider.models.find((model) => model.id === text)
+    if (byId) return byId
+    const exact = provider.models.filter((model) => model.name === text)
+    const insensitive = provider.models.filter(
+      (model) => model.name.toLocaleLowerCase() === text.toLocaleLowerCase()
+    )
+    const matches = exact.length > 0 ? exact : insensitive
+    if (matches.length === 1) return matches[0]
+    if (matches.length > 1) {
+      throw new ModelSettingsCommandError(
+        'ambiguous',
+        `模型名称「${text}」在「${provider.name}」下不唯一。`,
+        `请改用模型 id：${matches.map((model) => `${model.name}（${model.id}）`).join('、')}。`,
+        { candidates: matches.map((model) => ({ id: model.id, name: model.name })) }
+      )
+    }
+    const ids = provider.models.slice(0, 8).map((model) => `${model.id}（${model.name}）`)
+    throw new ModelSettingsCommandError(
+      'not_found',
+      `「${provider.name}」下找不到模型「${text}」。`,
+      ids.length > 0 ? `可用模型：${ids.join('、')}。用 raya provider models ${provider.id} 查看全部。` : '用 raya provider models 查看可用模型。'
+    )
+  }
+
+  /** 按 bot id、唯一名称或「团队/名称」解析 bot；不提供全量成员清单。 */
+  resolveBot(ref: string): { bot: BotRecord; label: BotLabelView } {
+    const text = (ref ?? '').trim()
+    if (!text) {
+      throw new ModelSettingsCommandError('usage', '请提供 bot 名称或 id。', '例如 raya model override set --bot "研发一组/小明" ...')
+    }
+    const all = this.allBotEntries()
+    const byId = all.find((entry) => entry.bot.id === text)
+    if (byId) return { bot: byId.bot, label: this.botLabelFor(byId.bot) }
+
+    const qualified = text.includes('/')
+      ? text.split('/').map((part) => part.trim()).filter(Boolean)
+      : []
+    if (qualified.length === 2) {
+      const [teamName, botName] = qualified
+      const matches = all.filter(
+        (entry) => entry.teamName === teamName && entry.bot.name === botName
+      )
+      if (matches.length === 1) {
+        return { bot: matches[0].bot, label: this.botLabelFor(matches[0].bot) }
+      }
+      if (matches.length > 1) throw this.ambiguousBotError(text, matches)
+    }
+
+    const exact = all.filter((entry) => entry.bot.name === text)
+    if (exact.length === 1) return { bot: exact[0].bot, label: this.botLabelFor(exact[0].bot) }
+    if (exact.length > 1) throw this.ambiguousBotError(text, exact)
+
+    const insensitive = all.filter(
+      (entry) => entry.bot.name.toLocaleLowerCase() === text.toLocaleLowerCase()
+    )
+    if (insensitive.length === 1) {
+      return { bot: insensitive[0].bot, label: this.botLabelFor(insensitive[0].bot) }
+    }
+    if (insensitive.length > 1) throw this.ambiguousBotError(text, insensitive)
+
+    throw new ModelSettingsCommandError(
+      'not_found',
+      `找不到 bot「${text}」。`,
+      '用准确的 bot 名称、bot id 或「团队/名称」指定；重名时必须带团队。',
+      { candidates: all.map((entry) => this.botLabelFor(entry.bot)) }
+    )
+  }
+
+  getProviderStatus(providerId: string): ProviderStatusView {
+    const catalog = this.providerById(providerId)
+    const bound = this.getView().boundProviders.find(
+      (item) => item.providerId === providerId
+    )
+    const keyRequired = catalog?.keyRequired ?? bound?.keyRequired ?? false
+    return {
+      id: providerId,
+      name: catalog?.name ?? bound?.name ?? providerId,
+      bound: Boolean(bound),
+      keyRequired,
+      keyConfigured: this.hasRayaKey(providerId),
+      credentialSource: this.credentialSourceFor(providerId, keyRequired),
+      available: this.isProviderAvailable(providerId)
+    }
+  }
+
+  getProviderDetail(ref: string): ProviderDetailView {
+    const provider = this.resolveProvider(ref)
+    const view = this.getView()
+    const bound = view.boundProviders.find((item) => item.providerId === provider.id)
+    const usages = this.providerUsages(provider.id, view)
+    return {
+      provider: this.getProviderStatus(provider.id),
+      preselected: (bound?.preselectedModels ?? []).map((model) => ({ ...model })),
+      modelCount: provider.models.length || bound?.models.length || 0,
+      usages
+    }
+  }
+
+  getProviderModels(
+    ref: string,
+    options: { query?: string; limit?: number; offset?: number } = {}
+  ): ProviderModelList {
+    const provider = this.resolveProvider(ref)
+    const catalogProvider = this.providerById(provider.id)
+    if (!catalogProvider) {
+      throw new ModelSettingsCommandError(
+        'not_found',
+        `本机目录里暂时没有「${provider.name}」的模型。`,
+        '先运行 raya provider list 查看目录状态。'
+      )
+    }
+    const view = this.getView()
+    const bound = view.boundProviders.find((item) => item.providerId === provider.id)
+    const selected = new Set(bound?.preselected ?? [])
+    const defaultId = view.defaultProviderId === provider.id ? view.defaultModelId : null
+    const overrides = Object.entries(view.overrides).filter(
+      ([, item]) => item.providerId === provider.id
+    )
+    const query = (options.query ?? '').trim().toLocaleLowerCase()
+    const filtered = catalogProvider.models.filter((model) => {
+      if (!query) return true
+      return (
+        model.id.toLocaleLowerCase().includes(query) ||
+        model.name.toLocaleLowerCase().includes(query)
+      )
+    })
+    const total = filtered.length
+    const limit = Math.min(200, Math.max(1, Math.floor(options.limit ?? 50)))
+    const offset = Math.max(0, Math.floor(options.offset ?? 0))
+    const models: ProviderModelItem[] = filtered.slice(offset, offset + limit).map((model) => ({
+      id: model.id,
+      name: model.name,
+      reasoning: model.reasoning === true,
+      contextWindow: typeof model.contextWindow === 'number' ? model.contextWindow : null,
+      maxTokens: typeof model.maxTokens === 'number' ? model.maxTokens : null,
+      input: Array.isArray(model.input) ? [...model.input] : [],
+      preselected: selected.has(model.id),
+      isDefault: defaultId === model.id,
+      usedByBots: overrides.filter(([, item]) => item.modelId === model.id).length
+    }))
+    return {
+      provider: { id: provider.id, name: provider.name, bound: Boolean(bound) },
+      models,
+      total,
+      limit,
+      offset,
+      truncated: offset + models.length < total
+    }
+  }
+
+  getDefaultRef(): ModelRefLabel | null {
+    const view = this.getView()
+    if (!view.customized) return null
+    return this.modelRefLabel(view.defaultProviderId, view.defaultModelId)
+  }
+
+  getBotOverride(botId: string): ModelRefLabel | null {
+    const ref = this.getView().overrides[botId]
+    return ref ? this.modelRefLabel(ref.providerId, ref.modelId) : null
+  }
+
+  getProviderReferences(providerId: string): ProviderReferenceView[] {
+    const view = this.getView()
+    const references: ProviderReferenceView[] = []
+    if (view.defaultProviderId === providerId && view.defaultModelId) {
+      references.push({
+        kind: 'default',
+        botId: null,
+        botName: null,
+        teamName: null,
+        modelId: view.defaultModelId,
+        modelName: this.modelName(providerId, view.defaultModelId)
+      })
+    }
+    for (const [botId, ref] of Object.entries(view.overrides)) {
+      if (ref.providerId !== providerId) continue
+      const bot = this.botById(botId)
+      const label = bot
+        ? this.botLabelFor(bot)
+        : { id: botId, name: botId, teamName: null }
+      references.push({
+        kind: 'override',
+        botId,
+        botName: label.name,
+        teamName: label.teamName,
+        modelId: ref.modelId,
+        modelName: this.modelName(providerId, ref.modelId)
+      })
+    }
+    references.sort((left, right) => {
+      if (left.kind !== right.kind) return left.kind === 'default' ? -1 : 1
+      return (left.botName ?? '').localeCompare(right.botName ?? '', 'zh-CN')
+    })
+    return references
+  }
+
+  getModelReferences(providerId: string, modelId: string): ProviderReferenceView[] {
+    return this.getProviderReferences(providerId).filter(
+      (reference) => reference.modelId === modelId
+    )
+  }
+
+  /** 移除密钥前的严格检查：被默认 / 覆盖引用时返回拦截说明。 */
+  checkKeyRemoval(providerId: string): ModelBlockInfo | null {
+    const provider = this.providerById(providerId)
+    const bound = this.getView().boundProviders.find(
+      (item) => item.providerId === providerId
+    )
+    const name = provider?.name ?? bound?.name ?? providerId
+    if (!this.hasRayaKey(providerId)) {
+      throw new ModelSettingsCommandError(
+        'not_found',
+        `「${name}」没有由 Raya 保存的密钥，不需要移除。`,
+        '如果它使用的是本机 PI 登录的凭据，请在终端用 pi 注销；Raya 不会删除本机 PI 凭据。'
+      )
+    }
+    const references = this.getProviderReferences(providerId)
+    if (references.length === 0) return null
+    const detail = references
+      .map((reference) => {
+        if (reference.kind === 'default') {
+          return `全局默认模型正在使用「${reference.modelName}」`
+        }
+        const team = reference.teamName ? `「${reference.teamName}」的` : ''
+        return `${team}${reference.botName ?? reference.botId} 覆盖为「${reference.modelName}」`
+      })
+      .join('；')
+    return {
+      title: `现在不能移除「${name}」的密钥`,
+      text: `${detail}。请先把默认模型或相关 bot 的覆盖改掉，再移除密钥。`,
+      hint: '先运行 raya model default set 或 raya model override clear 改掉引用，再重试。',
+      details: { references }
+    }
+  }
+
+  /** 绑定供应商并设置预选模型；需要密钥时先通过回调让用户填写。 */
+  async bindProvider(
+    ref: string,
+    models: string[] | 'all',
+    keys: ModelKeyRequestPort
+  ): Promise<ProviderBindResult> {
+    const provider = this.resolveProvider(ref)
+    if (!this.providerById(provider.id)) {
+      throw new ModelSettingsCommandError(
+        'not_found',
+        `本机目录里暂时没有「${provider.name}」，无法绑定。`,
+        '先运行 raya provider list 查看目录状态。'
+      )
+    }
+    const preselected = this.resolveModelIds(provider, models)
+    const view = this.getView()
+    const bound = view.boundProviders.find((item) => item.providerId === provider.id)
+    if (bound) {
+      if (this.sameIds(bound.preselected, preselected)) {
+        return {
+          ok: true,
+          changed: false,
+          alreadyBound: true,
+          provider: this.getProviderStatus(provider.id),
+          preselected: this.modelSummaries(provider, preselected),
+          default: this.refChange(this.getDefaultRef(), this.getDefaultRef())
+        }
+      }
+      throw new ModelSettingsCommandError(
+        'conflict',
+        `「${provider.name}」已在绑定列表中，但预选模型不同。`,
+        `用 raya provider select ${provider.id} --models ${bound.preselected.join(',') || '<模型 id>'} 整表替换预选模型。`,
+        { current: [...bound.preselected], requested: preselected }
+      )
+    }
+    this.validateOperation({
+      kind: 'bind_provider',
+      providerId: provider.id,
+      preselected,
+      apiKey: null
+    })
+    const before = this.getDefaultRef()
+    if (provider.keyRequired && !this.isProviderAvailable(provider.id)) {
+      await keys.request({
+        providerId: provider.id,
+        providerName: provider.name,
+        purpose: `绑定 ${provider.name} 并预选 ${preselected.length} 个模型`,
+        replacing: this.hasRayaKey(provider.id),
+        applyKey: async (value) => {
+          await this.applyOperation({
+            kind: 'bind_provider',
+            providerId: provider.id,
+            preselected,
+            apiKey: value
+          })
+        }
+      })
+    } else {
+      await this.applyOperation({
+        kind: 'bind_provider',
+        providerId: provider.id,
+        preselected
+      })
+    }
+    const after = this.getDefaultRef()
+    return {
+      ok: true,
+      changed: true,
+      alreadyBound: false,
+      provider: this.getProviderStatus(provider.id),
+      preselected: this.modelSummaries(provider, preselected),
+      default: this.refChange(before, after)
+    }
+  }
+
+  /** 整表替换某个已绑定供应商的预选模型；被引用的模型不能取消。 */
+  async selectProviderModels(
+    ref: string,
+    models: string[] | 'all'
+  ): Promise<ProviderSelectResult> {
+    const provider = this.resolveProvider(ref)
+    const preselected = this.resolveModelIds(provider, models)
+    const view = this.getView()
+    const bound = view.boundProviders.find((item) => item.providerId === provider.id)
+    if (!bound) {
+      throw new ModelSettingsCommandError(
+        'not_found',
+        `「${provider.name}」尚未绑定。`,
+        `先运行 raya provider bind ${provider.id} --models ${preselected.join(',')} 绑定。`
+      )
+    }
+    if (this.sameIds(bound.preselected, preselected)) {
+      return {
+        ok: true,
+        changed: false,
+        provider: this.getProviderStatus(provider.id),
+        preselected: this.modelSummaries(provider, preselected)
+      }
+    }
+    this.validateOperation({
+      kind: 'set_preselected',
+      providerId: provider.id,
+      preselected
+    })
+    await this.applyOperation({
+      kind: 'set_preselected',
+      providerId: provider.id,
+      preselected
+    })
+    return {
+      ok: true,
+      changed: true,
+      provider: this.getProviderStatus(provider.id),
+      preselected: this.modelSummaries(provider, preselected)
+    }
+  }
+
+  /** 解除绑定；被默认 / 覆盖引用时抛 ModelSettingsBlockedError。 */
+  async unbindProvider(
+    ref: string,
+    options: { dryRun?: boolean } = {}
+  ): Promise<ProviderUnbindResult | ProviderCommandPreview> {
+    const provider = this.resolveProvider(ref)
+    const view = this.getView()
+    const bound = view.boundProviders.find((item) => item.providerId === provider.id)
+    const status = this.getProviderStatus(provider.id)
+    if (!bound) {
+      if (options.dryRun) {
+        return {
+          ok: true,
+          dryRun: true,
+          changed: false,
+          blocked: false,
+          references: [],
+          wouldRemove: { binding: false, key: false, preselected: [] }
+        }
+      }
+      return {
+        ok: true,
+        changed: false,
+        alreadyUnbound: true,
+        provider: status,
+        removedPreselected: [],
+        keyRemoved: false
+      }
+    }
+    const info = this.checkRemove(provider.id)
+    const references = this.getProviderReferences(provider.id)
+    const keyRemoved = this.hasRayaKey(provider.id)
+    if (options.dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        changed: false,
+        blocked: Boolean(info),
+        references,
+        wouldRemove: {
+          binding: true,
+          key: keyRemoved,
+          preselected: bound.preselectedModels.map((model) => ({ ...model }))
+        },
+        hint: info?.hint,
+        blockText: info?.text
+      }
+    }
+    if (info) throw new ModelSettingsBlockedError(info)
+    await this.applyOperation({ kind: 'remove_provider', providerId: provider.id })
+    return {
+      ok: true,
+      changed: true,
+      alreadyUnbound: false,
+      provider: this.getProviderStatus(provider.id),
+      removedPreselected: bound.preselectedModels.map((model) => ({ ...model })),
+      keyRemoved
+    }
+  }
+
+  /** 填写 / 替换 Raya 保存的供应商密钥；值只通过回调短暂经过内存。 */
+  async setProviderKey(ref: string, keys: ModelKeyRequestPort): Promise<ProviderKeyResult> {
+    const provider = this.resolveProvider(ref)
+    const view = this.getView()
+    if (!view.boundProviders.some((item) => item.providerId === provider.id)) {
+      throw new ModelSettingsCommandError(
+        'not_found',
+        `「${provider.name}」尚未绑定。`,
+        `先运行 raya provider bind ${provider.id} ... 绑定，再填写密钥。`
+      )
+    }
+    this.validateOperation({ kind: 'save_key', providerId: provider.id, apiKey: null })
+    const replacing = this.hasRayaKey(provider.id)
+    await keys.request({
+      providerId: provider.id,
+      providerName: provider.name,
+      purpose: replacing ? `替换 ${provider.name} 的密钥` : `填写 ${provider.name} 的密钥`,
+      replacing,
+      applyKey: async (value) => {
+        await this.applyOperation({
+          kind: 'save_key',
+          providerId: provider.id,
+          apiKey: value
+        })
+      }
+    })
+    return {
+      ok: true,
+      changed: true,
+      provider: this.getProviderStatus(provider.id)
+    }
+  }
+
+  /** 移除 Raya 保存的密钥；被默认 / 覆盖引用时抛 ModelSettingsBlockedError。 */
+  async removeProviderKey(
+    ref: string,
+    options: { dryRun?: boolean } = {}
+  ): Promise<ProviderKeyResult | ProviderCommandPreview> {
+    const provider = this.resolveProvider(ref)
+    const view = this.getView()
+    if (!view.boundProviders.some((item) => item.providerId === provider.id)) {
+      throw new ModelSettingsCommandError(
+        'not_found',
+        `「${provider.name}」尚未绑定。`,
+        '未绑定的供应商没有由 Raya 保存的密钥需要移除。'
+      )
+    }
+    const info = this.checkKeyRemoval(provider.id)
+    const references = this.getProviderReferences(provider.id)
+    if (options.dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        changed: false,
+        blocked: Boolean(info),
+        references,
+        wouldRemove: { key: true },
+        hint: info?.hint,
+        blockText: info?.text
+      }
+    }
+    if (info) throw new ModelSettingsBlockedError(info)
+    await this.applyOperation({ kind: 'remove_key', providerId: provider.id })
+    return {
+      ok: true,
+      changed: true,
+      provider: this.getProviderStatus(provider.id)
+    }
+  }
+
+  async setDefaultModel(
+    providerRef: string,
+    modelRef: string
+  ): Promise<ProviderDefaultResult> {
+    const provider = this.resolveProvider(providerRef)
+    const model = this.resolveModelRef(provider.id, modelRef)
+    this.getView()
+    this.validateOperation({
+      kind: 'set_default',
+      providerId: provider.id,
+      modelId: model.id
+    })
+    const before = this.getDefaultRef()
+    if (before && before.providerId === provider.id && before.modelId === model.id) {
+      return { ok: true, changed: false, default: this.refChange(before, before) }
+    }
+    await this.applyOperation({
+      kind: 'set_default',
+      providerId: provider.id,
+      modelId: model.id
+    })
+    return {
+      ok: true,
+      changed: true,
+      default: this.refChange(before, this.getDefaultRef())
+    }
+  }
+
+  async setBotOverride(
+    botRef: string,
+    providerRef: string,
+    modelRef: string
+  ): Promise<ProviderOverrideResult> {
+    const { bot, label } = this.resolveBot(botRef)
+    const provider = this.resolveProvider(providerRef)
+    const model = this.resolveModelRef(provider.id, modelRef)
+    this.getView()
+    this.validateOperation({
+      kind: 'set_override',
+      botId: bot.id,
+      ref: { providerId: provider.id, modelId: model.id }
+    })
+    const before = this.getBotOverride(bot.id)
+    if (
+      before &&
+      before.providerId === provider.id &&
+      before.modelId === model.id
+    ) {
+      return {
+        ok: true,
+        changed: false,
+        bot: label,
+        override: this.refChange(before, before)
+      }
+    }
+    await this.applyOperation({
+      kind: 'set_override',
+      botId: bot.id,
+      ref: { providerId: provider.id, modelId: model.id }
+    })
+    return {
+      ok: true,
+      changed: true,
+      bot: label,
+      override: this.refChange(before, this.getBotOverride(bot.id))
+    }
+  }
+
+  async clearBotOverride(
+    botRef: string,
+    options: { dryRun?: boolean } = {}
+  ): Promise<ProviderOverrideResult | ProviderCommandPreview> {
+    const { bot, label } = this.resolveBot(botRef)
+    const before = this.getBotOverride(bot.id)
+    if (!before) {
+      if (options.dryRun) {
+        return {
+          ok: true,
+          dryRun: true,
+          changed: false,
+          blocked: false,
+          references: [],
+          wouldRemove: { override: null }
+        }
+      }
+      return {
+        ok: true,
+        changed: false,
+        bot: label,
+        override: this.refChange(null, null)
+      }
+    }
+    if (options.dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        changed: false,
+        blocked: false,
+        references: [],
+        wouldRemove: { override: before }
+      }
+    }
+    await this.applyOperation({ kind: 'set_override', botId: bot.id, ref: null })
+    return {
+      ok: true,
+      changed: true,
+      bot: label,
+      override: this.refChange(before, null)
+    }
+  }
+
+  /* ---------------------------- 内部辅助 ---------------------------- */
+
+  private credentialSourceFor(
+    providerId: string,
+    keyRequired: boolean
+  ): ProviderCredentialSource {
+    if (!keyRequired) return 'not_required'
+    if (this.hasRayaKey(providerId)) return 'raya'
+    if (this.piAuth instanceof PiSnapshotCredentialStore && this.piAuth.hasCredential(providerId)) {
+      return 'pi'
+    }
+    return 'none'
+  }
+
+  private allBotEntries(): Array<{ bot: BotRecord; teamName: string | null }> {
+    const base = this.repo.getSnapshotBase()
+    const entries: Array<{ bot: BotRecord; teamName: string | null }> = []
+    const seen = new Set<string>()
+    for (const organization of this.repo.listOrganizations()) {
+      for (const bot of organization.bots) {
+        if (seen.has(bot.id)) continue
+        seen.add(bot.id)
+        entries.push({ bot, teamName: organization.name })
+      }
+    }
+    if (!seen.has(base.mainBot.id)) {
+      entries.push({ bot: base.mainBot, teamName: '系统' })
+      seen.add(base.mainBot.id)
+    }
+    for (const bot of base.unassignedBots) {
+      if (seen.has(bot.id)) continue
+      entries.push({ bot, teamName: '未分配' })
+    }
+    return entries
+  }
+
+  private botLabelFor(bot: BotRecord): BotLabelView {
+    return {
+      id: bot.id,
+      name: bot.name,
+      teamName: bot.isMain
+        ? '系统'
+        : bot.organizationId
+          ? this.repo.getOrganization(bot.organizationId)?.name ?? '未知团队'
+          : '未分配'
+    }
+  }
+
+  private ambiguousBotError(
+    ref: string,
+    matches: Array<{ bot: BotRecord; teamName: string | null }>
+  ): ModelSettingsCommandError {
+    const candidates = matches.map((entry) => this.botLabelFor(entry.bot))
+    return new ModelSettingsCommandError(
+      'ambiguous',
+      `bot 名称「${ref}」匹配到 ${matches.length} 个对象。`,
+      `请用「团队/名称」或 bot id 指定：${candidates
+        .map((item) => `${item.teamName ?? ''}/${item.name}（${item.id}）`)
+        .join('、')}。`,
+      { candidates }
+    )
+  }
+
+  private modelRefLabel(providerId: string, modelId: string): ModelRefLabel {
+    const provider = this.providerById(providerId)
+    return {
+      providerId,
+      modelId,
+      providerName: provider?.name ?? providerId,
+      modelName: this.modelName(providerId, modelId)
+    }
+  }
+
+  private providerUsages(providerId: string, view: ModelSettingsView): ProviderUsageView {
+    const defaultModelId =
+      view.defaultProviderId === providerId ? view.defaultModelId : null
+    const overrides = Object.entries(view.overrides)
+      .filter(([, ref]) => ref.providerId === providerId)
+      .map(([botId, ref]) => {
+        const bot = this.botById(botId)
+        const label = bot
+          ? this.botLabelFor(bot)
+          : { id: botId, name: botId, teamName: null }
+        return {
+          botId,
+          botName: label.name,
+          teamName: label.teamName,
+          modelId: ref.modelId,
+          modelName: this.modelName(providerId, ref.modelId)
+        }
+      })
+      .sort((left, right) => left.botName.localeCompare(right.botName, 'zh-CN'))
+    return {
+      defaultModelId,
+      defaultModelName: defaultModelId
+        ? this.modelName(providerId, defaultModelId)
+        : null,
+      overrides
+    }
+  }
+
+  private resolveModelIds(
+    provider: ModelCatalogProvider,
+    models: string[] | 'all'
+  ): string[] {
+    if (models === 'all') {
+      if (provider.models.length === 0) {
+        throw new ModelSettingsCommandError(
+          'not_found',
+          `「${provider.name}」在本机目录里没有模型。`,
+          '先运行 raya provider list 查看目录状态。'
+        )
+      }
+      return provider.models.map((model) => model.id)
+    }
+    if (!Array.isArray(models) || models.length === 0) {
+      throw new ModelSettingsCommandError(
+        'usage',
+        '请用 --models 指定至少一个模型，或用 --all-models 选择全部。',
+        `先用 raya provider models ${provider.id} 查看模型 id。`
+      )
+    }
+    const ids = models.map((ref) => this.resolveModelRef(provider.id, ref).id)
+    if (new Set(ids).size !== ids.length) {
+      throw new ModelSettingsCommandError('usage', '预选模型有重复项。', '每个模型只写一次。')
+    }
+    return ids
+  }
+
+  private modelSummaries(
+    provider: ModelCatalogProvider,
+    ids: string[]
+  ): Array<{ id: string; name: string }> {
+    return ids.map((id) => ({
+      id,
+      name: provider.models.find((model) => model.id === id)?.name ?? id
+    }))
+  }
+
+  private sameIds(left: string[], right: string[]): boolean {
+    if (left.length !== right.length) return false
+    const set = new Set(left)
+    return right.every((id) => set.has(id))
+  }
+
+  private refChange(
+    before: ModelRefLabel | null,
+    after: ModelRefLabel | null
+  ): { before: ModelRefLabel | null; after: ModelRefLabel | null; changed: boolean } {
+    const changed =
+      (before?.providerId ?? '') !== (after?.providerId ?? '') ||
+      (before?.modelId ?? '') !== (after?.modelId ?? '')
+    return { before, after, changed }
   }
 }

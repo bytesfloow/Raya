@@ -208,6 +208,16 @@ const api: RayaApi = {
         import('../shared/vault').VaultRequestCancelResult
       >
   },
+  providerKey: {
+    submitRequest: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.providerKeySubmit, input) as Promise<
+        import('../shared/provider-key').ProviderKeySubmitResult
+      >,
+    cancelRequest: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.providerKeyCancel, input) as Promise<
+        import('../shared/provider-key').ProviderKeyCancelResult
+      >
+  },
   app: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.appGetInfo) as Promise<AppInfo>,
     openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.appOpenExternal, url) as Promise<void>

@@ -14,6 +14,7 @@ import {
 import {
   CAPABILITIES,
   describeCapabilities,
+  toRpcError,
   type RpcContext
 } from './capabilities'
 
@@ -127,9 +128,18 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
       })
       return { id: request.id, ok: true, data }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.error(`[raya:rpc] method=${request.method} failed`, error)
-      return { id: request.id, ok: false, error: { code: 'failed', message } }
+      const failure = toRpcError(error)
+      console.error(`[raya:rpc] method=${request.method} failed code=${failure.code}`, error)
+      return {
+        id: request.id,
+        ok: false,
+        error: {
+          code: failure.code,
+          message: failure.message,
+          ...(failure.hint ? { hint: failure.hint } : {}),
+          ...(failure.details !== undefined ? { details: failure.details } : {})
+        }
+      }
     }
   }
 

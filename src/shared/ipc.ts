@@ -40,6 +40,12 @@ import type {
   VaultUpdateInput,
   VaultView
 } from './vault'
+import type {
+  ProviderKeyCancelInput,
+  ProviderKeyCancelResult,
+  ProviderKeySubmitInput,
+  ProviderKeySubmitResult
+} from './provider-key'
 
 export const IPC_CHANNELS = {
   runtimeGetHealth: 'runtime:get-health',
@@ -90,6 +96,8 @@ export const IPC_CHANNELS = {
   vaultReset: 'vault:reset',
   vaultRequestSubmit: 'vault:request-submit',
   vaultRequestCancel: 'vault:request-cancel',
+  providerKeySubmit: 'provider-key:submit',
+  providerKeyCancel: 'provider-key:cancel',
   appOpenExternal: 'app:open-external'
 } as const
 
@@ -217,6 +225,12 @@ export interface RayaApi {
     submitRequest: (input: VaultRequestSubmitInput) => Promise<VaultRequestSubmitResult>
     /** 用户取消卡片：结束挂起的 CLI 命令，卡片标记为已取消。 */
     cancelRequest: (input: VaultRequestCancelInput) => Promise<VaultRequestCancelResult>
+  }
+  providerKey: {
+    /** 供应商密钥卡片提交：值直达 runtime 的模型密钥存储，不经过 CLI / 模型。 */
+    submitRequest: (input: ProviderKeySubmitInput) => Promise<ProviderKeySubmitResult>
+    /** 用户取消卡片：结束挂起的 CLI 命令，不做任何修改。 */
+    cancelRequest: (input: ProviderKeyCancelInput) => Promise<ProviderKeyCancelResult>
   }
   app: {
     getInfo: () => Promise<AppInfo>
