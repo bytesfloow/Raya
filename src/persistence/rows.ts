@@ -62,6 +62,8 @@ export interface TaskMessageRow {
   status: ChatMessage['status']
   /** 只有 conversation_messages 有这一列：工具调用记录（已脱敏限长）。 */
   tools_json?: string | null
+  /** 有序输出块（思考段不落库）；旧行为 NULL。 */
+  parts_json?: string | null
   created_at: string
 }
 

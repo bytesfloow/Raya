@@ -6,7 +6,13 @@
  * - org-*：团队快照、当前团队、系统变更的直接执行。
  * 消息只使用可结构化克隆的普通对象，不依赖 PI SDK 或 Electron 类型。
  */
-import type { ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from './chat'
+import type {
+  ChatMessagePart,
+  ChatSessionPreview,
+  ChatSessionState,
+  ChatToolCall,
+  TaskConversationView
+} from './chat'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
@@ -42,9 +48,10 @@ import type { VaultAgentEntry } from './vault'
  * 执行者的任务会话只保留只读查看。
  * 11：新增保险库解析 / 列表请求。
  * 12：新增技能管理请求。
+ * 14：聊天增量携带 partId，并新增有序输出块 chat-part 事件。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 13
+export const RUNTIME_PROTOCOL_VERSION = 14
 
 export interface PingRequest {
   type: 'ping'
@@ -378,23 +385,34 @@ export interface ChatDeltaMessage {
   type: 'chat-delta'
   conversationId: string
   messageId: string
+  partId: string
   delta: string
 }
 
-/** 思考增量：与 chat-delta 分开，界面据此填「思考块」而不是正文。 */
+/** 思考增量：与 chat-delta 分开，界面据此填「思考段」而不是正文。 */
 export interface ChatReasoningMessage {
   type: 'chat-reasoning'
   conversationId: string
   messageId: string
+  partId: string
   delta: string
 }
 
-/** 工具调用状态变化：同一次调用会多次下发，界面按 tool.id 幂等 upsert。 */
+/** 工具调用状态变化：同一次调用会多次下发，界面按 partId 幂等 upsert。 */
 export interface ChatToolMessage {
   type: 'chat-tool'
   conversationId: string
   messageId: string
+  partId: string
   tool: ChatToolCall
+}
+
+/** 有序输出块的完整快照：新建或状态变化时下发。 */
+export interface ChatPartMessage {
+  type: 'chat-part'
+  conversationId: string
+  messageId: string
+  part: ChatMessagePart
 }
 
 /** 对 chat-* 请求的统一应答。 */
@@ -479,6 +497,7 @@ export type RuntimeToMainMessage =
   | ChatDeltaMessage
   | ChatReasoningMessage
   | ChatToolMessage
+  | ChatPartMessage
   | ChatAckMessage
   | ChatPreviewsAckMessage
   | OrgSnapshotMessage

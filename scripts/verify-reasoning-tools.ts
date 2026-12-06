@@ -216,14 +216,16 @@ async function main(): Promise<void> {
       )
       record(
         'reasoning-events-are-located-by-conversation-and-message',
-        reasoningEvents.length === 2 &&
+        reasoningEvents.length >= 1 &&
           reasoningEvents.every(
             (event) =>
               event.conversationId === MAIN_CONVERSATION_ID &&
               event.messageId === assistant?.id &&
               event.delta.length > 0
-          ),
-        `events=${reasoningEvents.length} ids=${[...new Set(reasoningEvents.map((event) => event.messageId))].join(',')}`
+          ) &&
+          reasoningEvents.map((event) => event.delta).join('') ===
+            '先看看工作区，再读 README。',
+        `events=${reasoningEvents.length} chars=${reasoningEvents.reduce((sum, event) => sum + event.delta.length, 0)} ids=${[...new Set(reasoningEvents.map((event) => event.messageId))].join(',')}`
       )
       record(
         'tool-events-upsert-one-row-per-call',
@@ -240,11 +242,23 @@ async function main(): Promise<void> {
         toolEvents.map((event) => event.tool.status).join(',') === 'running,running,ok',
         `statuses=${toolEvents.map((event) => event.tool.status).join(',')}`
       )
+      const textDeltas = events.filter(
+        (event): event is Extract<ChatEvent, { type: 'delta' }> => event.type === 'delta'
+      )
       record(
-        'body-text-still-streams-character-by-character',
+        'body-text-is-coalesced-into-delta-batches',
         assistant?.text === 'README 第一行是 「# Raya」。' &&
-          events.filter((event) => event.type === 'delta').length === 2,
-        `text=${assistant?.text ?? ''} deltas=${events.filter((event) => event.type === 'delta').length}`
+          textDeltas.map((event) => event.delta).join('') === 'README 第一行是 「# Raya」。' &&
+          textDeltas.length >= 1 &&
+          textDeltas.length <= 2,
+        `text=${assistant?.text ?? ''} deltas=${textDeltas.length} chars=${textDeltas.reduce((sum, event) => sum + event.delta.length, 0)}`
+      )
+      record(
+        'assistant-parts-keep-reasoning-tool-text-order',
+        (assistant?.parts ?? []).map((part) => part.kind).join(',') ===
+          'reasoning,tool,text' &&
+          (assistant?.parts ?? []).every((part) => part.status === 'complete'),
+        `parts=${(assistant?.parts ?? []).map((part) => part.kind).join(',')}`
       )
       record(
         'finished-message-is-complete-with-process',
@@ -501,8 +515,8 @@ async function main(): Promise<void> {
       ).map((row) => row.name)
       db.close()
       record(
-        'conversation-messages-schema-is-untouched',
-        columns.join(',') === 'id,conversation_id,role,text,status,created_at',
+        'conversation-messages-schema-persists-tools-and-parts',
+        columns.join(',') === 'id,conversation_id,role,text,status,tools_json,parts_json,created_at',
         `columns=${columns.join(',')}`
       )
 
@@ -511,11 +525,11 @@ async function main(): Promise<void> {
       const hasReasoningKey = persisted.some((message) => 'reasoning' in message)
       const hasToolsKey = persisted.some((message) => 'tools' in message)
       record(
-        'reasoning-and-tools-never-reach-the-database',
+        'reasoning-stays-in-memory-tools-are-persisted',
         !hasReasoningKey &&
-          !hasToolsKey &&
+          hasToolsKey &&
           !persistedJson.includes('先看看工作区') &&
-          !persistedJson.includes('call-1') &&
+          persistedJson.includes('call-1') &&
           persistedJson.includes('README 第一行是'),
         `rows=${persisted.length} reasoningKey=${hasReasoningKey} toolsKey=${hasToolsKey}`
       )
@@ -530,11 +544,11 @@ async function main(): Promise<void> {
         (message) => message.role === 'assistant' && message.text.includes('README 第一行是')
       )
       record(
-        'restart-keeps-the-body-and-drops-the-process',
+        'restart-keeps-body-and-tools-but-drops-reasoning',
         restoredAssistant !== undefined &&
           restoredAssistant.reasoning === undefined &&
-          restoredAssistant.tools === undefined,
-        `restored=${restored.messages.length} body=${JSON.stringify(restoredAssistant?.text ?? '')} reasoning=${restoredAssistant?.reasoning ?? '(none)'}`
+          restoredAssistant.tools?.[0]?.id === 'call-1',
+        `restored=${restored.messages.length} body=${JSON.stringify(restoredAssistant?.text ?? '')} reasoning=${restoredAssistant?.reasoning ?? '(none)'} tools=${restoredAssistant?.tools?.length ?? 0}`
       )
     }
 
@@ -595,11 +609,14 @@ async function main(): Promise<void> {
       record(
         'renderer-has-a-collapsible-thinking-block',
         panel.includes('data-thinking') &&
-          panel.includes('思考中…') &&
+          panel.includes('正在思考') &&
           panel.includes('思考过程') &&
-          panel.includes('onClick={(event) => {') &&
-          styles.includes('.thinking > summary'),
-        'details[data-thinking] + summary 点击才 pin + 标题两态'
+          panel.includes('aria-expanded={open}') &&
+          panel.includes('onClick={() => setOpen(!open)}') &&
+          panel.includes('thinking-inline') &&
+          styles.includes('.thinking-inline') &&
+          styles.includes('.thinking-icon'),
+        '默认折叠 + 单行滚动预览 + 点击展开'
       )
       record(
         'renderer-has-tool-rows-with-status-attributes',
@@ -613,17 +630,20 @@ async function main(): Promise<void> {
         'data-tool-* + 旋转指示 + summary aria-label + 三态样式'
       )
       record(
-        'placeholder-only-shows-when-there-is-no-process',
-        panel.includes('hasProcess') &&
-          panel.includes("streaming && !hasProcess ? (\n                            '正在生成…'"),
-        '有思考 / 工具行时不出现「正在生成…」'
+        'working-line-sits-above-all-parts',
+        panel.includes('WorkingLine startedAt={message.createdAt}') &&
+          panel.includes('message-parts') &&
+          panel.indexOf('WorkingLine startedAt={message.createdAt}') <
+            panel.indexOf('message-parts'),
+        '「工作中 N 秒」固定在有序输出块之前'
       )
       record(
-        'auto-scroll-tracks-reasoning-and-tool-output',
-        panel.includes('lastMessageReasoning.length') &&
-          panel.includes('lastToolOutputLength') &&
-          panel.includes('lastMessageTools?.length'),
-        '自动滚动依赖加了思考长度与工具输出长度'
+        'renderer-has-explicit-stick-to-bottom-following',
+        panel.includes('useStickToBottom') &&
+          panel.includes('scrollToBottom') &&
+          panel.includes('data-jump-bottom') &&
+          styles.includes('.jump-bottom'),
+        '贴底跟随 + 上滚脱离 + 回到底部按钮'
       )
       record(
         'protocol-carries-the-two-new-events',

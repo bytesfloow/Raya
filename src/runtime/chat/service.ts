@@ -16,12 +16,17 @@ import { randomUUID } from 'node:crypto'
 import {
   EMPTY_CHAT_STATE,
   cloneChatMessage,
+  cloneChatMessagePart,
   type ChatErrorCode,
   type ChatEvent,
   type ChatKind,
   type ChatMessage,
+  type ChatMessagePart,
+  type ChatReasoningPart,
   type ChatSessionState,
-  type ChatToolCall
+  type ChatTextPart,
+  type ChatToolCall,
+  type ChatToolPart
 } from '../../shared/chat'
 import type { AppCatalogEntry } from '../../shared/apps'
 import type { TaskRecord } from '../../shared/organization'
@@ -37,12 +42,23 @@ import { applyToolEvent } from './tool-summary'
 
 interface PendingRun {
   assistantId: string
+  /** 本轮全部正文的汇总（供落库 / 预览 / 旧字段使用）。 */
   buffer: string
-  /** 本轮思考文本（内存态，不落库）。 */
+  /** 本轮全部思考的汇总（内存态，不落库）。 */
   reasoning: string
-  /** 本轮工具调用（内存态，不落库）。 */
+  /** 本轮工具调用的汇总（供落库 / 旧字段使用）。 */
   tools: ChatToolCall[]
+  /** 按真实发生顺序排列的输出块：思考 / 工具 / 正文。 */
+  parts: ChatMessagePart[]
+  /** 当前仍在流式生长的正文或思考段；工具段不设为 active。 */
+  activePartId: string | null
   cancelled: boolean
+}
+
+interface StreamBatchChunk {
+  partId: string
+  kind: 'text' | 'reasoning'
+  delta: string
 }
 
 export interface ConversationServiceOptions {
@@ -91,6 +107,19 @@ export interface ConversationServiceOptions {
   /** 每轮开始时保存调试快照；返回 true 表示已持久化。 */
   onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
 }
+
+/**
+ * 文本 / 思考增量的合并窗口。
+ *
+ * SDK 每个 token 都可能推一次 delta；原样跨进程转发会让主进程与界面在
+ * 一秒内收到几十上百条 IPC，并把界面整页重渲染几十次。这里做「首块快、持续流合并」：
+ * - 一段停顿后的第一块 16ms 内推出去，保证首字响应；
+ * - 连续生成时按 64ms 合并（约 15 次/秒），交给界面做平滑展示。
+ */
+const STREAM_FIRST_FLUSH_MS = 16
+const STREAM_FLUSH_MS = 64
+/** 距离上次推送超过这个时间，就认为是一段新流，重新走快速首块。 */
+const STREAM_BURST_GAP_MS = 250
 
 /**
  * 回复的完成时间必须严格晚于它的占位时间。
@@ -188,6 +217,10 @@ export class ConversationService {
   private pendingRun: PendingRun | null = null
   /** 会话还没建好时收到的系统回执；建好后按顺序补进模型上下文。 */
   private readonly pendingContext: string[] = []
+  /** 合并窗口里积压的增量；chunks 保持到达顺序（part 可能交错）。 */
+  private streamBatch: { messageId: string; chunks: StreamBatchChunk[] } | null = null
+  private streamFlushTimer: ReturnType<typeof setTimeout> | null = null
+  private lastStreamFlushAt = 0
   private epoch = 0
   private closed = false
   private state: ChatSessionState
@@ -408,10 +441,19 @@ export class ConversationService {
       role: 'assistant',
       text: '',
       status: 'streaming',
-      createdAt: now
+      createdAt: now,
+      parts: []
     }
 
-    this.pendingRun = { assistantId, buffer: '', reasoning: '', tools: [], cancelled: false }
+    this.pendingRun = {
+      assistantId,
+      buffer: '',
+      reasoning: '',
+      tools: [],
+      parts: [],
+      activePartId: null,
+      cancelled: false
+    }
     this.patchState({
       phase: 'streaming',
       statusText: `${this.subjectName} 正在生成回复…`,
@@ -466,6 +508,7 @@ export class ConversationService {
     if (this.closed) return
     this.closed = true
     this.epoch += 1
+    this.discardStreamDeltas()
     // 关闭时若还有生成中的回合，不能把占位消息静默丢掉：留下已生成的部分
     // 并标成「已取消」；一个字都没有时补一条可见的中断提示。
     if (this.pendingRun) this.markRunInterrupted()
@@ -496,6 +539,8 @@ export class ConversationService {
 
   private async resetInternal(statusText: string): Promise<void> {
     this.epoch += 1
+    // 旧回合的增量不能跟着新会话一起到界面。
+    this.discardStreamDeltas()
 
     const creating = this.creating
     if (creating) {
@@ -572,6 +617,7 @@ export class ConversationService {
       messages: [...this.state.messages, notice],
       updatedAt: new Date().toISOString()
     }
+    this.flushStreamDeltas()
     this.emit({ type: 'state', state: this.getState() })
     this.onMessage?.(notice)
 
@@ -609,6 +655,7 @@ export class ConversationService {
       messages: [...this.state.messages, notice],
       updatedAt: new Date().toISOString()
     }
+    this.flushStreamDeltas()
     this.emit({ type: 'state', state: this.getState() })
     this.onMessage?.(notice)
   }
@@ -640,10 +687,19 @@ export class ConversationService {
       role: 'assistant',
       text: '',
       status: 'streaming',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      parts: []
     }
 
-    this.pendingRun = { assistantId, buffer: '', reasoning: '', tools: [], cancelled: false }
+    this.pendingRun = {
+      assistantId,
+      buffer: '',
+      reasoning: '',
+      tools: [],
+      parts: [],
+      activePartId: null,
+      cancelled: false
+    }
     this.patchState({
       phase: 'streaming',
       statusText: `${this.subjectName} 正在处理系统通知…`,
@@ -704,59 +760,224 @@ export class ConversationService {
 
     if (event.type === 'reasoning') {
       if (!event.delta) return
+      const part = this.ensureStreamingPart(run, 'reasoning')
+      part.text += event.delta
       run.reasoning += event.delta
-      const patch: Partial<ChatMessage> = { reasoning: run.reasoning }
-      if (this.patchMessageReasoningOrTools(run.assistantId, patch)) {
-        this.emit({
-          type: 'reasoning',
-          conversationId: this.conversationId,
-          messageId: run.assistantId,
-          delta: event.delta
+      if (
+        this.patchAssistantData(run.assistantId, {
+          reasoning: run.reasoning,
+          parts: this.cloneParts(run.parts)
         })
+      ) {
+        this.queueStreamDelta('reasoning', run.assistantId, part.id, event.delta)
       }
       return
     }
 
     if (event.type === 'tool') {
+      // 工具段必须排在它之前的增量之后：先把积压的正文 / 思考推出去，再关闭当前段。
+      this.flushStreamDeltas()
+      this.completeActivePart(run)
       run.tools = applyToolEvent(run.tools, event.tool)
       const tool = run.tools.find((item) => item.id === event.tool.id) ?? event.tool
-      if (this.patchMessageReasoningOrTools(run.assistantId, { tools: run.tools.slice() })) {
+      const partId = `tool:${event.tool.id}`
+      this.upsertToolPart(run, partId, tool)
+      if (
+        this.patchAssistantData(run.assistantId, {
+          tools: run.tools.slice(),
+          parts: this.cloneParts(run.parts)
+        })
+      ) {
         this.emit({
           type: 'tool',
           conversationId: this.conversationId,
           messageId: run.assistantId,
+          partId,
           tool: { ...tool }
         })
       }
       return
     }
 
+    // 正文段
+    if (!event.delta) return
+    const part = this.ensureStreamingPart(run, 'text')
+    part.text += event.delta
     run.buffer += event.delta
-
-    const index = this.state.messages.findIndex((message) => message.id === run.assistantId)
-    if (index === -1) return
-
-    const messages = this.state.messages.slice()
-    messages[index] = { ...messages[index], text: run.buffer }
-    this.state = {
-      ...this.state,
-      messages,
-      updatedAt: new Date().toISOString()
+    if (
+      !this.patchAssistantData(run.assistantId, {
+        text: run.buffer,
+        parts: this.cloneParts(run.parts)
+      })
+    ) {
+      return
     }
 
-    this.emit({
-      type: 'delta',
-      conversationId: this.conversationId,
-      messageId: run.assistantId,
-      delta: event.delta
-    })
+    this.queueStreamDelta('text', run.assistantId, part.id, event.delta)
   }
 
   /**
-   * 只改一条消息的思考 / 工具字段，不广播 state（高频，走增量事件）。
+   * 取当前正在生长的正文 / 思考段；类型切换时关闭旧段并创建新段。
+   * 每次创建/关闭都会发 part 快照，保证界面在增量到达前就知道段落边界。
+   */
+  private ensureStreamingPart(
+    run: PendingRun,
+    kind: 'text' | 'reasoning'
+  ): ChatTextPart | ChatReasoningPart {
+    const active = run.activePartId
+      ? run.parts.find((part) => part.id === run.activePartId)
+      : undefined
+    if (active && active.kind === kind) {
+      return active
+    }
+
+    // 旧段可能还有积压的增量：先推完，再声明它已完成。
+    this.flushStreamDeltas()
+    this.completeActivePart(run)
+
+    const part: ChatTextPart | ChatReasoningPart = {
+      id: `part-${randomUUID()}`,
+      kind,
+      status: 'streaming',
+      text: ''
+    }
+    run.parts.push(part)
+    run.activePartId = part.id
+    this.emit({
+      type: 'part',
+      conversationId: this.conversationId,
+      messageId: run.assistantId,
+      part: cloneChatMessagePart(part)
+    })
+    return part
+  }
+
+  /** 关闭当前正文 / 思考段，并通知界面该段已结束。 */
+  private completeActivePart(run: PendingRun): void {
+    const id = run.activePartId
+    run.activePartId = null
+    if (!id) return
+    const index = run.parts.findIndex((part) => part.id === id)
+    if (index === -1) return
+    const part = run.parts[index]
+    if (part.kind === 'tool' || part.status === 'complete') return
+    const completed = { ...part, status: 'complete' as const }
+    run.parts[index] = completed
+    this.emit({
+      type: 'part',
+      conversationId: this.conversationId,
+      messageId: run.assistantId,
+      part: cloneChatMessagePart(completed)
+    })
+  }
+
+  /** 工具段按 partId 幂等 upsert；状态跟随 tool.status。 */
+  private upsertToolPart(run: PendingRun, partId: string, tool: ChatToolCall): void {
+    const index = run.parts.findIndex((part) => part.id === partId)
+    const status: 'streaming' | 'complete' = tool.status === 'running' ? 'streaming' : 'complete'
+    if (index === -1) {
+      const part: ChatToolPart = {
+        id: partId,
+        kind: 'tool',
+        status,
+        tool: { ...tool }
+      }
+      run.parts.push(part)
+      return
+    }
+    const part = run.parts[index]
+    if (part.kind !== 'tool') return
+    run.parts[index] = { ...part, status, tool: { ...part.tool, ...tool } }
+  }
+
+  private cloneParts(parts: ChatMessagePart[]): ChatMessagePart[] {
+    return parts.map(cloneChatMessagePart)
+  }
+
+  /**
+   * 把流式增量按短窗口合并后推送（首块 16ms，持续流 64ms）。
+   *
+   * chunks 保留 part 的先后顺序；状态本身仍然逐条即时更新，
+   * 只有「跨进程事件」被合批，界面看到的仍然是连续的增量拼接。
+   */
+  private queueStreamDelta(
+    kind: 'text' | 'reasoning',
+    messageId: string,
+    partId: string,
+    delta: string
+  ): void {
+    if (!delta) return
+    if (this.streamBatch && this.streamBatch.messageId !== messageId) {
+      this.flushStreamDeltas()
+    }
+    const batch =
+      this.streamBatch ?? (this.streamBatch = { messageId, chunks: [] })
+    const last = batch.chunks[batch.chunks.length - 1]
+    if (last && last.partId === partId && last.kind === kind) {
+      last.delta += delta
+    } else {
+      batch.chunks.push({ partId, kind, delta })
+    }
+
+    if (this.streamFlushTimer) return
+    const now = Date.now()
+    const delay =
+      now - this.lastStreamFlushAt < STREAM_BURST_GAP_MS
+        ? STREAM_FLUSH_MS
+        : STREAM_FIRST_FLUSH_MS
+    this.streamFlushTimer = setTimeout(() => {
+      this.streamFlushTimer = null
+      this.flushStreamDeltas()
+    }, delay)
+    this.streamFlushTimer.unref?.()
+  }
+
+  /** 立即按顺序推送积压增量。任何 state / part / tool 事件之前都调用。 */
+  private flushStreamDeltas(): void {
+    if (this.streamFlushTimer) {
+      clearTimeout(this.streamFlushTimer)
+      this.streamFlushTimer = null
+    }
+    const batch = this.streamBatch
+    if (!batch) return
+    this.streamBatch = null
+    this.lastStreamFlushAt = Date.now()
+
+    for (const chunk of batch.chunks) {
+      if (chunk.kind === 'text') {
+        this.emit({
+          type: 'delta',
+          conversationId: this.conversationId,
+          messageId: batch.messageId,
+          partId: chunk.partId,
+          delta: chunk.delta
+        })
+      } else {
+        this.emit({
+          type: 'reasoning',
+          conversationId: this.conversationId,
+          messageId: batch.messageId,
+          partId: chunk.partId,
+          delta: chunk.delta
+        })
+      }
+    }
+  }
+
+  /** 丢弃积压增量（会话被重置 / 关闭时使用，避免旧回合的尾巴混进新状态）。 */
+  private discardStreamDeltas(): void {
+    if (this.streamFlushTimer) {
+      clearTimeout(this.streamFlushTimer)
+      this.streamFlushTimer = null
+    }
+    this.streamBatch = null
+  }
+
+  /**
+   * 只改一条消息的正文 / 思考 / 工具 / parts，不广播 state（高频，走增量事件）。
    * 返回 false 表示目标消息已经不在 state 里（例如刚被新对话重置）。
    */
-  private patchMessageReasoningOrTools(id: string, patch: Partial<ChatMessage>): boolean {
+  private patchAssistantData(id: string, patch: Partial<ChatMessage>): boolean {
     const index = this.state.messages.findIndex((message) => message.id === id)
     if (index === -1) return false
     const messages = this.state.messages.slice()
@@ -769,11 +990,18 @@ export class ConversationService {
     return true
   }
 
-  /** 收口时把本轮已收到的思考 / 工具挂到助手消息上（内存态，不落库）。 */
+  /** 收口时把有序 parts 与汇总字段挂到助手消息上，并把所有段标记完成。 */
   private settleExtras(message: ChatMessage, run: PendingRun): ChatMessage {
     const settled: ChatMessage = { ...message }
     if (run.reasoning) settled.reasoning = run.reasoning
     if (run.tools.length > 0) settled.tools = run.tools.map((tool) => ({ ...tool }))
+    settled.parts = run.parts.map((part) => {
+      if (part.kind === 'tool') {
+        return { ...part, status: 'complete' as const, tool: { ...part.tool } }
+      }
+      return { ...part, status: 'complete' as const }
+    })
+    run.activePartId = null
     return settled
   }
 
@@ -820,6 +1048,7 @@ export class ConversationService {
       messages,
       updatedAt: new Date().toISOString()
     }
+    this.flushStreamDeltas()
     this.emit({ type: 'state', state: this.getState() })
   }
 
@@ -830,11 +1059,22 @@ export class ConversationService {
     const index = this.state.messages.findIndex((message) => message.id === run.assistantId)
     if (index === -1) {
       this.pendingRun = null
+      this.discardStreamDeltas()
       return
     }
 
     // 流式增量优先；没有增量时回退到后端返回的最终文本。
     const text = run.buffer.length > 0 ? run.buffer : (finalText ?? '')
+
+    // 个别后端只在 send() 返回全文、不推 text_delta：补一个正文段，保证有序渲染不丢正文。
+    if (text && !run.parts.some((part) => part.kind === 'text' && part.text.length > 0)) {
+      run.parts.push({
+        id: `part-${randomUUID()}`,
+        kind: 'text',
+        status: 'complete',
+        text
+      })
+    }
 
     if (status === 'complete' && text.trim().length === 0) {
       // 保留 pendingRun，交给 failRun 标记该条 assistant 消息并追加中文错误说明。
@@ -943,6 +1183,9 @@ export class ConversationService {
   }
 
   private patchState(patch: Partial<ChatSessionState>): void {
+    // 状态里已经包含最新文本：先推完积压增量，避免界面先收到 state、
+    // 再收到更旧的 delta（拼接顺序会错位）。
+    this.flushStreamDeltas()
     this.state = {
       ...this.state,
       ...patch,

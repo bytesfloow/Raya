@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { ChatMessage, ChatToolCall } from '../shared/chat'
+import type { ChatMessage, ChatMessagePart, ChatToolCall } from '../shared/chat'
 import { nowIso } from './db'
 import type { UpsertConversationInput } from './repository'
 import { rowToConversation } from './rows'
@@ -71,6 +71,8 @@ export function listConversationMessages(db: DatabaseSync, conversationId: strin
     }
     const tools = parseToolsJson(row.tools_json)
     if (tools) message.tools = tools
+    const parts = parsePartsJson(row.parts_json)
+    if (parts) message.parts = parts
     return message
   })
 }
@@ -84,6 +86,49 @@ function parseToolsJson(raw: string | null | undefined): ChatToolCall[] | undefi
   } catch {
     return undefined
   }
+}
+
+/**
+ * 有序输出块。思考段刻意不落库，恢复时只保留正文 / 工具的相对顺序。
+ * 空数组是有效值（表示这条消息只有思考），用来和「旧数据没有该列」区分。
+ */
+function parsePartsJson(raw: string | null | undefined): ChatMessagePart[] | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined
+  try {
+    const value = JSON.parse(raw) as unknown
+    if (!Array.isArray(value)) return undefined
+    const parts: ChatMessagePart[] = []
+    for (const item of value) {
+      if (!item || typeof item !== 'object') continue
+      const part = item as ChatMessagePart
+      if (typeof part.id !== 'string') continue
+      if (part.kind === 'tool') {
+        const tool = (part as { tool?: ChatToolCall }).tool
+        if (tool && typeof tool.id === 'string') {
+          parts.push({ ...part, status: 'complete', tool: { ...tool } })
+        }
+        continue
+      }
+      if (part.kind === 'text' && typeof part.text === 'string') {
+        parts.push({ ...part, status: 'complete' })
+      }
+    }
+    return parts
+  } catch {
+    return undefined
+  }
+}
+
+function serializeParts(parts: ChatMessagePart[] | undefined): string | null {
+  if (!parts) return null
+  const persisted = parts
+    .filter((part) => part.kind !== 'reasoning')
+    .map((part) =>
+      part.kind === 'tool'
+        ? { ...part, status: 'complete' as const, tool: { ...part.tool } }
+        : { ...part, status: 'complete' as const }
+    )
+  return JSON.stringify(persisted)
 }
 
 /** 侧栏预览：只取最后一条可展示的消息，不加载整段历史。 */
@@ -118,12 +163,13 @@ export function upsertConversationMessage(
     throw new Error('会话不存在，无法写入消息。')
   }
   db.prepare(
-    `INSERT INTO conversation_messages (id, conversation_id, role, text, status, tools_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO conversation_messages (id, conversation_id, role, text, status, tools_json, parts_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        text = excluded.text,
        status = excluded.status,
        tools_json = excluded.tools_json,
+       parts_json = excluded.parts_json,
        created_at = excluded.created_at`
   ).run(
     message.id,
@@ -132,6 +178,7 @@ export function upsertConversationMessage(
     message.text,
     message.status,
     message.tools && message.tools.length > 0 ? JSON.stringify(message.tools) : null,
+    serializeParts(message.parts),
     message.createdAt
   )
 }

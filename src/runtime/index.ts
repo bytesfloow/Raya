@@ -158,11 +158,21 @@ function postChatEvent(event: ChatEvent): void {
     post(message)
     return
   }
+  if (event.type === 'part') {
+    post({
+      type: 'chat-part',
+      conversationId: event.conversationId,
+      messageId: event.messageId,
+      part: event.part
+    })
+    return
+  }
   if (event.type === 'reasoning') {
     post({
       type: 'chat-reasoning',
       conversationId: event.conversationId,
       messageId: event.messageId,
+      partId: event.partId,
       delta: event.delta
     })
     return
@@ -172,6 +182,7 @@ function postChatEvent(event: ChatEvent): void {
       type: 'chat-tool',
       conversationId: event.conversationId,
       messageId: event.messageId,
+      partId: event.partId,
       tool: event.tool
     })
     return
@@ -180,6 +191,7 @@ function postChatEvent(event: ChatEvent): void {
     type: 'chat-delta',
     conversationId: event.conversationId,
     messageId: event.messageId,
+    partId: event.partId,
     delta: event.delta
   })
 }

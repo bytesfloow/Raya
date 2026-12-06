@@ -1,17 +1,34 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type JSX,
+  type KeyboardEvent
+} from 'react'
 import {
   EMPTY_CHAT_STATE,
+  applyMessageChunk,
+  applyMessagePart,
+  applyMessageTool,
   legacyTaskNoticeTaskId,
   parseSystemNotice,
   parseTaskNotice,
   type ChatEvent,
   type ChatMessage,
+  type ChatMessagePart,
   type ChatSessionState,
+  type ChatTextPart,
   type ChatToolCall
 } from '@shared/chat'
 import type { TaskEventView, TaskView } from '@shared/organization'
+import { useStickToBottom } from '../hooks/useStickToBottom'
 import { formatDayLabel } from '../lib/format'
-import { MarkdownBody } from '../lib/markdown'
+import { copyTextToClipboard, MarkdownBody } from '../lib/markdown'
+import { usePrefersReducedMotion, useSmoothText } from '../lib/smooth-stream'
+import { StreamingMarkdown } from '../lib/streaming-markdown'
 import { sortTimeline } from '../lib/timeline-order'
 import { ConfirmClearContext } from './ConfirmClearContext'
 import { SessionDebugDialog } from './SessionDebugDialog'
@@ -67,19 +84,114 @@ function applyDelta(current: ChatSessionState, event: ChatEvent): ChatSessionSta
   if (index === -1) return current
   const messages = current.messages.slice()
   const message = messages[index]
+  let next = message
   if (event.type === 'delta') {
-    messages[index] = { ...message, text: message.text + event.delta }
+    next = applyMessageChunk(message, event.partId, 'text', event.delta)
   } else if (event.type === 'reasoning') {
-    messages[index] = { ...message, reasoning: (message.reasoning ?? '') + event.delta }
+    next = applyMessageChunk(message, event.partId, 'reasoning', event.delta)
+  } else if (event.type === 'tool') {
+    next = applyMessageTool(message, event.partId, event.tool)
   } else {
-    // 工具事件会多次抵达（start / update / end），按 id 幂等 upsert。
-    const tools = message.tools ? message.tools.slice() : []
-    const at = tools.findIndex((tool) => tool.id === event.tool.id)
-    if (at === -1) tools.push(event.tool)
-    else tools[at] = { ...tools[at], ...event.tool }
-    messages[index] = { ...message, tools }
+    next = applyMessagePart(message, event.part)
   }
+  if (next === message) return current
+  messages[index] = next
   return { ...current, messages, updatedAt: new Date().toISOString() }
+}
+
+function sameToolCall(a: ChatToolCall, b: ChatToolCall): boolean {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.name === b.name &&
+      a.label === b.label &&
+      a.status === b.status &&
+      a.summary === b.summary &&
+      a.output === b.output &&
+      a.durationMs === b.durationMs &&
+      a.startedAt === b.startedAt)
+  )
+}
+
+/** 同一个工具的新快照如果没有内容变化，就复用旧对象，保住消息行 memo。 */
+function reconcileTools(
+  prev: ChatToolCall[] | undefined,
+  next: ChatToolCall[] | undefined
+): ChatToolCall[] | undefined {
+  if (!prev || !next) return next ?? prev
+  if (prev.length !== next.length) return next
+  let identical = true
+  const merged = next.map((tool, index) => {
+    if (identical && sameToolCall(prev[index], tool)) return prev[index]
+    identical = false
+    return tool
+  })
+  return identical ? prev : merged
+}
+
+function samePart(a: ChatMessagePart, b: ChatMessagePart): boolean {
+  if (a === b) return true
+  if (a.id !== b.id || a.kind !== b.kind || a.status !== b.status) return false
+  if (a.kind === 'tool' || b.kind === 'tool') {
+    return a.kind === 'tool' && b.kind === 'tool' && sameToolCall(a.tool, b.tool)
+  }
+  return a.text === b.text
+}
+
+/** parts 里的未变化段复用旧对象；只有正在生长的段会触发对应组件重渲染。 */
+function reconcileParts(
+  prev: ChatMessagePart[] | undefined,
+  next: ChatMessagePart[] | undefined
+): ChatMessagePart[] | undefined {
+  if (!prev || !next) return next ?? prev
+  if (prev.length !== next.length) return next
+  let identical = true
+  const merged = next.map((part, index) => {
+    if (identical && samePart(prev[index], part)) return prev[index]
+    identical = false
+    return part
+  })
+  return identical ? prev : merged
+}
+
+/**
+ * state 快照会经过两次结构化克隆抵达界面，所有消息对象都是新的。
+ * 内容没变的消息复用旧对象，历史消息的 memo 才能真的生效。
+ */
+function reconcileMessage(prev: ChatMessage, next: ChatMessage): ChatMessage {
+  if (prev === next || prev.id !== next.id) return next
+  const tools = reconcileTools(prev.tools, next.tools)
+  const parts = reconcileParts(prev.parts, next.parts)
+  const sameExtras =
+    (prev.reasoning ?? '') === (next.reasoning ?? '') &&
+    tools === prev.tools &&
+    parts === prev.parts
+  if (
+    prev.text === next.text &&
+    prev.status === next.status &&
+    prev.createdAt === next.createdAt &&
+    sameExtras
+  ) {
+    return prev
+  }
+  if (tools === next.tools && parts === next.parts) return next
+  return { ...next, tools, parts }
+}
+
+function reconcileMessages(
+  current: ChatSessionState,
+  next: ChatSessionState
+): ChatMessage[] {
+  if (current.conversationId !== next.conversationId) return next.messages
+  const byId = new Map(current.messages.map((message) => [message.id, message]))
+  let identical = current.messages.length === next.messages.length
+  const messages = next.messages.map((message, index) => {
+    const prev = byId.get(message.id)
+    const reconciled = prev ? reconcileMessage(prev, message) : message
+    if (reconciled !== current.messages[index]) identical = false
+    return reconciled
+  })
+  return identical ? current.messages : messages
 }
 
 function humanizeIpcError(error: unknown): string {
@@ -97,48 +209,129 @@ function autoResize(el: HTMLTextAreaElement | null): void {
 }
 
 /**
+ * 折叠状态的一行预览：去掉 Markdown 标记，压成单行，只保留最新一段。
+ * 思考过程持续变长时，这一行会一直展示最新的内容。
+ */
+function inlineThinkingPreview(text: string): string {
+  if (!text) return ''
+  const tail = text.length > 800 ? text.slice(-800) : text
+  const cleaned = tail
+    .replace(/```[\s\S]*?```/g, ' 代码块 ')
+    .replace(/`([^`\n]*)`/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/^\s*([-*+]|\d+[.)])\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > 420 ? `…${cleaned.slice(-420)}` : cleaned
+}
+
+function formatElapsed(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.floor(totalSeconds))
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`
+}
+
+/**
  * 思考块：助手气泡内、正文上方。
  *
- * - streaming 时默认展开，标题「思考中…」；完成后自动收起为「思考过程」。
- * - 用户亲自展开 / 收起后就尊重用户的选择（pinned），不再自动开合。
- *   只认 summary 上的点击（鼠标与键盘 Enter / Space 都会走这里）：
- *   改 `open` 属性也会派发 toggle，那条路不能当用户操作。
+ * - 默认折叠：只显示一行「正在思考 + 最新内容」，展开才渲染完整 Markdown。
+ * - 折叠行跟随内容向右滚动，始终露出最新的一段，类似 ZCode 的思考状态行。
+ * - 用户点击展开 / 收起；展开后内部滚动跟随，用户上滚则暂停跟随。
  */
-function ThinkingBlock({ text, streaming }: { text: string; streaming: boolean }): JSX.Element {
-  const [pinned, setPinned] = useState<boolean | null>(null)
-  const open = pinned ?? streaming
+function ThinkingBlock({
+  text,
+  streaming,
+  smooth
+}: {
+  text: string
+  streaming: boolean
+  smooth: boolean
+}): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const displayText = useSmoothText(text, streaming && smooth, smooth)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const inlineRef = useRef<HTMLSpanElement>(null)
+  const followRef = useRef(true)
+
+  // 展开时重新贴底，并监听内部滚动：用户上滚后暂停自动跟随。
+  useEffect(() => {
+    if (!open) return
+    followRef.current = true
+    const el = bodyRef.current
+    if (!el) return
+    const onScroll = (): void => {
+      followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 12
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [open])
+
+  // 折叠状态：单行预览贴住最新内容。每次文本增量都把滚动位置推到最右。
+  useEffect(() => {
+    if (open) return
+    const el = inlineRef.current
+    if (!el) return
+    el.scrollLeft = el.scrollWidth
+  }, [open, displayText])
+
+  // 展开且仍在流式生成：内部滚动条跟到底部。
+  useEffect(() => {
+    if (!streaming || !open) return
+    const el = bodyRef.current
+    if (!el || !followRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [open, streaming, text.length])
+
+  const shown = streaming ? displayText : text
+  const preview = inlineThinkingPreview(displayText)
+
   return (
-    <details
+    <div
       className="thinking"
       data-thinking
       data-thinking-streaming={streaming ? 'true' : 'false'}
       data-thinking-length={text.length}
-      open={open}
+      data-open={open ? 'true' : 'false'}
     >
-      <summary
-        aria-label={streaming ? '思考中，展开或收起思考过程' : '思考过程'}
-        onClick={(event) => {
-          // 让浏览器先把默认的 open 翻转做完，再记下用户想要的状态。
-          // 若在这里先 setPinned，React 会先把 open 写成新值，随后浏览器的默认动作
-          // 再从那个值翻一次，用户看到的就是「点了等于没点」。
-          const details = event.currentTarget.parentElement as HTMLDetailsElement | null
-          if (!details) return
-          setTimeout(() => setPinned(details.open), 0)
-        }}
-        onKeyDown={(event) => {
-          // summary 的原生触发键是 Space；Enter 在 Chromium 上不会翻转，这里补上。
-          if (event.key !== 'Enter') return
-          event.preventDefault()
-          const details = event.currentTarget.parentElement as HTMLDetailsElement | null
-          if (!details) return
-          details.open = !details.open
-          setPinned(details.open)
-        }}
+      <button
+        type="button"
+        className="thinking-toggle"
+        aria-expanded={open}
+        aria-label={
+          streaming
+            ? open
+              ? '正在思考，点击收起思考过程'
+              : '正在思考，点击展开思考过程'
+            : open
+              ? '思考过程，点击收起'
+              : '思考过程，点击展开'
+        }
+        onClick={() => setOpen(!open)}
       >
-        {streaming ? '思考中…' : '思考过程'}
-      </summary>
-      <div className="thinking-body">{text}</div>
-    </details>
+        <span className="thinking-icon" aria-hidden="true" />
+        <span className={`thinking-title${streaming ? ' is-shimmer' : ''}`}>
+          {streaming ? '正在思考' : '思考过程'}
+        </span>
+        {!open ? (
+          <span className="thinking-inline" ref={inlineRef} aria-hidden="true" data-thinking-inline>
+            <span className="thinking-inline-text">
+              {preview || (streaming ? '正在思考…' : '')}
+            </span>
+          </span>
+        ) : null}
+        <span className="thinking-chevron" aria-hidden="true" />
+      </button>
+      {open ? (
+        <div className="thinking-body">
+          <div className="thinking-body-inner" ref={bodyRef}>
+            <StreamingMarkdown text={shown} streaming={streaming} caret={false} />
+          </div>
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -149,7 +342,7 @@ const TOOL_STATUS_TEXT: Record<ChatToolCall['status'], string> = {
 }
 
 /** 工具行：按发生顺序排列，点击 summary 展开输出（输出已在 runtime 限长）。 */
-function ToolRow({ tool }: { tool: ChatToolCall }): JSX.Element {
+const ToolRow = memo(function ToolRow({ tool }: { tool: ChatToolCall }): JSX.Element {
   const label = tool.label || tool.name
   const statusText = TOOL_STATUS_TEXT[tool.status]
   const durationText =
@@ -174,7 +367,9 @@ function ToolRow({ tool }: { tool: ChatToolCall }): JSX.Element {
             '×'
           )}
         </span>
-        <span className="tool-label">{label}</span>
+        <span className={`tool-label${tool.status === 'running' ? ' is-shimmer' : ''}`}>
+          {label}
+        </span>
         {tool.summary ? <span className="tool-args">{tool.summary}</span> : null}
         <span className="tool-meta">
           {tool.status === 'running' ? statusText : durationText ? `${statusText} · ${durationText}` : statusText}
@@ -183,7 +378,270 @@ function ToolRow({ tool }: { tool: ChatToolCall }): JSX.Element {
       {output ? <pre className="tool-output">{output}</pre> : <div className="tool-output is-empty">还没有输出</div>}
     </details>
   )
+})
+
+/** 首个 token 还没到时的呼吸点，替代干巴巴的「正在生成…」。 */
+function elapsedSeconds(startedAt: string): number {
+  const started = new Date(startedAt).getTime()
+  if (!Number.isFinite(started)) return 0
+  return Math.max(0, Math.floor((Date.now() - started) / 1000))
 }
+
+/** 生成中的「工作中 N 秒」状态行，类似 ZCode 的计时提示。 */
+function WorkingLine({ startedAt }: { startedAt: string }): JSX.Element {
+  const [seconds, setSeconds] = useState(() => elapsedSeconds(startedAt))
+
+  useEffect(() => {
+    const started = new Date(startedAt).getTime()
+    if (!Number.isFinite(started)) return
+    const update = (): void => {
+      setSeconds(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    }
+    update()
+    const timer = setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [startedAt])
+
+  return (
+    <div className="working-line" data-working-line>
+      <span className="working-spin" aria-hidden="true" />
+      <span>工作中</span>
+      <span className="working-elapsed">{formatElapsed(seconds)}</span>
+    </div>
+  )
+}
+
+/** 回复正文右上角的复制按钮；悬停消息时出现。 */
+function CopyButton({ text }: { text: string }): JSX.Element {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    },
+    []
+  )
+
+  const handleCopy = (): void => {
+    void copyTextToClipboard(text).then((ok) => {
+      if (!ok) return
+      setCopied(true)
+      if (timerRef.current) clearTimeout(timerRef.current)
+      timerRef.current = setTimeout(() => setCopied(false), 1400)
+    })
+  }
+
+  return (
+    <button
+      type="button"
+      className="msg-action"
+      data-msg-copy
+      title={copied ? '已复制' : '复制回复'}
+      aria-label={copied ? '已复制' : '复制回复'}
+      onClick={handleCopy}
+    >
+      {copied ? '已复制' : '复制'}
+    </button>
+  )
+}
+
+/** 旧消息没有 parts 时按旧顺序回退：思考 → 工具 → 正文。 */
+function legacyParts(message: ChatMessage): ChatMessagePart[] {
+  const parts: ChatMessagePart[] = []
+  if (message.reasoning) {
+    parts.push({
+      id: `legacy-reasoning:${message.id}`,
+      kind: 'reasoning',
+      status: 'complete',
+      text: message.reasoning
+    })
+  }
+  for (const tool of message.tools ?? []) {
+    parts.push({
+      id: `legacy-tool:${message.id}:${tool.id}`,
+      kind: 'tool',
+      status: 'complete',
+      tool: { ...tool }
+    })
+  }
+  if (message.text) {
+    parts.push({
+      id: `legacy-text:${message.id}`,
+      kind: 'text',
+      status: 'complete',
+      text: message.text
+    })
+  }
+  return parts
+}
+
+function messageHasVisibleContent(message: ChatMessage): boolean {
+  if (message.parts) {
+    return message.parts.some(
+      (part) => part.kind === 'tool' || part.text.trim().length > 0
+    )
+  }
+  return Boolean(
+    message.text.trim() ||
+      message.reasoning ||
+      (message.tools && message.tools.length > 0)
+  )
+}
+
+const TextPart = memo(
+  function TextPart({
+    part,
+    reducedMotion
+  }: {
+    part: ChatTextPart
+    reducedMotion: boolean
+  }): JSX.Element | null {
+    const streaming = part.status === 'streaming'
+    const displayText = useSmoothText(part.text, streaming, !reducedMotion)
+    if (!part.text) return null
+    return streaming ? (
+      <StreamingMarkdown text={displayText} streaming />
+    ) : (
+      <MarkdownBody text={part.text} />
+    )
+  },
+  (prev, next) => prev.part === next.part && prev.reducedMotion === next.reducedMotion
+)
+
+/** 按 part 类型分派：思考行 / 工具行 / 正文段。 */
+const PartBlock = memo(
+  function PartBlock({
+    part,
+    reducedMotion
+  }: {
+    part: ChatMessagePart
+    reducedMotion: boolean
+  }): JSX.Element | null {
+    if (part.kind === 'reasoning') {
+      return (
+        <div
+          className="msg-part part-reasoning"
+          data-part-id={part.id}
+          data-part-kind="reasoning"
+        >
+          <ThinkingBlock
+            text={part.text}
+            streaming={part.status === 'streaming'}
+            smooth={!reducedMotion}
+          />
+        </div>
+      )
+    }
+    if (part.kind === 'tool') {
+      return (
+        <div className="msg-part part-tool" data-part-id={part.id} data-part-kind="tool">
+          <ToolRow tool={part.tool} />
+        </div>
+      )
+    }
+    return (
+      <div className="msg-part part-text" data-part-id={part.id} data-part-kind="text">
+        <TextPart part={part} reducedMotion={reducedMotion} />
+      </div>
+    )
+  },
+  (prev, next) => prev.part === next.part && prev.reducedMotion === next.reducedMotion
+)
+
+interface MessageRowProps {
+  message: ChatMessage
+  subjectName: string
+  subjectInitials: string
+  reducedMotion: boolean
+}
+
+/**
+ * 一条可见消息。历史消息对象在 state 快照里被复用，memo 让它们完全跳过重渲染；
+ * 只有正在流式的那一条会随增量更新。
+ */
+const MessageRow = memo(
+  function MessageRow({
+    message,
+    subjectName,
+    subjectInitials,
+    reducedMotion
+  }: MessageRowProps): JSX.Element | null {
+    const isAssistant = message.role === 'assistant'
+    const streaming = message.status === 'streaming'
+    const parts = isAssistant ? (message.parts ?? legacyParts(message)) : []
+    const reasoningLength = parts.reduce(
+      (sum, part) => (part.kind === 'reasoning' ? sum + part.text.length : sum),
+      0
+    )
+    const toolCount = parts.filter((part) => part.kind === 'tool').length
+
+    // 首个 token 之前就取消，且什么都没有生成：不渲染空气泡（消息本身仍留在会话状态里）。
+    if (
+      isAssistant &&
+      message.status === 'cancelled' &&
+      !message.text.trim() &&
+      !messageHasVisibleContent(message)
+    ) {
+      return null
+    }
+
+    // 冷启动载入历史时不要整屏一起淡入；只给刚产生的消息加入场动画。
+    const fresh = Date.now() - new Date(message.createdAt).getTime() < 2500
+    return (
+      <div
+        className={`msg${isAssistant ? '' : ' you'}${streaming ? ' is-streaming' : ''}${
+          fresh ? ' is-entering' : ''
+        }`}
+        data-message-id={message.id}
+        data-role={message.role}
+        data-status={message.status}
+        data-reasoning-length={reasoningLength}
+        data-tool-count={toolCount}
+      >
+        <div className={`av${streaming ? ' is-live' : ''}`} aria-hidden="true">
+          {isAssistant ? subjectInitials : '你'}
+        </div>
+        <div className="body">
+          <div className="who">
+            <span className="who-name">{isAssistant ? subjectName : '你'}</span>
+            {isAssistant && message.text ? <CopyButton text={message.text} /> : null}
+          </div>
+          <div className="bubble">
+            {isAssistant ? (
+              <>
+                {/* 工作中状态行始终固定在整条回复的最上方。 */}
+                {streaming ? <WorkingLine startedAt={message.createdAt} /> : null}
+                {parts.length > 0 ? (
+                  <div className="message-parts">
+                    {parts.map((part) => (
+                      <PartBlock
+                        key={part.id}
+                        part={part}
+                        reducedMotion={reducedMotion}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              message.text
+            )}
+          </div>
+          {message.status === 'cancelled' ? <span className="message-flag">已取消</span> : null}
+          {message.status === 'error' ? (
+            <span className="message-flag is-error">生成失败</span>
+          ) : null}
+        </div>
+      </div>
+    )
+  },
+  (prev, next) =>
+    prev.message === next.message &&
+    prev.subjectName === next.subjectName &&
+    prev.subjectInitials === next.subjectInitials &&
+    prev.reducedMotion === next.reducedMotion
+)
 
 export function ChatPanel({
   conversationId,
@@ -223,6 +681,8 @@ export function ChatPanel({
   const activeRef = useRef(true)
   const hasLiveStateRef = useRef(false)
   const lastSendAtRef = useRef(0)
+  const reducedMotion = usePrefersReducedMotion()
+  const { atBottom, scrollToBottom } = useStickToBottom(scrollRef)
 
   const isBusy = session.phase === 'streaming' || session.phase === 'cancelling'
   const isMain = kind === 'main'
@@ -230,14 +690,6 @@ export function ChatPanel({
   const isReadOnly = Boolean(session.readOnlyReason)
   const canSend = draft.trim().length > 0 && !isBusy && !sending && !isReadOnly
   const lastMessage = session.messages[session.messages.length - 1]
-  const lastMessageText = lastMessage?.text ?? ''
-  // 思考 / 工具也在长：自动滚动要跟着它们的长度走，否则思考或工具行会被截在视野外。
-  const lastMessageReasoning = lastMessage?.reasoning ?? ''
-  const lastMessageTools = lastMessage?.tools
-  const lastToolOutputLength = useMemo(
-    () => (lastMessageTools ?? []).reduce((sum, tool) => sum + (tool.output?.length ?? 0), 0),
-    [lastMessageTools]
-  )
 
   useEffect(() => {
     activeRef.current = true
@@ -266,7 +718,10 @@ export function ChatPanel({
         if (event.state.conversationId !== conversationId) return
         hasLiveStateRef.current = true
         setLoaded(true)
-        setSession(event.state)
+        setSession((current) => ({
+          ...event.state,
+          messages: reconcileMessages(current, event.state)
+        }))
         return
       }
       if (event.conversationId !== conversationId) return
@@ -303,25 +758,6 @@ export function ChatPanel({
   }, [conversationId, kind, organizationId, subjectName, subjectTitle])
 
   useEffect(() => {
-    const scroller = scrollRef.current
-    if (!scroller) return
-    scroller.scrollTo({
-      top: scroller.scrollHeight,
-      behavior: isBusy ? 'auto' : 'smooth'
-    })
-  }, [
-    session.messages.length,
-    lastMessageText,
-    lastMessageReasoning.length,
-    lastMessageTools?.length,
-    lastToolOutputLength,
-    session.phase,
-    commandError,
-    taskEvents,
-    isBusy
-  ])
-
-  useEffect(() => {
     autoResize(textareaRef.current)
   }, [draft])
 
@@ -334,6 +770,8 @@ export function ChatPanel({
   const sendMessage = useCallback(async (): Promise<void> => {
     const text = draft.trim()
     if (!text || sending || isReadOnly) return
+    // 发送意味着用户想继续看回复：即使用户刚才上滚过，也恢复贴底。
+    scrollToBottom()
     // 按钮会在状态变成 streaming 后变成「停止」；记下发送时刻，让紧随其后的点击不被当成停止。
     lastSendAtRef.current = Date.now()
     setSending(true)
@@ -348,7 +786,7 @@ export function ChatPanel({
       setSending(false)
       textareaRef.current?.focus()
     }
-  }, [conversationId, draft, sending, isReadOnly])
+  }, [conversationId, draft, sending, isReadOnly, scrollToBottom])
 
   const cancelGeneration = useCallback(async (): Promise<void> => {
     // 双击发送时第二击会落在同位置的停止按钮上：发送后极短窗口内的点击一律忽略。
@@ -376,12 +814,13 @@ export function ChatPanel({
       setCommandError(null)
       setDebugOpen(false)
       setClearConfirm(false)
+      scrollToBottom()
     } catch (error) {
       setClearError(humanizeIpcError(error))
     } finally {
       setClearing(false)
     }
-  }, [clearing, conversationId])
+  }, [clearing, conversationId, scrollToBottom])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || event.shiftKey) return
@@ -521,8 +960,7 @@ export function ChatPanel({
         message.role === 'assistant' &&
         message.status === 'cancelled' &&
         !message.text.trim() &&
-        !message.reasoning &&
-        !(message.tools && message.tools.length > 0)
+        !messageHasVisibleContent(message)
       ) {
         return false
       }
@@ -578,289 +1016,258 @@ export function ChatPanel({
       <div
         className="main"
         data-chat-phase={displayPhase}
-      data-chat-loading={showLoading ? 'true' : 'false'}
-      data-chat-sending={sending ? 'true' : 'false'}
-      data-conversation-id={conversationId}
-      data-agent-kind={kind}
-      data-message-count={session.messages.length}
-      data-chat-error-code={session.errorCode ?? ''}
-    >
-      <header className="chat-head">
-        <div>
-          <h1>{headerTitle}</h1>
-          <div className="sub">{headerSub}</div>
-        </div>
-        <div className="grow" />
-        {debugMode && session.debugSnapshotAt ? (
+        data-chat-loading={showLoading ? 'true' : 'false'}
+        data-chat-sending={sending ? 'true' : 'false'}
+        data-conversation-id={conversationId}
+        data-agent-kind={kind}
+        data-message-count={session.messages.length}
+        data-chat-error-code={session.errorCode ?? ''}
+      >
+        <header className="chat-head">
+          <div>
+            <h1>{headerTitle}</h1>
+            <div className="sub">{headerSub}</div>
+          </div>
+          <div className="grow" />
+          {debugMode && session.debugSnapshotAt ? (
+            <button
+              type="button"
+              className="ghost-btn"
+              data-debug-open
+              title="查看最后一轮的系统提示词与工具定义"
+              onClick={() => setDebugOpen(true)}
+            >
+              调试
+            </button>
+          ) : null}
           <button
             type="button"
             className="ghost-btn"
-            data-debug-open
-            title="查看最后一轮的系统提示词与工具定义"
-            onClick={() => setDebugOpen(true)}
+            data-clear-context
+            title="清空当前对话的历史消息与模型上下文"
+            onClick={() => {
+              setClearError(null)
+              setClearConfirm(true)
+            }}
+            disabled={clearing}
           >
-            调试
+            {clearing ? '清空中…' : '清空上下文'}
           </button>
-        ) : null}
-        <button
-          type="button"
-          className="ghost-btn"
-          data-clear-context
-          title="清空当前对话的历史消息与模型上下文"
-          onClick={() => {
-            setClearError(null)
-            setClearConfirm(true)
-          }}
-          disabled={clearing}
-        >
-          {clearing ? '清空中…' : '清空上下文'}
-        </button>
-      </header>
+        </header>
 
-      <div className="workspace">
-        <div className="conversation">
-          {showLoading ? (
-            <div className="messages" aria-busy="true" ref={scrollRef}>
-              <div className="chat-skeleton" data-chat-skeleton aria-hidden="true">
-                <div className="msg-skeleton">
-                  <span className="sk-av" />
-                  <span className="sk-lines">
-                    <span className="sk-line" />
-                    <span className="sk-line is-short" />
-                  </span>
-                </div>
-                <div className="msg-skeleton is-you">
-                  <span className="sk-lines">
-                    <span className="sk-line is-mid" />
-                  </span>
+        <div className="workspace">
+          <div className="conversation">
+            {showLoading ? (
+              <div className="messages" aria-busy="true" ref={scrollRef}>
+                <div className="chat-skeleton" data-chat-skeleton aria-hidden="true">
+                  <div className="msg-skeleton">
+                    <span className="sk-av" />
+                    <span className="sk-lines">
+                      <span className="sk-line" />
+                      <span className="sk-line is-short" />
+                    </span>
+                  </div>
+                  <div className="msg-skeleton is-you">
+                    <span className="sk-lines">
+                      <span className="sk-line is-mid" />
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : !hasVisibleContent ? (
-            <div className="empty" data-empty-state={kind}>
-              <h2>{emptyTitle}</h2>
-              <p>{emptyBody}</p>
-              {starters.length > 0 ? (
-                <div className="starters">
-                  {starters.map((item) => (
-                    <button
-                      type="button"
-                      className="starter"
-                      key={item}
-                      onClick={() => applyStarter(item)}
-                    >
-                      {item}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <div className="messages" ref={scrollRef}>
-              {timeline.map((item) => {
-                if (item.kind === 'day') {
-                  return (
-                    <div className="day-rule" key={item.key}>
-                      {item.label}
-                    </div>
-                  )
-                }
-                if (item.kind === 'message') {
-                  const message = item.message
-                  if (message.role === 'system') {
-                    const isSessionErrorLine =
-                      message.status === 'error' && message.text.trim() === sessionErrorText
-                    return (
-                      <div
-                        className={`hint-line${message.status === 'error' ? ' is-error' : ''}${
-                          isSessionErrorLine && authFailed ? ' is-auth' : ''
-                        }`}
-                        key={item.key}
-                        data-role="system"
-                        data-status={message.status}
-                        data-session-error-code={
-                          isSessionErrorLine ? (session.errorCode ?? '') : undefined
-                        }
+            ) : !hasVisibleContent ? (
+              <div className="empty" data-empty-state={kind}>
+                <h2>{emptyTitle}</h2>
+                <p>{emptyBody}</p>
+                {starters.length > 0 ? (
+                  <div className="starters">
+                    {starters.map((item) => (
+                      <button
+                        type="button"
+                        className="starter"
+                        key={item}
+                        onClick={() => applyStarter(item)}
                       >
-                        {isSessionErrorLine && authFailed ? (
-                          <span className="error-tag">密钥 / 认证</span>
-                        ) : null}
-                        {message.text}
-                      </div>
-                    )
-                  }
-                  const isAssistant = message.role === 'assistant'
-                  const reasoning = isAssistant ? (message.reasoning ?? '') : ''
-                  const tools = isAssistant && message.tools ? message.tools : []
-                  // 首个 token 之前就取消，且什么都没有生成：不渲染空气泡（消息本身仍留在会话状态里）。
-                  if (
-                    isAssistant &&
-                    message.status === 'cancelled' &&
-                    !message.text.trim() &&
-                    !reasoning &&
-                    tools.length === 0
-                  ) {
-                    return null
-                  }
-                  const streaming = message.status === 'streaming'
-                  // 有思考就展示思考流，有工具就展示工具行；两者都无才回「正在生成…」。
-                  const hasProcess = reasoning.length > 0 || tools.length > 0
-                  return (
-                    <div
-                      className={`msg${isAssistant ? '' : ' you'}`}
-                      key={item.key}
-                      data-message-id={message.id}
-                      data-role={message.role}
-                      data-status={message.status}
-                      data-reasoning-length={reasoning.length}
-                      data-tool-count={tools.length}
-                    >
-                      <div className="av" aria-hidden="true">
-                        {isAssistant ? subjectInitials : '你'}
-                      </div>
-                      <div className="body">
-                        <div className="who">{isAssistant ? subjectName : '你'}</div>
-                        <div className="bubble">
-                          {reasoning ? <ThinkingBlock text={reasoning} streaming={streaming} /> : null}
-                          {tools.length > 0 ? (
-                            <div className="tool-list" data-tool-list>
-                              {tools.map((tool) => (
-                                <ToolRow key={tool.id} tool={tool} />
-                              ))}
-                            </div>
-                          ) : null}
-                          {message.text ? (
-                            isAssistant ? (
-                              <MarkdownBody text={message.text} />
-                            ) : (
-                              message.text
-                            )
-                          ) : streaming && !hasProcess ? (
-                            '正在生成…'
-                          ) : (
-                            ''
-                          )}
-                          {streaming && message.text ? (
-                            <span className="streaming-caret" aria-hidden="true" />
-                          ) : null}
-                        </div>
-                        {message.status === 'cancelled' ? <span className="message-flag">已取消</span> : null}
-                        {message.status === 'error' ? (
-                          <span className="message-flag is-error">生成失败</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  )
-                }
-                if (item.kind === 'task') {
-                  if (!item.clickable) {
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="messages" ref={scrollRef} data-chat-scroller>
+                {timeline.map((item) => {
+                  if (item.kind === 'day') {
                     return (
-                      <div
-                        className="system-task-line is-static"
-                        key={item.key}
-                        data-task-system="static"
-                        data-task-id={item.taskId}
-                      >
+                      <div className="day-rule" key={item.key}>
                         {item.label}
                       </div>
                     )
                   }
+                  if (item.kind === 'message') {
+                    const message = item.message
+                    if (message.role === 'system') {
+                      const isSessionErrorLine =
+                        message.status === 'error' && message.text.trim() === sessionErrorText
+                      return (
+                        <div
+                          className={`hint-line${message.status === 'error' ? ' is-error' : ''}${
+                            isSessionErrorLine && authFailed ? ' is-auth' : ''
+                          }`}
+                          key={item.key}
+                          data-role="system"
+                          data-status={message.status}
+                          data-session-error-code={
+                            isSessionErrorLine ? (session.errorCode ?? '') : undefined
+                          }
+                        >
+                          {isSessionErrorLine && authFailed ? (
+                            <span className="error-tag">密钥 / 认证</span>
+                          ) : null}
+                          {message.text}
+                        </div>
+                      )
+                    }
+                    return (
+                      <MessageRow
+                        key={item.key}
+                        message={message}
+                        subjectName={subjectName}
+                        subjectInitials={subjectInitials}
+                        reducedMotion={reducedMotion}
+                      />
+                    )
+                  }
+                  if (item.kind === 'task') {
+                    if (!item.clickable) {
+                      return (
+                        <div
+                          className="system-task-line is-static"
+                          key={item.key}
+                          data-task-system="static"
+                          data-task-id={item.taskId}
+                        >
+                          {item.label}
+                        </div>
+                      )
+                    }
+                    return (
+                      <button
+                        type="button"
+                        className="system-task-line"
+                        key={item.key}
+                        data-task-system="open"
+                        data-task-id={item.taskId}
+                        data-task-event-id={item.eventId ?? ''}
+                        title="查看任务会话"
+                        onClick={() => onOpenTaskConversation(item.taskId)}
+                      >
+                        {item.label}
+                      </button>
+                    )
+                  }
+                  if (item.kind === 'notice') {
+                    return (
+                      <div className="system-notice" key={item.key} data-system-notice>
+                        {item.text}
+                      </div>
+                    )
+                  }
                   return (
-                    <button
-                      type="button"
-                      className="system-task-line"
-                      key={item.key}
-                      data-task-system="open"
-                      data-task-id={item.taskId}
-                      data-task-event-id={item.eventId ?? ''}
-                      title="查看任务会话"
-                      onClick={() => onOpenTaskConversation(item.taskId)}
-                    >
-                      {item.label}
-                    </button>
-                  )
-                }
-                if (item.kind === 'notice') {
-                  return (
-                    <div className="system-notice" key={item.key} data-system-notice>
+                    <div className="hint-line" key={item.key} data-archive-hint>
                       {item.text}
                     </div>
                   )
-                }
-                return (
-                  <div className="hint-line" key={item.key} data-archive-hint>
-                    {item.text}
+                })}
+
+                {showSessionError ? (
+                  <div
+                    className={`hint-line is-error${authFailed ? ' is-auth' : ''}`}
+                    data-session-error
+                    data-session-error-code={session.errorCode ?? ''}
+                  >
+                    {authFailed ? <span className="error-tag">密钥 / 认证</span> : null}
+                    {session.error}
                   </div>
-                )
-              })}
+                ) : null}
+                {commandError ? <div className="hint-line is-error">{commandError}</div> : null}
+                {isReadOnly ? (
+                  <div className="hint-line">{session.readOnlyReason}</div>
+                ) : null}
+              </div>
+            )}
 
-              {showSessionError ? (
-                <div
-                  className={`hint-line is-error${authFailed ? ' is-auth' : ''}`}
-                  data-session-error
-                  data-session-error-code={session.errorCode ?? ''}
-                >
-                  {authFailed ? <span className="error-tag">密钥 / 认证</span> : null}
-                  {session.error}
-                </div>
-              ) : null}
-              {commandError ? <div className="hint-line is-error">{commandError}</div> : null}
-              {isReadOnly ? (
-                <div className="hint-line">{session.readOnlyReason}</div>
-              ) : null}
-            </div>
-          )}
-
-          <div className="composer">
-            <div className="box">
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder={composerPlaceholder}
-                disabled={isReadOnly}
-                aria-label={`给 ${subjectName} 的消息`}
-              />
-              {isBusy ? (
+            <div className="composer">
+              {!showLoading && hasVisibleContent && !atBottom ? (
                 <button
-                  className="send is-stop"
                   type="button"
-                  onClick={() => void cancelGeneration()}
-                  disabled={session.phase === 'cancelling'}
-                  aria-label="停止生成"
-                  title="停止生成"
+                  className={`jump-bottom${isBusy ? ' is-live' : ''}`}
+                  data-jump-bottom
+                  title="回到底部"
+                  aria-label="回到底部"
+                  onClick={() => scrollToBottom('smooth')}
                 >
-                  <svg viewBox="0 0 14 14" aria-hidden="true">
-                    <rect x="3.5" y="3.5" width="7" height="7" fill="currentColor" />
-                  </svg>
-                </button>
-              ) : (
-                <button
-                  className="send"
-                  type="button"
-                  onClick={() => void sendMessage()}
-                  disabled={!canSend}
-                  aria-label="发送"
-                >
-                  <svg viewBox="0 0 14 14" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
                     <path
-                      d="M3 7h7.5M7.2 3.8 11 7l-3.8 3.2"
+                      d="M8 3.5v8.2M4.4 8.2 8 11.8l3.6-3.6"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.4"
+                      strokeWidth="1.5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                   </svg>
+                  {isBusy ? <span className="jump-bottom-dot" aria-hidden="true" /> : null}
                 </button>
-              )}
+              ) : null}
+              <div className="box">
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder={composerPlaceholder}
+                  disabled={isReadOnly}
+                  aria-label={`给 ${subjectName} 的消息`}
+                />
+                {isBusy ? (
+                  <button
+                    className="send is-stop"
+                    type="button"
+                    onClick={() => void cancelGeneration()}
+                    disabled={session.phase === 'cancelling'}
+                    aria-label="停止生成"
+                    title="停止生成"
+                  >
+                    <svg viewBox="0 0 14 14" aria-hidden="true">
+                      <rect x="3.5" y="3.5" width="7" height="7" fill="currentColor" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    className="send"
+                    type="button"
+                    onClick={() => void sendMessage()}
+                    disabled={!canSend}
+                    aria-label="发送"
+                  >
+                    <svg viewBox="0 0 14 14" aria-hidden="true">
+                      <path
+                        d="M3 7h7.5M7.2 3.8 11 7l-3.8 3.2"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                )}
+              </div>
+              {composerHint ? <div className="hint">{composerHint}</div> : null}
             </div>
-            {composerHint ? <div className="hint">{composerHint}</div> : null}
           </div>
         </div>
-      </div>
       </div>
       {clearConfirm ? (
         <ConfirmClearContext

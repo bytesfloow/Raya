@@ -70,6 +70,40 @@ export interface ChatToolCall {
   startedAt: string
 }
 
+export type ChatPartStatus = 'streaming' | 'complete'
+
+/**
+ * 助手回复里的一个有序输出块。
+ *
+ * 一轮回复可能反复穿插思考、工具和正文：
+ * 思考 → 工具 → 思考 → 正文 → 工具 → 正文…
+ * `parts` 按真实发生顺序保存这些块；界面据此逐块渲染，而不是把同类内容合并。
+ */
+export interface ChatReasoningPart {
+  /** 段内唯一 id；跨进程增量按它定位。 */
+  id: string
+  kind: 'reasoning'
+  status: ChatPartStatus
+  text: string
+}
+
+export interface ChatTextPart {
+  id: string
+  kind: 'text'
+  status: ChatPartStatus
+  text: string
+}
+
+export interface ChatToolPart {
+  /** 工具段 id，目前为 `tool:<toolCallId>`。 */
+  id: string
+  kind: 'tool'
+  status: ChatPartStatus
+  tool: ChatToolCall
+}
+
+export type ChatMessagePart = ChatReasoningPart | ChatTextPart | ChatToolPart
+
 export interface ChatMessage {
   id: string
   role: ChatMessageRole
@@ -80,21 +114,151 @@ export interface ChatMessage {
   /**
    * 模型本轮思考过程（流式累积）。内存态：不落库，重启后为空。
    * 为空表示这一轮没有思考内容或模型不支持，界面自然不渲染思考块。
+   * 兼容字段：渲染以 `parts` 为准，这里只保留汇总值供旧逻辑 / 预览使用。
    */
   reasoning?: string
-  /** 本轮助手发起的工具调用，按发生顺序排列。用户会话随消息落库，重启后仍可见。 */
+  /** 本轮助手发起的工具调用，按发生顺序排列。兼容字段；渲染以 `parts` 为准。 */
   tools?: ChatToolCall[]
+  /**
+   * 助手回复的有序输出块。存在时界面以它为准；
+   * 旧消息没有该字段时才回退到 reasoning / tools / text 的固定顺序。
+   */
+  parts?: ChatMessagePart[]
+}
+
+export function cloneChatMessagePart(part: ChatMessagePart): ChatMessagePart {
+  if (part.kind === 'tool') {
+    return { ...part, tool: { ...part.tool } }
+  }
+  return { ...part }
 }
 
 /**
- * 消息的深拷贝：正文是字符串，但 reasoning / tools 是引用类型。
- * 每次 emit state 都走这里，保证订阅方拿到的 tools 是新数组（不会与
+ * 消息的深拷贝：正文是字符串，但 parts / tools 是引用类型。
+ * 每次 emit state 都走这里，保证订阅方拿到的 parts 是新数组（不会与
  * runtime 内部累积的那一份共享，也不会两个订阅方互相污染）。
  */
 export function cloneChatMessage(message: ChatMessage): ChatMessage {
   const copy: ChatMessage = { ...message }
   if (message.tools) copy.tools = message.tools.map((tool) => ({ ...tool }))
+  if (message.parts) copy.parts = message.parts.map(cloneChatMessagePart)
   return copy
+}
+
+function completeStreamingChunks(
+  parts: ChatMessagePart[],
+  exceptId?: string
+): ChatMessagePart[] {
+  let changed = false
+  const next = parts.map((part) => {
+    if (part.kind === 'tool' || part.id === exceptId || part.status !== 'streaming') {
+      return part
+    }
+    changed = true
+    return { ...part, status: 'complete' as const }
+  })
+  return changed ? next : parts
+}
+
+function upsertAggregateTool(
+  tools: ChatToolCall[] | undefined,
+  next: ChatToolCall
+): ChatToolCall[] {
+  const list = tools ? tools.slice() : []
+  const index = list.findIndex((tool) => tool.id === next.id)
+  if (index === -1) list.push({ ...next })
+  else list[index] = { ...list[index], ...next }
+  return list
+}
+
+/**
+ * 把一个完整的 part 快照写入消息（新建或按 id 替换）。
+ * 新 part 追加到末尾；此前仍在流式的正文 / 思考段会被标记完成。
+ */
+export function applyMessagePart(message: ChatMessage, part: ChatMessagePart): ChatMessage {
+  const parts = message.parts ? message.parts.slice() : []
+  const index = parts.findIndex((item) => item.id === part.id)
+  const nextPart = cloneChatMessagePart(part)
+  if (index === -1) {
+    return { ...message, parts: [...completeStreamingChunks(parts), nextPart] }
+  }
+  parts[index] = nextPart
+  return { ...message, parts }
+}
+
+/**
+ * 追加一段正文或思考增量。part 不存在时按事件顺序在末尾创建；
+ * 同时维护 message.text / reasoning 两个汇总字段。
+ */
+export function applyMessageChunk(
+  message: ChatMessage,
+  partId: string,
+  kind: 'text' | 'reasoning',
+  delta: string
+): ChatMessage {
+  if (!delta) return message
+  const parts = message.parts ? message.parts.slice() : []
+  const index = parts.findIndex((part) => part.id === partId)
+  const aggregate =
+    kind === 'text'
+      ? { text: message.text + delta }
+      : { reasoning: (message.reasoning ?? '') + delta }
+
+  if (index === -1) {
+    const part: ChatTextPart | ChatReasoningPart = {
+      id: partId,
+      kind,
+      status: 'streaming',
+      text: delta
+    }
+    return {
+      ...message,
+      ...aggregate,
+      parts: [...completeStreamingChunks(parts), part]
+    }
+  }
+
+  const part = parts[index]
+  if ((part.kind !== 'text' && part.kind !== 'reasoning') || part.kind !== kind) {
+    return message
+  }
+  parts[index] = { ...part, text: part.text + delta, status: 'streaming' }
+  return { ...message, ...aggregate, parts }
+}
+
+/** 工具事件：按 partId 幂等 upsert 工具段，并同步工具汇总列表。 */
+export function applyMessageTool(
+  message: ChatMessage,
+  partId: string,
+  tool: ChatToolCall
+): ChatMessage {
+  const parts = message.parts ? message.parts.slice() : []
+  const index = parts.findIndex((part) => part.id === partId)
+  const status: ChatPartStatus = tool.status === 'running' ? 'streaming' : 'complete'
+
+  if (index === -1) {
+    const part: ChatToolPart = {
+      id: partId,
+      kind: 'tool',
+      status,
+      tool: { ...tool }
+    }
+    return {
+      ...message,
+      parts: [...completeStreamingChunks(parts), part],
+      tools: upsertAggregateTool(message.tools, tool)
+    }
+  }
+
+  const part = parts[index]
+  if (part.kind !== 'tool') return message
+  const merged = { ...part.tool, ...tool }
+  parts[index] = { ...part, status, tool: merged }
+  return {
+    ...message,
+    parts,
+    tools: upsertAggregateTool(message.tools, merged)
+  }
 }
 
 /**
@@ -210,15 +374,37 @@ export interface ChatSessionPreview {
 /**
  * runtime -> 界面的事件。
  * - state：完整快照，界面可以直接替换本地状态。
- * - delta：流式增量，界面把它追加到对应消息后面；最终会由 state 校正。
+ * - part：完整 part 快照（创建或状态变化），按 id 幂等 upsert。
+ * - delta / reasoning：流式增量，按 partId 追加到对应段落。
+ * - tool：工具状态变化，按 partId 幂等 upsert 到工具段。
+ * 最终都会由 state 校正。
  */
 export type ChatEvent =
   | { type: 'state'; state: ChatSessionState }
-  | { type: 'delta'; conversationId: string; messageId: string; delta: string }
-  /** 思考增量：追加到对应消息的 reasoning 后面。 */
-  | { type: 'reasoning'; conversationId: string; messageId: string; delta: string }
-  /** 工具状态变化：按 tool.id 幂等 upsert 到对应消息的 tools 里。 */
-  | { type: 'tool'; conversationId: string; messageId: string; tool: ChatToolCall }
+  | { type: 'part'; conversationId: string; messageId: string; part: ChatMessagePart }
+  | {
+      type: 'delta'
+      conversationId: string
+      messageId: string
+      partId: string
+      delta: string
+    }
+  /** 思考增量：追加到对应 partId 的思考段后面。 */
+  | {
+      type: 'reasoning'
+      conversationId: string
+      messageId: string
+      partId: string
+      delta: string
+    }
+  /** 工具状态变化：按 partId 幂等 upsert 工具段。 */
+  | {
+      type: 'tool'
+      conversationId: string
+      messageId: string
+      partId: string
+      tool: ChatToolCall
+    }
 
 export const MAIN_CONVERSATION_ID = 'main'
 

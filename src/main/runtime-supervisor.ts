@@ -4,7 +4,13 @@ import type {
   RuntimeHealth
 } from '../shared/ipc'
 import type { ChatEvent, ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from '../shared/chat'
-import { cloneChatMessage } from '../shared/chat'
+import {
+  applyMessageChunk,
+  applyMessagePart,
+  applyMessageTool,
+  cloneChatMessage,
+  cloneChatMessagePart
+} from '../shared/chat'
 import type { ChatDebugSnapshot } from '../shared/debug'
 import type { GeneralSettingsView } from '../shared/general-settings'
 import type {
@@ -39,6 +45,7 @@ import {
   type AppsAckMessage,
   type ChatAckMessage,
   type ChatDeltaMessage,
+  type ChatPartMessage,
   type ChatPreviewsAckMessage,
   type ChatReasoningMessage,
   type ChatStateMessage,
@@ -777,6 +784,9 @@ export class RuntimeSupervisor {
       case 'chat-state':
         this.handleChatState(message)
         return
+      case 'chat-part':
+        this.handleChatPart(message)
+        return
       case 'chat-delta':
         this.handleChatDelta(message)
         return
@@ -904,48 +914,57 @@ export class RuntimeSupervisor {
     this.applyChatState(message.state)
   }
 
+  private handleChatPart(message: ChatPartMessage): void {
+    this.patchCachedMessage(message.conversationId, message.messageId, (item) =>
+      applyMessagePart(item, message.part)
+    )
+
+    this.notifyChat({
+      type: 'part',
+      conversationId: message.conversationId,
+      messageId: message.messageId,
+      part: cloneChatMessagePart(message.part)
+    })
+  }
+
   private handleChatDelta(message: ChatDeltaMessage): void {
-    this.patchCachedMessage(message.conversationId, message.messageId, (item) => ({
-      ...item,
-      text: item.text + message.delta
-    }))
+    this.patchCachedMessage(message.conversationId, message.messageId, (item) =>
+      applyMessageChunk(item, message.partId, 'text', message.delta)
+    )
 
     this.notifyChat({
       type: 'delta',
       conversationId: message.conversationId,
       messageId: message.messageId,
+      partId: message.partId,
       delta: message.delta
     })
   }
 
   private handleChatReasoning(message: ChatReasoningMessage): void {
-    this.patchCachedMessage(message.conversationId, message.messageId, (item) => ({
-      ...item,
-      reasoning: (item.reasoning ?? '') + message.delta
-    }))
+    this.patchCachedMessage(message.conversationId, message.messageId, (item) =>
+      applyMessageChunk(item, message.partId, 'reasoning', message.delta)
+    )
 
     this.notifyChat({
       type: 'reasoning',
       conversationId: message.conversationId,
       messageId: message.messageId,
+      partId: message.partId,
       delta: message.delta
     })
   }
 
   private handleChatTool(message: ChatToolMessage): void {
-    // 同一次调用会多次下发（start / update / end），缓存与界面都按 tool.id upsert。
-    this.patchCachedMessage(message.conversationId, message.messageId, (item) => {
-      const tools = item.tools ? item.tools.map((tool) => ({ ...tool })) : []
-      const index = tools.findIndex((tool) => tool.id === message.tool.id)
-      if (index === -1) tools.push({ ...message.tool })
-      else tools[index] = { ...tools[index], ...message.tool }
-      return { ...item, tools }
-    })
+    this.patchCachedMessage(message.conversationId, message.messageId, (item) =>
+      applyMessageTool(item, message.partId, message.tool)
+    )
 
     this.notifyChat({
       type: 'tool',
       conversationId: message.conversationId,
       messageId: message.messageId,
+      partId: message.partId,
       tool: { ...message.tool } as ChatToolCall
     })
   }

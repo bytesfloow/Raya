@@ -23,6 +23,7 @@ import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { CustomAppService } from '../src/runtime/apps/custom.ts'
 import { recordActiveConversation } from '../src/runtime/navigation/active-conversation.ts'
 import type { SessionBackend, SessionCreateOptions } from '../src/runtime/chat/backend.ts'
+import { MAIN_CONVERSATION_ID, chiefConversationId } from '../src/shared/chat.ts'
 import type { ChatSessionState } from '../src/shared/chat.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-switch-continuity')
@@ -30,10 +31,9 @@ const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
 const APPS_ROOT = join(WORK_DIR, 'apps')
-const TASK_A = 'task-switch-a'
-const TASK_B = 'task-switch-b'
-const CID_A = `task:${TASK_A}`
-const CID_B = `task:${TASK_B}`
+// 用户只能直接与系统管家 / Chief 对话；用这两个会话验证切换连续性。
+const CID_A = MAIN_CONVERSATION_ID
+let CID_B = ''
 
 interface Check {
   name: string
@@ -74,7 +74,7 @@ async function main(): Promise<void> {
   await customApps.ensureRoots()
 
   /** 生成闸门：send 先推一段增量，再由测试手动放行或由 close 释放。 */
-  const gates = new Map<string, { release: (value?: string) => void; options: SessionCreateOptions }>()
+  const gates: Array<{ release: (value?: string) => void; options: SessionCreateOptions }> = []
   const emittedStates: ChatSessionState[] = []
 
   const backend: SessionBackend = {
@@ -83,11 +83,9 @@ async function main(): Promise<void> {
       const done = new Promise<string | undefined>((resolve) => {
         release = (value) => resolve(value)
       })
-      // cwd 末段就是 taskId：任务工作区 .../tasks/<taskId>
-      const taskId = options.cwd.replace(/\\/g, '/').split('/').pop() ?? options.cwd
-      gates.set(taskId, { release, options })
+      gates.push({ release, options })
       return {
-        id: `fixture-${taskId}`,
+        id: `fixture-${gates.length}`,
         modelLabel: 'fixture/model',
         sessionFile: null,
         async send() {
@@ -128,22 +126,7 @@ async function main(): Promise<void> {
       newChief: { name: '切换首席', title: '总指挥', responsibilities: '协调' },
       newMembers: [{ name: '切换执行', title: '执行', responsibilities: '执行' }]
     })
-    const executor = team.bots.find((bot) => !bot.isChief)!
-    for (const id of [TASK_A, TASK_B]) {
-      repo.createTask({
-        id,
-        organizationId: team.id,
-        parentTaskId: null,
-        dispatcherKind: 'user',
-        dispatcherBotId: null,
-        dispatcherName: '用户',
-        executorBotId: executor.id,
-        executorName: executor.name,
-        title: `切换连续性 ${id}`,
-        instructions: '',
-        conversationId: `task:${id}`
-      })
-    }
+    CID_B = chiefConversationId(team.id)
 
     /* ---------------- 1. 生成中切走：不得关闭 / 中止 ---------------- */
     await manager.send(CID_A, '请写一篇长文')
@@ -177,7 +160,7 @@ async function main(): Promise<void> {
       `phase=${duringSwitch.phase} last=${duringSwitch.messages.at(-1)?.status ?? '(none)'}`
     )
 
-    gates.get(TASK_A)?.release('这是完整回复')
+    gates.at(-1)?.release('这是完整回复')
     const completedA = await waitFor(() => {
       const state = emittedStates.filter((item) => item.conversationId === CID_A).at(-1)
       return state?.phase === 'ready' ? state : null

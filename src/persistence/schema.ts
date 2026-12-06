@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -40,6 +40,8 @@ function migrate(db: DatabaseSync, databasePath: string): void {
 function applyAdditiveMigrations(db: DatabaseSync): void {
   // 工具调用记录：重启后历史对话里仍能看到当时做了什么。
   addColumnIfMissing(db, 'conversation_messages', 'tools_json', 'tools_json TEXT')
+  // 有序输出块：保留正文与工具的相对顺序（思考段不落库）。
+  addColumnIfMissing(db, 'conversation_messages', 'parts_json', 'parts_json TEXT')
   // 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。
   createSkillGrantsTable(db)
 }
@@ -211,6 +213,7 @@ function createSchema(db: DatabaseSync): void {
         text TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL,
         tools_json TEXT,
+        parts_json TEXT,
         created_at TEXT NOT NULL
       );
 
