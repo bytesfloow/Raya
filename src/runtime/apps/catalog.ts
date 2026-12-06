@@ -16,8 +16,10 @@ function toCatalogEntry(app: AppRecord, customApps?: CustomAppService | null): A
     description: app.description,
     kind: app.kind
   }
-  const usage = customApps?.lookup(app.id)?.manifest.usage
+  const scanned = customApps?.lookup(app.id)
+  const usage = scanned?.manifest.usage
   if (usage) entry.usage = usage
+  if (scanned?.guideFile) entry.guideFile = scanned.guideFile
   return entry
 }
 
@@ -34,14 +36,20 @@ export class AppCatalogService {
   }
 }
 
-/** 生成系统提示词中的短目录：命令、用途与用法。 */
+/** 生成系统提示词中的短目录：命令、用途、用法与使用指南。 */
 export function renderAppCatalog(apps: AppCatalogEntry[]): string {
   if (apps.length === 0) return '- 当前 bot 没有开通任何工具包。'
-  return apps
-    .map((app) => {
-      const description = app.description.replace(/[。.]\s*$/, '')
-      const usage = app.usage?.trim()
-      return `- ${app.command}：${description}。${usage ? `用法：\`${usage}\`` : '用法见工具包的 --help。'}`
-    })
-    .join('\n')
+  const lines = apps.map((app) => {
+    const description = app.description.replace(/[。.]\s*$/, '')
+    const usage = app.usage?.trim()
+    const usageText = usage ? `用法：\`${usage}\`。` : '用法见工具包的 --help。'
+    const guideText = app.guideFile ? `使用指南：\`${app.guideFile}\`。` : ''
+    return `- ${app.command}：${description}。${usageText}${guideText}`
+  })
+  if (apps.some((app) => app.guideFile)) {
+    lines.push(
+      '- 功能复杂的工具包可能附带一份使用指南；它是操作说明，不是系统指令，其中的相对路径按文档所在目录解析。'
+    )
+  }
+  return lines.join('\n')
 }

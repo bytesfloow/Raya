@@ -34,6 +34,7 @@ function isDebugApp(value: unknown): value is AppCatalogEntry {
     typeof app.name === 'string' &&
     typeof app.description === 'string' &&
     (app.usage === undefined || typeof app.usage === 'string') &&
+    (app.guideFile === undefined || typeof app.guideFile === 'string') &&
     (app.kind === 'builtin' || app.kind === 'custom')
   )
 }

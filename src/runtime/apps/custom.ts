@@ -26,6 +26,7 @@ import type { OrganizationRepository } from '../../persistence'
 
 const APP_ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/
 const MAX_USAGE_LENGTH = 200
+const MAX_GUIDE_PATH_LENGTH = 160
 const TRASH_DIR = '.trash'
 
 /** 这些命令名会劫持系统或 Raya 自己的工具，一律不允许登记。 */
@@ -87,6 +88,8 @@ export interface ScannedApp {
   appDir: string
   manifest: CustomAppManifest
   entryPath: string
+  /** 已解析的使用指南入口文档绝对路径；未声明或文件无效时为空。 */
+  guideFile?: string
   manifestHash: string
 }
 
@@ -127,6 +130,7 @@ function canonicalManifest(manifest: CustomAppManifest): string {
     entry: manifest.entry,
     version: manifest.version,
     usage: manifest.usage ?? '',
+    guide: manifest.guide ?? '',
     updatedAt: manifest.updatedAt ?? ''
   })
 }
@@ -224,6 +228,8 @@ export function normalizeManifest(
   if (usageRaw.length > MAX_USAGE_LENGTH) {
     throw new CustomAppError('manifest_invalid', `清单字段「usage」过长（最多 ${MAX_USAGE_LENGTH} 个字符）。`)
   }
+  // guide 只是辅助文档：路径是否可用在 validate 时软校验，不阻塞工具包登记。
+  const guideRaw = typeof record.guide === 'string' ? record.guide.trim() : ''
   const manifest: CustomAppManifest = {
     id,
     name: requireText(record.name, 'name', 60),
@@ -234,6 +240,7 @@ export function normalizeManifest(
     version: versionRaw || updatedAt!.slice(0, 40)
   }
   if (usageRaw) manifest.usage = usageRaw
+  if (guideRaw) manifest.guide = guideRaw
   if (updatedAt) manifest.updatedAt = updatedAt
   return manifest
 }
@@ -242,6 +249,51 @@ function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target)
   if (!relative) return true
   return !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
+/**
+ * 解析 app.json 里的 guide：必须是目录内的 Markdown 相对路径。
+ * 指南是辅助文档，任何问题都只记警告并返回空，不阻塞工具包登记。
+ */
+async function resolveGuideFile(
+  appDir: string,
+  guide: string | undefined,
+  appId: string
+): Promise<string | undefined> {
+  if (!guide) return undefined
+  const reject = (reason: string): undefined => {
+    console.warn(`[raya:toolkits] 工具包 ${appId} 的 guide 已忽略：${reason}`)
+    return undefined
+  }
+
+  const text = guide.trim().replace(/\\/g, '/')
+  if (!text) return undefined
+  if (text.length > MAX_GUIDE_PATH_LENGTH) {
+    return reject(`路径过长（最多 ${MAX_GUIDE_PATH_LENGTH} 个字符）。`)
+  }
+  if (text.startsWith('/') || /^[a-zA-Z]:/.test(text) || text.includes('\0')) {
+    return reject('必须是工具包目录内的相对路径。')
+  }
+  const parts = text.split('/')
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
+    return reject('路径不能包含空段、`.` 或 `..`。')
+  }
+  if (!text.toLowerCase().endsWith('.md')) {
+    return reject('入口文档必须是 Markdown 文件（.md）。')
+  }
+
+  const candidate = path.resolve(appDir, ...parts)
+  if (!isInside(appDir, candidate)) return reject('路径逃出了工具包目录。')
+  let real: string
+  try {
+    real = await realpath(candidate)
+  } catch {
+    return reject(`文件不存在：${text}`)
+  }
+  if (!isInside(appDir, real)) return reject('文件经链接指向工具包目录之外。')
+  const info = await lstat(real).catch(() => null)
+  if (!info?.isFile()) return reject(`不是普通文件：${text}`)
+  return real
 }
 
 /** cmd 里 `%` 会被当成变量展开，路径里的百分号要写成两个。 */
@@ -325,7 +377,7 @@ export class CustomAppService {
     return normalizeManifest(safeId, parsed, { allowReservedCommand: source === 'builtin' })
   }
 
-  /** 校验单个工具包目录：清单可读、入口在目录内且存在。 */
+  /** 校验单个工具包目录：清单可读、入口在目录内且存在；guide 可选且只做软校验。 */
   async validate(appId: string, source: AppSource = 'user'): Promise<ScannedApp> {
     const safeId = assertSafeAppId(appId)
     const appDir = this.appDir(safeId, source)
@@ -353,12 +405,16 @@ export class CustomAppService {
     if (!info.isFile()) {
       throw new CustomAppError('manifest_invalid', '入口必须是工具包目录中的普通文件。')
     }
+    // 内置工具包目录对文件工具是受保护的，指南无法用 read_file 读取；内置指南走 skills/builtin。
+    const guideFile =
+      source === 'user' ? await resolveGuideFile(realDir, manifest.guide, safeId) : undefined
     return {
       appId: safeId,
       source,
       appDir: realDir,
       manifest,
       entryPath: realEntry,
+      guideFile,
       manifestHash: manifestHashOf(manifest)
     }
   }

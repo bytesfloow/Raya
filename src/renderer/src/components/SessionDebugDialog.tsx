@@ -139,6 +139,11 @@ function AppCard({ app }: { app: AppCatalogEntry }): JSX.Element {
           用法：<code>{app.usage}</code>
         </p>
       ) : null}
+      {app.guideFile ? (
+        <p className="debug-app-usage">
+          使用指南：<code>{app.guideFile}</code>
+        </p>
+      ) : null}
     </article>
   )
 }

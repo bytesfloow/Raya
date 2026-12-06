@@ -43,6 +43,11 @@ export interface CustomAppManifest {
   version: string
   /** 可选：一句话用法，注入系统提示词，例如 `web_search "<query>"`。 */
   usage?: string
+  /**
+   * 可选：工具包目录内的相对路径，指向一份 Markdown 使用指南（入口文档）。
+   * 指南不属于技能系统，只随工具包授权进入提示词；可链接同目录其他文档。
+   */
+  guide?: string
   /** 可选：最近一次更新时间，展示用途。 */
   updatedAt?: string
 }
@@ -152,6 +157,8 @@ export interface AppCatalogEntry {
   name: string
   description: string
   usage?: string
+  /** 已解析的使用指南入口文档绝对路径；没有声明或文件无效时为空。 */
+  guideFile?: string
   kind: AppKind
 }
 
