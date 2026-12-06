@@ -14,6 +14,7 @@ import { TaskConversationModal } from './components/TaskConversationModal'
 import { useArchive } from './hooks/useArchive'
 import { useChatView } from './hooks/useChatView'
 import { useGeneralSettings } from './hooks/useGeneralSettings'
+import { usePendingVaultRequests } from './hooks/usePendingVaultRequests'
 import { useSettings } from './hooks/useSettings'
 import { useSnapshot } from './hooks/useSnapshot'
 import { useTasks } from './hooks/useTasks'
@@ -38,6 +39,7 @@ export default function App(): JSX.Element {
     setActionError: chat.setActionError
   })
   const general = useGeneralSettings()
+  const pendingVaultConversations = usePendingVaultRequests()
 
   const handleDismissToast = useCallback(
     (scope: AppToastScope): void => {
@@ -62,6 +64,7 @@ export default function App(): JSX.Element {
       <Sidebar
         snapshot={snapshot}
         activeView={chat.activeView}
+        pendingVaultConversations={pendingVaultConversations}
         onSelectMain={chat.selectMain}
         onSelectOrganization={(organizationId) => void chat.selectOrganization(organizationId)}
         onMoveMember={(bot) => team.openMemberAction(bot, 'move')}

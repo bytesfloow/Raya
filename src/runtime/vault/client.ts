@@ -11,7 +11,7 @@ import type {
   RuntimeToMainMessage,
   VaultAckMessage
 } from '../../shared/runtime-protocol'
-import type { VaultAgentEntry } from '../../shared/vault'
+import type { VaultAgentEntry, VaultRequestInspection } from '../../shared/vault'
 
 interface RuntimePortLike {
   postMessage(message: unknown): void
@@ -82,7 +82,7 @@ function request(
 }
 
 export const vaultClient = {
-  /** `read_vault`：只拿条目名 / 用途，绝不含值。 */
+  /** `vault list`：只拿条目名 / 用途，绝不含值。 */
   async list(caller: VaultCaller): Promise<VaultAgentEntry[]> {
     const ack = await request(
       {
@@ -97,6 +97,60 @@ export const vaultClient = {
       throw new Error(ack.error ?? '读取保险库条目失败。')
     }
     return ack.entries
+  },
+
+  /** `vault request` 出卡片前检查条目元数据；不含密钥值。 */
+  async inspect(caller: VaultCaller, name: string): Promise<VaultRequestInspection> {
+    const ack = await request(
+      {
+        type: 'vault-inspect',
+        requestId: `vault-${randomUUID()}`,
+        botId: caller.botId,
+        organizationId: caller.organizationId,
+        name
+      },
+      '检查保险库条目'
+    )
+    if (!ack.ok || !ack.inspection) {
+      throw new Error(ack.error ?? '检查保险库条目失败。')
+    }
+    return ack.inspection
+  },
+
+  /** 在主进程登记待填写请求；成功后卡片才能提交。 */
+  async openRequest(input: {
+    requestId: string
+    conversationId: string
+    botId: string
+    organizationId: string | null
+    name: string
+    description: string
+    rotate: boolean
+    expiresAt: string
+  }): Promise<void> {
+    const ack = await request(
+      {
+        type: 'vault-request-open',
+        ...input
+      },
+      '登记密钥填写请求'
+    )
+    if (!ack.ok || ack.requestOpened !== true) {
+      throw new Error(ack.error ?? '登记密钥填写请求失败。')
+    }
+  },
+
+  /** 超时 / 取消时清理主进程待处理记录；不需要回执。 */
+  closeRequest(requestId: string): void {
+    if (!port) return
+    try {
+      port.postMessage({
+        type: 'vault-request-close',
+        requestId
+      } satisfies RuntimeToMainMessage)
+    } catch {
+      // 运行时正在退出时忽略；主进程会在自己的超时时间清理。
+    }
   },
 
   /** shell 执行前解析：名称不存在 / 未授权 / 已停用都会整体失败。 */

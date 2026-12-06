@@ -15,6 +15,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   EMPTY_CHAT_STATE,
+  applyMessagePart,
   cloneChatMessage,
   cloneChatMessagePart,
   type ChatErrorCode,
@@ -26,7 +27,8 @@ import {
   type ChatSessionState,
   type ChatTextPart,
   type ChatToolCall,
-  type ChatToolPart
+  type ChatToolPart,
+  type ChatVaultRequestPart
 } from '../../shared/chat'
 import type { AppCatalogEntry } from '../../shared/apps'
 import type { TaskRecord } from '../../shared/organization'
@@ -278,6 +280,82 @@ export class ConversationService {
       ...this.state,
       messages: this.state.messages.map((message) => cloneChatMessage(message))
     }
+  }
+
+  /**
+   * 把保险库填写卡片挂到当前助手消息。卡片插在工具段之后；
+   * 若当前还有流式正文，先收口再插入，保证顺序与真实执行一致。
+   */
+  appendVaultRequestCard(part: ChatVaultRequestPart): boolean {
+    const run = this.pendingRun
+    if (!run) return false
+    this.flushStreamDeltas()
+    this.completeActivePart(run)
+    const index = run.parts.findIndex((item) => item.id === part.id)
+    if (index === -1) run.parts.push(part)
+    else run.parts[index] = part
+    if (!this.patchAssistantData(run.assistantId, { parts: this.cloneParts(run.parts) })) {
+      return false
+    }
+    // 卡片一出现就落库：进程被强杀时，重启后至少能把它标成失效，而不是静默消失。
+    const persisted = this.state.messages.find((message) => message.id === run.assistantId)
+    if (persisted) {
+      this.onMessage?.({ ...persisted, parts: this.cloneParts(run.parts) })
+    }
+    this.emit({
+      type: 'part',
+      conversationId: this.conversationId,
+      messageId: run.assistantId,
+      part: cloneChatMessagePart(part)
+    })
+    return true
+  }
+
+  /** 卡片状态变化：优先更新当前 run；已经收口的消息也能原地更新并落库。 */
+  updateVaultRequestCard(part: ChatVaultRequestPart): boolean {
+    const run = this.pendingRun
+    if (run) {
+      const index = run.parts.findIndex((item) => item.id === part.id)
+      if (index !== -1) {
+        run.parts[index] = part
+        if (this.patchAssistantData(run.assistantId, { parts: this.cloneParts(run.parts) })) {
+          const persisted = this.state.messages.find(
+            (message) => message.id === run.assistantId
+          )
+          if (persisted) {
+            this.onMessage?.({ ...persisted, parts: this.cloneParts(run.parts) })
+          }
+          this.emit({
+            type: 'part',
+            conversationId: this.conversationId,
+            messageId: run.assistantId,
+            part: cloneChatMessagePart(part)
+          })
+          return true
+        }
+      }
+    }
+
+    const index = this.state.messages.findIndex((message) =>
+      message.parts?.some((item) => item.id === part.id)
+    )
+    if (index === -1) return false
+    const messages = this.state.messages.slice()
+    const next = applyMessagePart(messages[index], part)
+    messages[index] = next
+    this.state = {
+      ...this.state,
+      messages,
+      updatedAt: new Date().toISOString()
+    }
+    this.onMessage?.(next)
+    this.emit({
+      type: 'part',
+      conversationId: this.conversationId,
+      messageId: next.id,
+      part: cloneChatMessagePart(part)
+    })
+    return true
   }
 
   /** 创建会话（幂等）。runtime 预热与第一次发送前都会调用。 */

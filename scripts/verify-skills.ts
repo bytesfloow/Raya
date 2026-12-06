@@ -144,7 +144,7 @@ async function main(): Promise<void> {
   await mkdir(USER_ROOT, { recursive: true })
   await mkdir(UPLOAD_ROOT, { recursive: true })
 
-  await writeSkill(BUILTIN_ROOT, 'vault-usage', 'vault-usage', '使用保险库密钥。')
+  await writeSkill(BUILTIN_ROOT, 'demo-builtin', 'demo-builtin', '演示内置技能。')
   await writeSkill(BUILTIN_ROOT, 'broken-builtin', 'broken-builtin', '')
   await writeSkill(BUILTIN_ROOT, 'dup-builtin', 'dup-skill', '内置重名技能。')
   await writeSkill(USER_ROOT, 'manual-skill', 'manual-skill', '仅供手动读取。', {
@@ -163,7 +163,7 @@ async function main(): Promise<void> {
 
   const listed = await service.list()
   ok('内置目录可读', listed.builtinRootAvailable)
-  ok('内置技能被扫描', findSkill(listed.skills, 'builtin:vault-usage').status === 'ok')
+  ok('内置技能被扫描', findSkill(listed.skills, 'builtin:demo-builtin').status === 'ok')
   ok(
     '缺 description 的内置技能标无效',
     findSkill(listed.skills, 'builtin:broken-builtin').status === 'invalid',
@@ -340,7 +340,7 @@ async function main(): Promise<void> {
   const readTool = tools.find((tool) => tool.name === 'read_file')
   assert.ok(writeTool && readTool)
 
-  const builtinManifest = join(BUILTIN_ROOT, 'vault-usage', 'SKILL.md')
+  const builtinManifest = join(BUILTIN_ROOT, 'demo-builtin', 'SKILL.md')
   const writeResult = await writeTool.execute('call-write', {
     path: builtinManifest,
     content: 'tampered'
@@ -353,7 +353,7 @@ async function main(): Promise<void> {
   const readResult = await readTool.execute('call-read', { path: builtinManifest })
   ok(
     '文件工具仍可读技能',
-    readResult.isError !== true && (readResult.content[0]?.text ?? '').includes('vault-usage')
+    readResult.isError !== true && (readResult.content[0]?.text ?? '').includes('demo-builtin')
   )
 
   const removed = await service.delete(uploadedId)
@@ -367,7 +367,7 @@ async function main(): Promise<void> {
   ok('删除目录进入 .trash', trashAfterDelete.length === 2)
   await expectRejects(
     '内置技能不能删除',
-    () => service.delete('builtin:vault-usage'),
+    () => service.delete('builtin:demo-builtin'),
     '内置技能不能删除'
   )
 

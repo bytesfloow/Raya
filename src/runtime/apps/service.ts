@@ -1,13 +1,16 @@
 /**
- * 设置页工具包列表 / 删除的后端服务。
+ * 设置页工具包列表 / 删除 / 授权对象的后端服务。
  *
- * 删除是服务层硬约束：
- * - 内置工具包随安装包提供，永远拒绝；
- * - 用户工具包把目录移入 userRoot/.trash，再让目录扫描移除登记（连同开通关系）。
+ * 服务层硬约束：
+ * - 内置工具包随安装包提供，永远拒绝删除；`raya` 固定只给系统管家，
+ *   `vault` 例外，允许用户按 bot 配置发现范围；
+ * - 用户工具包把目录移入 userRoot/.trash，再让目录扫描移除登记（连同开通关系）；
+ * - 授权对象一次性替换，只返回实际变化的 bot，供上层按需重建会话。
  */
-import { canDeleteApp, isSystemApp } from '../../shared/apps'
+import { canDeleteApp, canEditAppGrants, isSystemApp } from '../../shared/apps'
 import type {
   AppAdminView,
+  AppGrantsResult,
   AppGrantView,
   AppRegistrationRecord,
   DeleteAppResult
@@ -53,7 +56,7 @@ function toGrantView(
     botId: registration.botId,
     botName: bot?.name ?? registration.botId,
     organizationId: organization?.id ?? null,
-    organizationName: organization?.name ?? (bot?.isMain ? '系统' : null)
+    organizationName: organization?.name ?? (bot?.isMain ? '系统' : '未分配')
   }
 }
 
@@ -80,6 +83,7 @@ export function listAppAdminViews(repo: OrganizationRepository): AppAdminView[] 
         ...app,
         isSystem: isSystemApp(app.kind),
         canDelete: canDeleteApp(app.kind),
+        canEditGrants: canEditAppGrants(app.id, app.kind),
         activeGrantCount: summary.active.length,
         revocationCount: summary.revoked,
         activeGrants
@@ -102,6 +106,46 @@ export function listAppAdminViews(repo: OrganizationRepository): AppAdminView[] 
   })
 
   return views.map((item) => item.view)
+}
+
+const MAX_APP_GRANT_BOTS = 500
+
+/**
+ * 设置页一次性替换工具包的授权对象。
+ *
+ * 内置工具包固定对系统管家可用，不做可编辑授权；自定义工具包可以授权给
+ * 系统管家、未分配 bot 或任意团队成员。授权只决定系统提示词里的工具包目录，
+ * 不改变 shell 命令入口的可执行范围。
+ */
+export function setAppGrants(
+  repo: OrganizationRepository,
+  appId: string,
+  botIds: Iterable<string>
+): AppGrantsResult {
+  const app = repo.getApp((appId ?? '').trim())
+  if (!app) throw new Error('要设置授权的工具包不存在。')
+  if (app.kind === 'builtin' && !canEditAppGrants(app.id, app.kind)) {
+    throw new Error('这个内置工具包固定对系统管家可用，不能修改授权对象。')
+  }
+  if (app.status !== 'active') throw new Error('工具包已停用，不能修改授权对象。')
+
+  const next = new Set<string>()
+  for (const raw of botIds) {
+    if (typeof raw !== 'string') throw new Error('授权对象无效。')
+    const botId = raw.trim()
+    if (!botId || next.has(botId)) continue
+    if (!repo.getBot(botId)) throw new Error(`要授权给的 bot 不存在：${botId}`)
+    next.add(botId)
+  }
+  if (next.size > MAX_APP_GRANT_BOTS) {
+    throw new Error(`一次最多授权给 ${MAX_APP_GRANT_BOTS} 个 bot。`)
+  }
+
+  const { added, removed } = repo.setAppGrants(app.id, next)
+  return {
+    apps: listAppAdminViews(repo),
+    affectedBotIds: [...added, ...removed]
+  }
 }
 
 export async function deleteCustomApp(

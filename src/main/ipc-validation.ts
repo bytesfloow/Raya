@@ -4,6 +4,8 @@ import { parseSkillId } from '../shared/skills'
 import type {
   VaultCreateInput,
   VaultGrant,
+  VaultRequestCancelInput,
+  VaultRequestSubmitInput,
   VaultUpdateInput
 } from '../shared/vault'
 
@@ -106,6 +108,41 @@ export function requireVaultId(value: unknown): string {
   return value.trim()
 }
 
+/** 卡片提交：只做结构与大小检查；授权、条目状态和值校验由 VaultService 裁决。 */
+export function requireVaultRequestSubmitInput(value: unknown): VaultRequestSubmitInput {
+  if (!value || typeof value !== 'object') throw new Error('密钥提交参数无效。')
+  const input = value as Record<string, unknown>
+  if (typeof input.requestId !== 'string' || !input.requestId.trim()) {
+    throw new Error('密钥请求标识无效。')
+  }
+  if (typeof input.conversationId !== 'string' || !input.conversationId.trim()) {
+    throw new Error('会话标识无效。')
+  }
+  if (typeof input.value !== 'string' || input.value.length === 0) {
+    throw new Error('密钥值不能为空。')
+  }
+  return {
+    requestId: input.requestId.trim(),
+    conversationId: input.conversationId.trim(),
+    value: input.value
+  }
+}
+
+export function requireVaultRequestCancelInput(value: unknown): VaultRequestCancelInput {
+  if (!value || typeof value !== 'object') throw new Error('取消参数无效。')
+  const input = value as Record<string, unknown>
+  if (typeof input.requestId !== 'string' || !input.requestId.trim()) {
+    throw new Error('密钥请求标识无效。')
+  }
+  if (typeof input.conversationId !== 'string' || !input.conversationId.trim()) {
+    throw new Error('会话标识无效。')
+  }
+  return {
+    requestId: input.requestId.trim(),
+    conversationId: input.conversationId.trim()
+  }
+}
+
 /* --------------------------------- 技能 --------------------------------- */
 
 export function requireSkillId(value: unknown): string {
@@ -133,5 +170,25 @@ export function requireSkillBotIds(value: unknown): string[] {
     )
   )
   if (ids.length > 500) throw new Error('一次最多选择 500 个可见对象。')
+  return ids
+}
+
+/* --------------------------------- 工具包 --------------------------------- */
+
+export function requireAppId(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('工具包标识无效。')
+  return value.trim()
+}
+
+export function requireAppBotIds(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('工具包授权对象无效。')
+  const ids = Array.from(
+    new Set(
+      value
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+    )
+  )
+  if (ids.length > 500) throw new Error('一次最多授权给 500 个 bot。')
   return ids
 }

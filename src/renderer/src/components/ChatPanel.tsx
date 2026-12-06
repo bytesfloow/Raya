@@ -28,6 +28,7 @@ import { useStickToBottom } from '../hooks/useStickToBottom'
 import { formatDayLabel } from '../lib/format'
 import { copyTextToClipboard, MarkdownBody } from '../lib/markdown'
 import { usePrefersReducedMotion, useSmoothText } from '../lib/smooth-stream'
+import { VaultRequestCard } from './VaultRequestCard'
 import { StreamingMarkdown } from '../lib/streaming-markdown'
 import { sortTimeline } from '../lib/timeline-order'
 import { ConfirmClearContext } from './ConfirmClearContext'
@@ -134,6 +135,14 @@ function samePart(a: ChatMessagePart, b: ChatMessagePart): boolean {
   if (a.id !== b.id || a.kind !== b.kind || a.status !== b.status) return false
   if (a.kind === 'tool' || b.kind === 'tool') {
     return a.kind === 'tool' && b.kind === 'tool' && sameToolCall(a.tool, b.tool)
+  }
+  if (a.kind === 'vault-request' || b.kind === 'vault-request') {
+    return (
+      a.kind === 'vault-request' &&
+      b.kind === 'vault-request' &&
+      a.request.state === b.request.state &&
+      a.request.error === b.request.error
+    )
   }
   return a.text === b.text
 }
@@ -479,7 +488,10 @@ function legacyParts(message: ChatMessage): ChatMessagePart[] {
 function messageHasVisibleContent(message: ChatMessage): boolean {
   if (message.parts) {
     return message.parts.some(
-      (part) => part.kind === 'tool' || part.text.trim().length > 0
+      (part) =>
+        part.kind === 'tool' ||
+        part.kind === 'vault-request' ||
+        part.text.trim().length > 0
     )
   }
   return Boolean(
@@ -509,14 +521,16 @@ const TextPart = memo(
   (prev, next) => prev.part === next.part && prev.reducedMotion === next.reducedMotion
 )
 
-/** 按 part 类型分派：思考行 / 工具行 / 正文段。 */
+/** 按 part 类型分派：思考行 / 工具行 / 密钥卡片 / 正文段。 */
 const PartBlock = memo(
   function PartBlock({
     part,
-    reducedMotion
+    reducedMotion,
+    conversationId
   }: {
     part: ChatMessagePart
     reducedMotion: boolean
+    conversationId: string
   }): JSX.Element | null {
     if (part.kind === 'reasoning') {
       return (
@@ -540,17 +554,32 @@ const PartBlock = memo(
         </div>
       )
     }
+    if (part.kind === 'vault-request') {
+      return (
+        <div
+          className="msg-part part-vault-request"
+          data-part-id={part.id}
+          data-part-kind="vault-request"
+        >
+          <VaultRequestCard part={part} conversationId={conversationId} />
+        </div>
+      )
+    }
     return (
       <div className="msg-part part-text" data-part-id={part.id} data-part-kind="text">
         <TextPart part={part} reducedMotion={reducedMotion} />
       </div>
     )
   },
-  (prev, next) => prev.part === next.part && prev.reducedMotion === next.reducedMotion
+  (prev, next) =>
+    prev.part === next.part &&
+    prev.reducedMotion === next.reducedMotion &&
+    prev.conversationId === next.conversationId
 )
 
 interface MessageRowProps {
   message: ChatMessage
+  conversationId: string
   subjectName: string
   subjectInitials: string
   reducedMotion: boolean
@@ -563,6 +592,7 @@ interface MessageRowProps {
 const MessageRow = memo(
   function MessageRow({
     message,
+    conversationId,
     subjectName,
     subjectInitials,
     reducedMotion
@@ -619,6 +649,7 @@ const MessageRow = memo(
                         key={part.id}
                         part={part}
                         reducedMotion={reducedMotion}
+                        conversationId={conversationId}
                       />
                     ))}
                   </div>
@@ -638,6 +669,7 @@ const MessageRow = memo(
   },
   (prev, next) =>
     prev.message === next.message &&
+    prev.conversationId === next.conversationId &&
     prev.subjectName === next.subjectName &&
     prev.subjectInitials === next.subjectInitials &&
     prev.reducedMotion === next.reducedMotion
@@ -1131,6 +1163,7 @@ export function ChatPanel({
                       <MessageRow
                         key={item.key}
                         message={message}
+                        conversationId={conversationId}
                         subjectName={subjectName}
                         subjectInitials={subjectInitials}
                         reducedMotion={reducedMotion}

@@ -2,7 +2,7 @@
  * 常驻本地 RPC：运行时启动时监听命名管道，CLI 用一行 JSON 请求、一行 JSON 回执。
  *
  * 只做请求校验、能力分发与错误转换；业务校验和数据都在运行时服务里。
- * 本版本不做身份验证：默认智能体可信，管道只负责把请求送进运行时。
+ * 管道名只注入受信任的会话；需要身份的方法由能力处理函数校验令牌。
  */
 import { createServer, type Server, type Socket } from 'node:net'
 import {
@@ -44,6 +44,7 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
   function handleConnection(socket: Socket): void {
     let buffer = ''
     let handled = false
+    const controller = new AbortController()
     const timer = setTimeout(() => socket.destroy(), SOCKET_IDLE_TIMEOUT_MS)
     timer.unref?.()
 
@@ -65,13 +66,18 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
       handled = true
       clearTimeout(timer)
       const line = buffer.slice(0, newline)
-      void handleLine(line).then((response) => respond(socket, response))
+      void handleLine(line, controller.signal).then((response) => respond(socket, response))
     })
-    socket.on('error', () => undefined)
-    socket.on('close', () => clearTimeout(timer))
+    socket.on('error', () => {
+      controller.abort()
+    })
+    socket.on('close', () => {
+      clearTimeout(timer)
+      controller.abort()
+    })
   }
 
-  async function handleLine(line: string): Promise<RpcResponse> {
+  async function handleLine(line: string, signal: AbortSignal): Promise<RpcResponse> {
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
@@ -115,7 +121,10 @@ export function createRpcServer(options: RpcServerOptions): RpcServer {
     }
 
     try {
-      const data = await capability.handler(request.params, options.context)
+      const data = await capability.handler(request.params, options.context, {
+        token: request.token,
+        signal
+      })
       return { id: request.id, ok: true, data }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

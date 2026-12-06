@@ -102,7 +102,56 @@ export interface ChatToolPart {
   tool: ChatToolCall
 }
 
-export type ChatMessagePart = ChatReasoningPart | ChatTextPart | ChatToolPart
+/** 密钥填写卡片的状态；值与卡片无关，值只走 renderer → 主进程。 */
+export type ChatVaultRequestState = 'pending' | 'submitted' | 'cancelled' | 'expired'
+
+/** 卡片上展示的授权对象；名称由运行时按当前团队结构解析。 */
+export interface ChatVaultRequestGrant {
+  type: 'all' | 'organization' | 'bot'
+  label: string
+}
+
+/**
+ * 保险库填写卡片：agent 执行 `vault request` 后挂在工具段之后，
+ * 用户只填值；名称、用途、授权范围都由运行时预填且只读。
+ */
+export interface ChatVaultRequestView {
+  requestId: string
+  name: string
+  description: string
+  /** 发起请求的 bot 展示名。 */
+  requesterName: string
+  /** 发起请求的角色；v1 只允许系统管家 / Chief。 */
+  requesterRole: 'system' | 'chief'
+  exists: boolean
+  enabled: boolean
+  hasValue: boolean
+  authorized: boolean
+  /** 显式轮换：条目本来可用，但 agent 用 --rotate 请求覆盖。 */
+  rotate: boolean
+  grants: ChatVaultRequestGrant[]
+  /** 授权对象总数；界面只展示前几项，其余折叠为“等 N 项”。 */
+  grantsTotal: number
+  /** ISO 8601；超过后卡片失效。 */
+  expiresAt: string
+  state: ChatVaultRequestState
+  /** 保存失败时展示给用户的错误；不包含密钥值。 */
+  error?: string
+}
+
+export interface ChatVaultRequestPart {
+  /** 卡片段 id，目前为 `vault-request:<requestId>`。 */
+  id: string
+  kind: 'vault-request'
+  status: ChatPartStatus
+  request: ChatVaultRequestView
+}
+
+export type ChatMessagePart =
+  | ChatReasoningPart
+  | ChatTextPart
+  | ChatToolPart
+  | ChatVaultRequestPart
 
 export interface ChatMessage {
   id: string
@@ -129,6 +178,15 @@ export interface ChatMessage {
 export function cloneChatMessagePart(part: ChatMessagePart): ChatMessagePart {
   if (part.kind === 'tool') {
     return { ...part, tool: { ...part.tool } }
+  }
+  if (part.kind === 'vault-request') {
+    return {
+      ...part,
+      request: {
+        ...part.request,
+        grants: part.request.grants.map((grant) => ({ ...grant }))
+      }
+    }
   }
   return { ...part }
 }

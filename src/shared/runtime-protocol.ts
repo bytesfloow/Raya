@@ -41,7 +41,7 @@ import type {
   SkillUploadPreview,
   SkillUploadResult
 } from './skills'
-import type { VaultAgentEntry } from './vault'
+import type { VaultAgentEntry, VaultRequestInspection } from './vault'
 
 /**
  * 10：用户只能与团队 Chief 对话，移除用户–成员直达任务（task-start / archive / delete）；
@@ -49,9 +49,11 @@ import type { VaultAgentEntry } from './vault'
  * 11：新增保险库解析 / 列表请求。
  * 12：新增技能管理请求。
  * 14：聊天增量携带 partId，并新增有序输出块 chat-part 事件。
+ * 15：新增工具包按 bot 设置授权对象的请求。
+ * 16：新增保险库填写卡片的挂起请求与结果回执。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 14
+export const RUNTIME_PROTOCOL_VERSION = 16
 
 export interface PingRequest {
   type: 'ping'
@@ -227,6 +229,14 @@ export interface AppsDeleteRequest {
   appId: string
 }
 
+/** 一次性替换某个工具包的授权对象；内置工具包在服务层拒绝。 */
+export interface AppsSetGrantsRequest {
+  type: 'apps-set-grants'
+  requestId: string
+  appId: string
+  botIds: string[]
+}
+
 /* ------------------------------- 技能管理 ------------------------------- */
 
 export interface SkillsListRequest {
@@ -304,7 +314,48 @@ export interface VaultResolveRequest {
   names: string[]
 }
 
-/** 对保险库请求的统一应答；entries 与 values 互斥。 */
+/** `vault request` 出卡片前检查条目是否存在、可用、当前授权。 */
+export interface VaultInspectRequest {
+  type: 'vault-inspect'
+  requestId: string
+  botId: string
+  organizationId: string | null
+  name: string
+}
+
+/** 运行时确认可以出卡片后，把待处理请求登记到主进程。 */
+export interface VaultRequestOpenRequest {
+  type: 'vault-request-open'
+  requestId: string
+  conversationId: string
+  botId: string
+  organizationId: string | null
+  name: string
+  description: string
+  /** 已有可用条目时必须为 true，主进程会再次校验。 */
+  rotate: boolean
+  /** ISO 8601；主进程按它清理过期记录。 */
+  expiresAt: string
+}
+
+/** 超时 / 取消 / 会话关闭时清理主进程的待处理记录。 */
+export interface VaultRequestCloseRequest {
+  type: 'vault-request-close'
+  requestId: string
+}
+
+/** 主进程写库完成后回执给运行时；运行时据此更新卡片并唤醒挂起的 CLI。 */
+export interface VaultRequestResultMessage {
+  type: 'vault-request-result'
+  requestId: string
+  ok: boolean
+  state: 'submitted' | 'cancelled' | 'expired'
+  name?: string
+  created?: boolean
+  error?: string
+}
+
+/** 对保险库请求的统一应答；entries / values / inspection 互斥。 */
 export interface VaultAckMessage {
   type: 'vault-ack'
   requestId: string
@@ -312,6 +363,9 @@ export interface VaultAckMessage {
   error?: string
   entries?: VaultAgentEntry[]
   values?: Record<string, string>
+  inspection?: VaultRequestInspection
+  /** vault-request-open 的确认；主进程已登记待处理请求。 */
+  requestOpened?: boolean
 }
 
 /** utilityProcess 中没有 safeStorage，密钥加解密由主进程代理。 */
@@ -364,6 +418,7 @@ export type MainToRuntimeMessage =
   | SettingsCheckBlockRequest
   | AppsListRequest
   | AppsDeleteRequest
+  | AppsSetGrantsRequest
   | SkillsListRequest
   | SkillsDetailRequest
   | SkillsInspectUploadRequest
@@ -372,6 +427,7 @@ export type MainToRuntimeMessage =
   | SkillsSetVisibilityRequest
   | SkillsDeleteRequest
   | VaultAckMessage
+  | VaultRequestResultMessage
   | RuntimeCloseRequest
   | SettingsCryptoResponse
 
@@ -483,6 +539,8 @@ export interface AppsAckMessage {
   error?: string
   apps?: AppAdminView[]
   deleted?: DeleteAppResult
+  /** apps-set-grants 的实际变化 bot；空数组表示授权没有变化。 */
+  affectedBotIds?: string[]
 }
 
 export interface RuntimeClosedMessage {
@@ -508,6 +566,9 @@ export type RuntimeToMainMessage =
   | SkillsAckMessage
   | VaultListRequest
   | VaultResolveRequest
+  | VaultInspectRequest
+  | VaultRequestOpenRequest
+  | VaultRequestCloseRequest
   | SettingsEncryptRequest
   | SettingsDecryptRequest
   | RuntimeClosedMessage

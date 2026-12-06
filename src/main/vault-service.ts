@@ -27,6 +27,7 @@ import {
   type VaultCreateInput,
   type VaultEntryView,
   type VaultGrant,
+  type VaultRequestInspection,
   type VaultUpdateInput,
   type VaultView
 } from '../shared/vault'
@@ -109,7 +110,7 @@ export class VaultService {
     return { entries, updatedAt: this.updatedAt }
   }
 
-  /** `read_vault` 工具视图：只返回被授权、启用且值可用的条目名。 */
+  /** `vault list` 工具视图：只返回被授权、启用且值可用的条目名。 */
   listForAgent(identity: VaultAgentIdentity): VaultAgentEntry[] {
     this.requireReadable()
     return this.entries
@@ -124,6 +125,126 @@ export class VaultService {
         name: entry.name,
         description: entry.description
       }))
+  }
+
+  /**
+   * `vault request` 出卡片前的只读检查：只返回元数据，不含值。
+   * 不要求已有授权，否则 agent 无法为缺失条目发起请求。
+   */
+  inspectForAgent(identity: VaultAgentIdentity, rawName: string): VaultRequestInspection {
+    this.requireReadable()
+    const name = this.validateName(rawName)
+    const entry = this.entries.find((item) => item.name === name)
+    if (!entry) {
+      return {
+        exists: false,
+        enabled: false,
+        hasValue: false,
+        description: '',
+        grants: [],
+        usable: false
+      }
+    }
+    return {
+      exists: true,
+      enabled: entry.enabled,
+      hasValue: entry.value.length > 0,
+      description: entry.description,
+      grants: entry.grants.map((grant) => ({ ...grant })),
+      usable:
+        entry.enabled &&
+        entry.value.length > 0 &&
+        entry.grants.some((grant) => this.grantAllows(grant, identity))
+    }
+  }
+
+  /**
+   * 用户在密钥卡片里提交后的唯一写入路径：
+   * - 不存在则新建，并授权给发起 bot；
+   * - 已存在则更新值、启用并补上发起 bot 的授权，保留原有授权；
+   * - 已有条目本来可用时必须显式 rotate，避免 agent 误覆盖。
+   */
+  async applyAgentRequest(input: {
+    identity: VaultAgentIdentity
+    name: string
+    description: string
+    value: string
+    rotate: boolean
+  }): Promise<{ name: string; created: boolean }> {
+    await this.requireWritable()
+    const name = this.validateName(input.name)
+    const description = this.validateDescription(input.description)
+    const value = this.validateValue(input.value)
+    const now = new Date().toISOString()
+    const entry = this.entries.find((item) => item.name === name)
+
+    if (!entry) {
+      const previousUpdatedAt = this.updatedAt
+      const created: StoredEntry = {
+        id: randomUUID(),
+        name,
+        description,
+        value,
+        enabled: true,
+        grants: [{ type: 'bot', id: input.identity.botId }],
+        createdAt: now,
+        updatedAt: now,
+        valueUpdatedAt: now,
+        lastUsedAt: null,
+        lastUsedByBotId: null
+      }
+      this.entries.push(created)
+      this.updatedAt = now
+      try {
+        await this.persistNow()
+      } catch (error) {
+        this.entries = this.entries.filter((item) => item.id !== created.id)
+        this.updatedAt = previousUpdatedAt
+        throw error
+      }
+      console.log(
+        `[raya:vault] request created entry=${name} bot=${input.identity.botId}`
+      )
+      return { name, created: true }
+    }
+
+    const usable =
+      entry.enabled &&
+      entry.value.length > 0 &&
+      entry.grants.some((grant) => this.grantAllows(grant, input.identity))
+    if (usable && !input.rotate) {
+      throw new Error(
+        `保险库条目「${name}」当前可用；覆盖密钥需要显式轮换。`
+      )
+    }
+
+    const previous = {
+      ...entry,
+      grants: entry.grants.map((grant) => ({ ...grant }))
+    }
+    const previousUpdatedAt = this.updatedAt
+    entry.value = value
+    entry.valueUpdatedAt = now
+    entry.updatedAt = now
+    entry.enabled = true
+    // 已有描述是权威信息；只有原本为空时才用请求里的用途补全。
+    if (!entry.description && description) entry.description = description
+    entry.grants = this.validateGrants([
+      ...entry.grants,
+      { type: 'bot', id: input.identity.botId }
+    ])
+    this.updatedAt = now
+    try {
+      await this.persistNow()
+    } catch (error) {
+      Object.assign(entry, previous)
+      this.updatedAt = previousUpdatedAt
+      throw error
+    }
+    console.log(
+      `[raya:vault] request updated entry=${name} bot=${input.identity.botId} rotate=${input.rotate}`
+    )
+    return { name, created: false }
   }
 
   /**

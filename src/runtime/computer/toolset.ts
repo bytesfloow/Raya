@@ -13,7 +13,6 @@ import { createTaskTools } from '../agent-tools/tasks'
 import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
 import { vaultClient } from '../vault/client'
 import { wrapToolsWithVaultRedaction } from '../vault/redaction'
-import { createReadVaultTool } from '../vault/tool'
 
 export interface RayaToolsetOptions {
   role: AgentRole
@@ -21,6 +20,8 @@ export interface RayaToolsetOptions {
   access: 'readwrite' | 'readonly'
   services: AgentServices
   identity: AgentIdentity
+  /** 当前 bot 是否被授权发现 `vault` 工具包；只影响提示，不构成调用隔离。 */
+  vaultToolkit: boolean
 }
 
 function requireTaskGateway(services: AgentServices): TaskGateway {
@@ -33,7 +34,8 @@ function requireTaskGateway(services: AgentServices): TaskGateway {
 function createShell(
   services: AgentServices,
   workspaceDir: string,
-  identity: AgentIdentity
+  identity: AgentIdentity,
+  vaultToolkit: boolean
 ): unknown {
   if (!services.appBinDir) {
     throw new Error('装配 shell 工具需要工具包命令目录；当前运行时没有注入。')
@@ -42,32 +44,34 @@ function createShell(
     workspaceDir,
     binDir: services.appBinDir,
     beforeRun: services.syncApps,
-    // 系统命令只给系统管家：团队 bot 不注入 RPC 管道。
-    rpcPipe: identity.role === 'system' ? services.rpcPipe : undefined,
+    // RPC 管道按会话身份注入；方法级权限由运行时校验（provider.list 只给系统管家，
+    // vault.request 只给系统管家 / Chief，vault.list 允许所有角色）。
+    rpcPipe: services.rpcPipe,
+    rpcToken: services.rpcTokenFor?.(identity),
+    vaultToolkit,
+    vaultRequestAllowed: identity.role === 'system' || identity.role === 'chief',
     vaultResolve: (names) => vaultClient.resolve(identity, names)
   })
 }
 
 export async function createToolsForRole(options: RayaToolsetOptions): Promise<unknown[]> {
-  const { role, workspaceDir, access, services, identity } = options
+  const { role, workspaceDir, access, services, identity, vaultToolkit } = options
   const computerTools = createComputerTools({
     workspaceDir,
     access,
     protectedPaths: services.protectedPaths,
     readOnlyPaths: services.readOnlyPaths
   })
-  const shell = createShell(services, workspaceDir, identity)
-  const readVault = createReadVaultTool(identity)
+  const shell = createShell(services, workspaceDir, identity, vaultToolkit)
   let tools: unknown[] = []
   switch (role) {
     case 'system':
-      tools = [...computerTools, shell, readVault]
+      tools = [...computerTools, shell]
       break
     case 'chief':
       tools = [
         ...computerTools,
         shell,
-        readVault,
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
       break
@@ -75,7 +79,6 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
       tools = [
         ...computerTools,
         shell,
-        readVault,
         ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
       ]
       break

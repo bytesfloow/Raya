@@ -169,10 +169,12 @@ export interface OrganizationRepository {
   removeStaleBuiltinApp(appId: string): boolean
   listAppRegistrations(appId?: string): AppRegistrationRecord[]
   listEnabledAppsForBot(botId: string): AppRecord[]
-  /** 按 bot 开通工具包；同一 bot 再次开通会恢复为 active。 */
+  /** 按 bot 授予发现权限；同一 bot 再次授权会恢复为 active。 */
   grantApp(appId: string, botId: string, grantedBy?: string): AppRegistrationRecord
-  /** 取消注册；该 bot 的执行器随即不能再调用。 */
+  /** 取消授权；该 bot 的系统提示词目录随即不再包含这个工具包。 */
   revokeApp(appId: string, botId: string, revokedBy?: string): AppRegistrationRecord
+  /** 一次性替换某个工具包的全部授权对象；返回新增 / 移除的 bot id。 */
+  setAppGrants(appId: string, botIds: Iterable<string>): { added: string[]; removed: string[] }
   /** 内置工具包登记之后调用：保证系统管家始终开通它们。 */
   syncBuiltinAppGrants(): void
 

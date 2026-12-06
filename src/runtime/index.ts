@@ -12,7 +12,7 @@
  * 会话实现通过 ConversationManager + SessionBackend 封装；以后换成
  * `pi --mode rpc` 只需要替换 backend，不影响 IPC 协议。
  */
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { MessagePortMain } from 'electron'
@@ -50,8 +50,9 @@ import { createTaskStoreService, type TaskStoreService } from './tasks/store'
 import { ModelSettingsService } from './settings/model-settings'
 import { readGeneralSettings, writeDebugMode } from './settings/general-settings'
 import { CustomAppService } from './apps/custom'
-import { deleteCustomApp, listAppAdminViews } from './apps/service'
+import { deleteCustomApp, listAppAdminViews, setAppGrants } from './apps/service'
 import { createRpcServer, type RpcServer } from './rpc/server'
+import { VaultRequestBroker } from './vault/request-broker'
 import {
   recordActiveConversation,
   resolveActiveConversation
@@ -90,6 +91,7 @@ let modelSettings: ModelSettingsService | null = null
 let customApps: CustomAppService | null = null
 let skillService: SkillService | null = null
 let rpcServer: RpcServer | null = null
+let vaultBroker: VaultRequestBroker | null = null
 let storageStatus: RuntimeReadyMessage['storageStatus'] = 'error'
 let storageMessage = 'SQLite 尚未初始化。'
 /** 存储打不开时的可读说明；有值时所有需要数据库的请求都直接把它报给界面。 */
@@ -379,9 +381,16 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   // 系统命令的本地 RPC：CLI 通过命名管道把请求送进运行时。
   let rpcPipe: string | undefined
   const rpcPipeName = `\\\\.\\pipe\\raya-runtime-${randomUUID()}`
+  const rpcAuthSecret = randomBytes(32).toString('hex')
+  const broker = new VaultRequestBroker(activeRepo, rpcAuthSecret)
+  vaultBroker = broker
   const server = createRpcServer({
     pipeName: rpcPipeName,
-    context: { modelSettings: settings }
+    context: {
+      modelSettings: settings,
+      rpcAuthSecret,
+      vault: broker
+    }
   })
   try {
     await server.start()
@@ -400,11 +409,14 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     workspaceRoot,
     appBinDir,
     rpcPipe,
+    rpcAuthSecret,
+    vaultRequests: broker,
     emitChat: postChatEvent,
     modelSettings,
     customApps,
     skills: skillService ?? undefined
   })
+  broker.attachHost(manager)
   startAcceptFixtures(actions)
 }
 
@@ -711,6 +723,8 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
         if (!repo) throw new Error('数据库尚未初始化。')
         // 目录即事实：先扫描一次，新建 / 删除的工具包立刻反映到设置页。
         await customApps?.sync(repo)
+        // 新出现的内置工具包也要立即补上系统管家的授权，避免列表与提示词短窗口不一致。
+        repo.syncBuiltinAppGrants()
         postAppsAck(message.requestId, true, { apps: listAppAdminViews(repo) })
       } catch (error) {
         console.error('[raya:toolkits] list toolkits failed', error)
@@ -738,6 +752,30 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
         })
       } catch (error) {
         console.error('[raya:toolkits] delete toolkit failed', error)
+        postAppsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'apps-set-grants': {
+      try {
+        const activeRepo = requireRepo()
+        const grants = setAppGrants(activeRepo, message.appId, message.botIds)
+        if (grants.affectedBotIds.length > 0) {
+          await manager?.rebuildSessionsForBots(
+            grants.affectedBotIds,
+            '工具包授权对象已变更，会话已按新的工具包目录重建。'
+          )
+        }
+        console.log(
+          `[raya:toolkits] grants updated app=${message.appId} affected=${grants.affectedBotIds.join(',') || 'none'}`
+        )
+        postAppsAck(message.requestId, true, {
+          apps: grants.apps,
+          affectedBotIds: grants.affectedBotIds
+        })
+      } catch (error) {
+        console.error('[raya:toolkits] set grants failed', error)
         postAppsAck(message.requestId, false, { error: errorText(error) })
       }
       return
@@ -846,7 +884,13 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       return
     }
 
+    case 'vault-request-result': {
+      vaultBroker?.handleResult(message)
+      return
+    }
+
     case 'runtime-close': {
+      vaultBroker?.dispose()
       await rpcServer?.stop().catch((error: unknown) => {
         console.error('[raya:rpc] stop failed', error)
       })
@@ -886,6 +930,7 @@ function shutdown(reason: string): void {
   console.log(`[raya:runtime] shutdown reason=${reason}`)
   const forceExit = setTimeout(() => process.exit(0), 1_500)
   forceExit.unref()
+  vaultBroker?.dispose()
   void (rpcServer?.stop() ?? Promise.resolve())
     .catch((error: unknown) => {
       console.error('[raya:rpc] stop during shutdown failed', error)

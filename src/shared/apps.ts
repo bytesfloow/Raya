@@ -4,7 +4,8 @@
  * - 工具包就是普通 CLI 程序：一个目录加一份 app.json，命令名全局唯一；
  * - 工具包目录里出现合法清单即自动登记，没有单独的「绑定」步骤；
  * - 内置工具包随安装包提供，占用 raya 命令名，不可删除；
- * - 注册关系按 bot 授予，只决定系统提示词里能看到哪些工具包，不做调用层隔离。
+ * - 注册关系按 bot 授予：设置页可勾选授权对象，只决定系统提示词里能看到哪些
+ *   工具包，不做调用层隔离。
  */
 
 /** 系统命令保留名：raya 与 raya-* 只留给内置工具包。 */
@@ -58,6 +59,8 @@ export interface AppGrantView {
 export interface AppAdminView extends AppRecord {
   isSystem: boolean
   canDelete: boolean
+  /** 是否允许在设置页修改授权对象；`raya` 为 false，`vault` 为 true。 */
+  canEditGrants: boolean
   activeGrantCount: number
   revocationCount: number
   /** 当前仍有效的开通对象，按团队名 / bot 名稳定排序。 */
@@ -73,6 +76,14 @@ export interface DeleteAppResult {
   filesMoved: boolean
 }
 
+/** 设置页一次性替换工具包授权对象后的结果。 */
+export interface AppGrantsResult {
+  /** 更新后的工具包管理视图，避免界面再拉一次列表。 */
+  apps: AppAdminView[]
+  /** 本次实际新增 / 移除授权的 bot；无变化时为空，不触发会话重建。 */
+  affectedBotIds: string[]
+}
+
 /** 内置工具包不可删除、不可编辑。 */
 export function isSystemApp(kind: AppKind): boolean {
   return kind === 'builtin'
@@ -80,6 +91,22 @@ export function isSystemApp(kind: AppKind): boolean {
 
 export function canDeleteApp(kind: AppKind): boolean {
   return kind !== 'builtin'
+}
+
+/**
+ * 允许按 bot 配置授权对象的内置工具包。
+ *
+ * `raya` 是系统命令，固定只给系统管家；`vault` 是面向所有角色的保险库入口，
+ * 默认开通给系统管家，但允许用户把发现范围扩到指定 Chief / worker。
+ */
+export const GRANTABLE_BUILTIN_APP_IDS = new Set(['vault'])
+
+export function isBuiltinAppGrantable(appId: string): boolean {
+  return GRANTABLE_BUILTIN_APP_IDS.has(appId)
+}
+
+export function canEditAppGrants(appId: string, kind: AppKind): boolean {
+  return kind !== 'builtin' || isBuiltinAppGrantable(appId)
 }
 
 /** 工具包命令名：2–32 位小写字母、数字、下划线或短横线，且以字母开头。 */

@@ -9,12 +9,16 @@ import { IPC_CHANNELS } from '../shared/ipc'
 import { parseSkillId } from '../shared/skills'
 import { VAULT_FILE_NAME } from '../shared/vault'
 import {
+  requireAppBotIds,
+  requireAppId,
   requireModelOperation,
   requireSkillBotIds,
   requireSkillId,
   requireSkillUploadPath,
   requireVaultCreateInput,
   requireVaultId,
+  requireVaultRequestCancelInput,
+  requireVaultRequestSubmitInput,
   requireVaultUpdateInput
 } from './ipc-validation'
 import { RuntimeSupervisor } from './runtime-supervisor'
@@ -311,6 +315,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.appsDelete, (_event, appId: unknown) =>
     requireSupervisor().deleteApp(requireString(appId, '工具包标识'))
   )
+  ipcMain.handle(IPC_CHANNELS.appsSetGrants, (_event, appId: unknown, botIds: unknown) =>
+    requireSupervisor().setAppGrants(requireAppId(appId), requireAppBotIds(botIds))
+  )
   ipcMain.handle(IPC_CHANNELS.skillsList, () => requireSupervisor().listSkills())
   ipcMain.handle(IPC_CHANNELS.skillsDetail, (_event, skillId: unknown) =>
     requireSupervisor().getSkillDetail(requireSkillId(skillId))
@@ -355,6 +362,12 @@ function registerIpcHandlers(): void {
       requireVault().setEnabled(requireVaultId(id), requireBoolean(enabled, '启用开关'))
   )
   ipcMain.handle(IPC_CHANNELS.vaultReset, () => requireVault().reset())
+  ipcMain.handle(IPC_CHANNELS.vaultRequestSubmit, (_event, input: unknown) =>
+    requireSupervisor().submitVaultRequest(requireVaultRequestSubmitInput(input))
+  )
+  ipcMain.handle(IPC_CHANNELS.vaultRequestCancel, (_event, input: unknown) =>
+    requireSupervisor().cancelVaultRequest(requireVaultRequestCancelInput(input))
+  )
   ipcMain.handle(IPC_CHANNELS.appGetInfo, (): AppInfo => {
     return {
       name: 'Raya',

@@ -30,7 +30,7 @@ import type {
   ModelSettingsOperation,
   ModelSettingsView
 } from '../shared/model-settings'
-import type { AppAdminView } from '../shared/apps'
+import type { AppAdminView, AppGrantsResult } from '../shared/apps'
 import type {
   SkillDetail,
   SkillVisibilityResult,
@@ -39,6 +39,12 @@ import type {
   SkillUploadPreview,
   SkillUploadResult
 } from '../shared/skills'
+import type {
+  VaultRequestCancelInput,
+  VaultRequestCancelResult,
+  VaultRequestSubmitInput,
+  VaultRequestSubmitResult
+} from '../shared/vault'
 import { writeStderr, writeStdout } from './stdio-guard'
 import {
   RUNTIME_PROTOCOL_VERSION,
@@ -70,6 +76,8 @@ const CHAT_NEW_TIMEOUT_MS = 60_000
 const ORG_REQUEST_TIMEOUT_MS = 8_000
 const ARCHIVE_REQUEST_TIMEOUT_MS = 20_000
 const CLOSE_TIMEOUT_MS = 3_000
+/** 卡片有效期由 runtime 决定；主进程只做兜底清理，最长不超过这个值。 */
+const VAULT_REQUEST_MAX_MS = 31 * 60_000
 
 interface PendingPing {
   requestId: string
@@ -81,6 +89,17 @@ interface PendingPing {
 interface PendingRequest {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+
+interface PendingVaultRequest {
+  requestId: string
+  conversationId: string
+  botId: string
+  organizationId: string | null
+  name: string
+  description: string
+  rotate: boolean
   timer: NodeJS.Timeout
 }
 
@@ -102,6 +121,7 @@ export class RuntimeSupervisor {
   private readonly chatListeners = new Set<ChatListener>()
   private readonly orgListeners = new Set<OrgListener>()
   private readonly pendingRequests = new Map<string, PendingRequest>()
+  private readonly pendingVaultRequests = new Map<string, PendingVaultRequest>()
   private readonly chatStates = new Map<string, ChatSessionState>()
   private orgSnapshot: OrganizationSnapshot | null = null
 
@@ -517,6 +537,21 @@ export class RuntimeSupervisor {
     return ack.apps.map((app) => ({ ...app }))
   }
 
+  async setAppGrants(appId: string, botIds: string[]): Promise<AppGrantsResult> {
+    const ack = await this.request<AppsAckMessage>(
+      { type: 'apps-set-grants', requestId: randomUUID(), appId, botIds },
+      '更新工具包授权对象',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.apps || !ack.affectedBotIds) {
+      throw new Error(ack.error ?? '更新工具包授权对象失败。')
+    }
+    return {
+      apps: ack.apps.map((app) => ({ ...app })),
+      affectedBotIds: [...ack.affectedBotIds]
+    }
+  }
+
   /* ------------------------------- 技能管理 ------------------------------- */
 
   async listSkills(): Promise<SkillListResult> {
@@ -653,6 +688,7 @@ export class RuntimeSupervisor {
   }
 
   stop(): void {
+    this.clearVaultRequests()
     if (!this.child) return
     this.stopping = true
     console.log('[raya:main] stopping utilityProcess')
@@ -720,7 +756,7 @@ export class RuntimeSupervisor {
     }
   }
 
-  /** `read_vault`：只回条目名与用途，值永远不经过这条通道。 */
+  /** `vault list`：只回条目名与用途，值永远不经过这条通道。 */
   private handleVaultList(message: {
     requestId: string
     botId: string
@@ -763,6 +799,179 @@ export class RuntimeSupervisor {
       console.error(`[raya:main] vault resolve failed bot=${message.botId}: ${detail}`)
       this.postVaultAck({ requestId: message.requestId, ok: false, error: detail })
     }
+  }
+
+  /** `vault request` 出卡片前检查条目；只回元数据，不含密钥。 */
+  private handleVaultInspect(message: {
+    requestId: string
+    botId: string
+    organizationId: string | null
+    name: string
+  }): void {
+    try {
+      const inspection = this.vault.inspectForAgent(
+        { botId: message.botId, organizationId: message.organizationId },
+        message.name
+      )
+      this.postVaultAck({
+        requestId: message.requestId,
+        ok: true,
+        inspection
+      })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error(`[raya:main] vault inspect failed: ${detail}`)
+      this.postVaultAck({ requestId: message.requestId, ok: false, error: detail })
+    }
+  }
+
+  /** 登记待填写请求；真正的密钥值只在 submitVaultRequest 时进入主进程。 */
+  private handleVaultRequestOpen(message: {
+    requestId: string
+    conversationId: string
+    botId: string
+    organizationId: string | null
+    name: string
+    description: string
+    rotate: boolean
+    expiresAt: string
+  }): void {
+    if (this.stopping) {
+      this.postVaultAck({
+        requestId: message.requestId,
+        ok: false,
+        error: 'Raya 正在退出，无法发起密钥填写。'
+      })
+      return
+    }
+    if (this.pendingVaultRequests.has(message.requestId)) {
+      this.postVaultAck({
+        requestId: message.requestId,
+        ok: false,
+        error: '重复的密钥填写请求。'
+      })
+      return
+    }
+    const expiresAt = Date.parse(message.expiresAt)
+    const delay = Number.isFinite(expiresAt)
+      ? Math.min(Math.max(expiresAt - Date.now(), 1_000), VAULT_REQUEST_MAX_MS)
+      : VAULT_REQUEST_MAX_MS
+    const timer = setTimeout(() => {
+      const pending = this.pendingVaultRequests.get(message.requestId)
+      if (!pending) return
+      this.pendingVaultRequests.delete(message.requestId)
+      this.postVaultRequestResult({
+        requestId: pending.requestId,
+        ok: false,
+        state: 'expired',
+        error: '密钥填写等待超时，条目未保存。'
+      })
+    }, delay)
+    timer.unref?.()
+    this.pendingVaultRequests.set(message.requestId, {
+      requestId: message.requestId,
+      conversationId: message.conversationId,
+      botId: message.botId,
+      organizationId: message.organizationId,
+      name: message.name,
+      description: message.description,
+      rotate: message.rotate === true,
+      timer
+    })
+    this.postVaultAck({
+      requestId: message.requestId,
+      ok: true,
+      requestOpened: true
+    })
+  }
+
+  private handleVaultRequestClose(message: { requestId: string }): void {
+    const pending = this.pendingVaultRequests.get(message.requestId)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.pendingVaultRequests.delete(message.requestId)
+  }
+
+  /** 用户点击卡片确定：值从 renderer 直达主进程，写库后再唤醒 runtime。 */
+  async submitVaultRequest(
+    input: VaultRequestSubmitInput
+  ): Promise<VaultRequestSubmitResult> {
+    const pending = this.pendingVaultRequests.get(input.requestId)
+    if (!pending) {
+      return { ok: false, error: '这张密钥卡片已失效，请重新发起请求。' }
+    }
+    if (pending.conversationId !== input.conversationId) {
+      return { ok: false, error: '这张密钥卡片不属于当前会话。' }
+    }
+    try {
+      const result = await this.vault.applyAgentRequest({
+        identity: {
+          botId: pending.botId,
+          organizationId: pending.organizationId
+        },
+        name: pending.name,
+        description: pending.description,
+        value: input.value,
+        rotate: pending.rotate
+      })
+      clearTimeout(pending.timer)
+      this.pendingVaultRequests.delete(input.requestId)
+      this.postVaultRequestResult({
+        requestId: input.requestId,
+        ok: true,
+        state: 'submitted',
+        name: result.name,
+        created: result.created
+      })
+      return { ok: true, name: result.name }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      // 失败原因只包含条目名和授权说明，不含密钥值；卡片保留，用户可以重试。
+      console.error(`[raya:main] vault request submit failed request=${input.requestId}`)
+      return { ok: false, error: detail }
+    }
+  }
+
+  /** 用户点击卡片取消：清理待处理记录并让挂起的 CLI 立即结束。 */
+  cancelVaultRequest(input: VaultRequestCancelInput): VaultRequestCancelResult {
+    const pending = this.pendingVaultRequests.get(input.requestId)
+    if (!pending) {
+      return { ok: false, error: '这张密钥卡片已失效。' }
+    }
+    if (pending.conversationId !== input.conversationId) {
+      return { ok: false, error: '这张密钥卡片不属于当前会话。' }
+    }
+    clearTimeout(pending.timer)
+    this.pendingVaultRequests.delete(input.requestId)
+    this.postVaultRequestResult({
+      requestId: input.requestId,
+      ok: false,
+      state: 'cancelled',
+      error: '用户取消了密钥填写，条目未保存。'
+    })
+    return { ok: true }
+  }
+
+  private postVaultRequestResult(payload: {
+    requestId: string
+    ok: boolean
+    state: 'submitted' | 'cancelled' | 'expired'
+    name?: string
+    created?: boolean
+    error?: string
+  }): void {
+    this.child?.postMessage({
+      type: 'vault-request-result',
+      ...payload
+    } satisfies MainToRuntimeMessage)
+  }
+
+  /** runtime 重启 / Raya 退出时清掉兜底计时器；旧卡片随 runtime 一起失效。 */
+  private clearVaultRequests(): void {
+    for (const pending of this.pendingVaultRequests.values()) {
+      clearTimeout(pending.timer)
+    }
+    this.pendingVaultRequests.clear()
   }
 
   private postVaultAck(
@@ -825,6 +1034,15 @@ export class RuntimeSupervisor {
         return
       case 'vault-resolve':
         this.handleVaultResolve(message)
+        return
+      case 'vault-inspect':
+        this.handleVaultInspect(message)
+        return
+      case 'vault-request-open':
+        this.handleVaultRequestOpen(message)
+        return
+      case 'vault-request-close':
+        this.handleVaultRequestClose(message)
         return
       case 'settings-encrypt':
         this.handleCryptoRequest(message.requestId, 'encrypt', message.text)
@@ -1185,6 +1403,7 @@ export class RuntimeSupervisor {
     if (this.pendingPing) {
       clearTimeout(this.pendingPing.timer)
     }
+    this.clearVaultRequests()
   }
 }
 

@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { createRpcServer } from '../src/runtime/rpc/server.ts'
+import { signRpcIdentity } from '../src/runtime/rpc/auth.ts'
 
 interface Check {
   name: string
@@ -81,12 +82,42 @@ const overview = {
 }
 
 const pipeName = `\\\\.\\pipe\\raya-verify-${randomUUID()}`
+const rpcAuthSecret = randomUUID()
+const systemToken = signRpcIdentity(
+  {
+    botId: 'main-bot',
+    botName: '系统管家',
+    role: 'system',
+    organizationId: null,
+    conversationId: 'main',
+    taskId: null,
+    dispatcherKind: null
+  },
+  rpcAuthSecret
+)
+const workerToken = signRpcIdentity(
+  {
+    botId: 'worker-1',
+    botName: '执行者',
+    role: 'worker',
+    organizationId: 'org-1',
+    conversationId: 'task:task-1',
+    taskId: 'task-1',
+    dispatcherKind: 'bot'
+  },
+  rpcAuthSecret
+)
 const server = createRpcServer({
   pipeName,
   context: {
     modelSettings: {
       getProviderOverview: () => overview
-    } as never
+    } as never,
+    rpcAuthSecret,
+    vault: {
+      list: async () => [],
+      request: async () => ({ name: '', created: false })
+    }
   }
 })
 await server.start()
@@ -97,10 +128,19 @@ interface RunResult {
   stderr: string
 }
 
-function runCli(args: string[], withPipe = true): Promise<RunResult> {
+function runCli(
+  args: string[],
+  withPipe = true,
+  token = systemToken
+): Promise<RunResult> {
   const env = { ...process.env }
-  if (withPipe) env.RAYA_RPC_PIPE = pipeName
-  else delete env.RAYA_RPC_PIPE
+  if (withPipe) {
+    env.RAYA_RPC_PIPE = pipeName
+    env.RAYA_RPC_TOKEN = token
+  } else {
+    delete env.RAYA_RPC_PIPE
+    delete env.RAYA_RPC_TOKEN
+  }
 
   const child = spawn(process.execPath, [join('apps', 'builtin', 'raya', 'index.js'), ...args], {
     env,
@@ -180,6 +220,13 @@ try {
       Boolean(parsedSchema) &&
       JSON.stringify(parsedSchema).includes('paramsSchema'),
     schema.stdout
+  )
+
+  const workerDenied = await runCli(['provider', 'list'], true, workerToken)
+  record(
+    'raya-provider-list-worker-denied',
+    workerDenied.code === 1 && workerDenied.stderr.includes('权限'),
+    { code: workerDenied.code, stderr: workerDenied.stderr }
   )
 
   const unknown = await runCli(['nope'])

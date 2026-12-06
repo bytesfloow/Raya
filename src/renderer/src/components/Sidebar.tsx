@@ -6,10 +6,13 @@ import type {
 } from '@shared/organization'
 import type { ActiveView } from '../App'
 import { businessOrganizations } from '../lib/organization-view'
+import { MAIN_CONVERSATION_ID, chiefConversationId } from '@shared/chat'
 
 interface SidebarProps {
   snapshot: OrganizationSnapshot | null
   activeView: ActiveView | null
+  /** 有 pending 密钥卡片的会话 id；侧栏只做轻量提醒。 */
+  pendingVaultConversations: Set<string>
   onSelectMain: () => void
   onSelectOrganization: (organizationId: string) => void
   onMoveMember: (bot: BotRecord) => void
@@ -56,6 +59,7 @@ function workerSort(a: BotRecord, b: BotRecord): number {
 export function Sidebar({
   snapshot,
   activeView,
+  pendingVaultConversations,
   onSelectMain,
   onSelectOrganization,
   onMoveMember,
@@ -88,6 +92,7 @@ export function Sidebar({
   })()
 
   const mainActive = !settingsOpen && activeView?.kind === 'main'
+  const mainWaiting = pendingVaultConversations.has(MAIN_CONVERSATION_ID)
 
   useEffect(() => {
     if (!itemMenu) return
@@ -162,6 +167,11 @@ export function Sidebar({
             <span>{snapshot?.mainBot.name ?? '系统管家'}</span>
             <span className="nav-sub">{snapshot?.mainBot.title ?? '系统管理'}</span>
           </span>
+          {mainWaiting ? (
+            <span className="wait-pill" data-vault-waiting>
+              等待填写
+            </span>
+          ) : null}
         </button>
       </div>
 
@@ -195,6 +205,9 @@ export function Sidebar({
             const foldedMembers =
               members.length > MAX_CARD_MEMBERS ? members.slice(VISIBLE_CARD_MEMBERS) : []
             const ongoing = ongoingCount(snapshot, organization.id)
+            const chiefWaiting = pendingVaultConversations.has(
+              chiefConversationId(organization.id)
+            )
             const isCurrent = organization.id === snapshot?.currentOrganizationId
             const isDisplayed = organization.id === displayedOrganization?.id
             const openTeam = (): void => onSelectOrganization(organization.id)
@@ -227,6 +240,11 @@ export function Sidebar({
                 {isCurrent ? <span className="current-bar" aria-hidden="true" /> : null}
                 <span className="card-head">
                   <span className="team-name">{organization.name}</span>
+                  {chiefWaiting ? (
+                    <span className="wait-pill" data-vault-waiting>
+                      等待填写
+                    </span>
+                  ) : null}
                   {ongoing > 0 ? <span className="count">{ongoing} 进行中</span> : null}
                 </span>
                 <span

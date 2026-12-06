@@ -14,9 +14,11 @@ import type {
   ChatMessage,
   ChatSessionPreview,
   ChatSessionState,
+  ChatVaultRequestPart,
   TaskConversationView
 } from '../../shared/chat'
 import type { ChatDebugSnapshot } from '../../shared/debug'
+import type { AppCatalogEntry } from '../../shared/apps'
 import { EMPTY_CHAT_STATE, MAIN_CONVERSATION_ID, chiefConversationId, encodeSystemNotice, encodeTaskNotice, isTaskConversationId, organizationIdFromConversation, taskIdFromConversation } from '../../shared/chat'
 import type {
   ArchiveDetail,
@@ -51,6 +53,8 @@ import type { SkillService } from '../skills/service'
 import type { SkillPromptEntry } from '../../shared/skills'
 import { VAULT_FILE_NAME } from '../../shared/vault'
 import { ChatDebugSnapshotStore } from './debug-snapshots'
+import { signRpcIdentity } from '../rpc/auth'
+import type { VaultRequestBroker } from '../vault/request-broker'
 
 interface ConversationManagerOptions {
   repo: OrganizationRepository
@@ -58,8 +62,12 @@ interface ConversationManagerOptions {
   backend: SessionBackend
   workspaceRoot: string
   appBinDir: string
-  /** 运行时 RPC 命名管道；系统管家会话的 shell 会用到。 */
+  /** 运行时 RPC 命名管道；受信任会话的 shell 会用到。 */
   rpcPipe?: string
+  /** 签发 RPC 身份令牌的密钥；与 RPC server 共享。 */
+  rpcAuthSecret?: string
+  /** 保险库填写请求 broker；用于会话取消 / 关闭时清理挂起卡片。 */
+  vaultRequests?: VaultRequestBroker
   tasks: TaskStoreService
   emitChat: (event: ChatEvent) => void
   modelSettings?: ModelSettingsService
@@ -70,6 +78,45 @@ interface ConversationManagerOptions {
 function defaultTitle(instructions: string): string {
   const firstLine = instructions.trim().split(/\r?\n/)[0]?.trim() ?? ''
   return truncate(firstLine || '未命名任务', 60)
+}
+
+/**
+ * 进程被强杀时，落库的助手消息里可能还留着 pending 的密钥卡片。
+ * 重启后没有对应的挂起请求，统一标成失效，避免用户提交时才发现。
+ */
+function normalizePendingVaultCards(messages: ChatMessage[]): ChatMessage[] {
+  let changed = false
+  const next = messages.map((message) => {
+    if (
+      !message.parts?.some(
+        (part) => part.kind === 'vault-request' && part.request.state === 'pending'
+      )
+    ) {
+      return message
+    }
+    changed = true
+    return {
+      ...message,
+      status: message.status === 'streaming' ? ('cancelled' as const) : message.status,
+      parts: message.parts.map((part) => {
+        if (part.kind === 'vault-request' && part.request.state === 'pending') {
+          return {
+            ...part,
+            status: 'complete' as const,
+            request: {
+              ...part.request,
+              state: 'expired' as const,
+              error: 'Raya 重启后这张卡片已失效，请重新发起请求。'
+            }
+          }
+        }
+        return part.status === 'streaming'
+          ? { ...part, status: 'complete' as const }
+          : part
+      })
+    }
+  })
+  return changed ? next : messages
 }
 
 /**
@@ -145,6 +192,8 @@ export class ConversationManager {
   private readonly workspaceRoot: string
   private readonly appBinDir: string
   private readonly rpcPipe?: string
+  private readonly rpcAuthSecret?: string
+  private readonly vaultRequests?: VaultRequestBroker
   private readonly tasks: TaskStoreService
   private readonly emitChat: (event: ChatEvent) => void
   private readonly modelSettings?: ModelSettingsService
@@ -164,6 +213,8 @@ export class ConversationManager {
     this.workspaceRoot = options.workspaceRoot
     this.appBinDir = options.appBinDir
     this.rpcPipe = options.rpcPipe
+    this.rpcAuthSecret = options.rpcAuthSecret
+    this.vaultRequests = options.vaultRequests
     this.tasks = options.tasks
     this.emitChat = options.emitChat
     this.modelSettings = options.modelSettings
@@ -177,6 +228,18 @@ export class ConversationManager {
     this.assertUserFacingConversation(conversationId)
     const service = await this.getService(conversationId)
     return service.getState()
+  }
+
+  /** broker 把待填写的密钥卡片挂到当前助手消息；没有进行中的回复时返回 false。 */
+  appendVaultRequestCard(conversationId: string, part: ChatVaultRequestPart): boolean {
+    const service = this.services.get(conversationId)
+    return service?.appendVaultRequestCard(part) ?? false
+  }
+
+  /** 卡片状态变化（提交 / 取消 / 超时）时原地替换同一个 part。 */
+  updateVaultRequestCard(conversationId: string, part: ChatVaultRequestPart): boolean {
+    const service = this.services.get(conversationId)
+    return service?.updateVaultRequestCard(part) ?? false
   }
 
   /**
@@ -284,6 +347,10 @@ export class ConversationManager {
   async cancel(conversationId: string): Promise<ChatSessionState> {
     this.assertUserFacingConversation(conversationId)
     const service = await this.getService(conversationId)
+    this.vaultRequests?.cancelConversation(
+      conversationId,
+      '本轮生成已停止，密钥填写已取消。'
+    )
     await service.cancel()
     return service.getState()
   }
@@ -293,6 +360,10 @@ export class ConversationManager {
       throw new Error('任务会话不能重开或追加；请从角色入口新开一个任务。')
     }
     const service = await this.getService(conversationId)
+    this.vaultRequests?.cancelConversation(
+      conversationId,
+      '会话已重开，密钥填写已取消。'
+    )
     await service.newConversation()
     return service.getState()
   }
@@ -535,6 +606,12 @@ export class ConversationManager {
 
   async closeAll(): Promise<void> {
     this.deferredRebuilds.clear()
+    for (const conversationId of this.services.keys()) {
+      this.vaultRequests?.cancelConversation(
+        conversationId,
+        '会话已关闭，密钥填写已取消。'
+      )
+    }
     const services = Array.from(this.services.values())
     this.services.clear()
     await Promise.all(
@@ -652,6 +729,9 @@ export class ConversationManager {
       customApps: this.customApps,
       appBinDir: this.appBinDir,
       rpcPipe: this.rpcPipe,
+      rpcTokenFor: this.rpcAuthSecret
+        ? (identity) => signRpcIdentity(identity, this.rpcAuthSecret!)
+        : undefined,
       protectedPaths: this.protectedPaths(),
       readOnlyPaths: this.skills
         ? [this.skills.builtinRoot, this.skills.userRoot]
@@ -695,14 +775,16 @@ export class ConversationManager {
     role: AgentRole,
     workspaceDir: string,
     access: 'readwrite' | 'readonly',
-    identity: AgentIdentity
+    identity: AgentIdentity,
+    apps: AppCatalogEntry[]
   ): Promise<{ tools: unknown[]; toolNames: string[] }> {
     const tools = await createToolsForRole({
       role,
       workspaceDir,
       access,
       services: this.toolServices(),
-      identity
+      identity,
+      vaultToolkit: apps.some((app) => app.command === 'vault')
     })
     // 工具名白名单直接取装配结果：自定义工具包工具也必须在白名单里才会挂上会话。
     const toolNames = (tools as Array<{ name: string }>).map((tool) => tool.name)
@@ -1269,7 +1351,8 @@ export class ConversationManager {
         role,
         workspaceDir,
         'readwrite',
-        identity
+        identity,
+        apps
       )
       const service = new ConversationService({
         conversationId,
@@ -1335,7 +1418,8 @@ export class ConversationManager {
       role,
       workspaceDir,
       'readonly',
-      identity
+      identity,
+      apps
     )
     const service = new ConversationService({
       conversationId,
@@ -1382,7 +1466,16 @@ export class ConversationManager {
   } {
     this.repo.upsertConversation({ id: conversationId, kind, organizationId })
     const record = this.repo.getConversation(conversationId)
-    const initialMessages = this.repo.listConversationMessages(conversationId)
+    const storedMessages = this.repo.listConversationMessages(conversationId)
+    const initialMessages = normalizePendingVaultCards(storedMessages)
+    if (initialMessages !== storedMessages) {
+      initialMessages.forEach((message, index) => {
+        if (message !== storedMessages[index]) {
+          this.repo.upsertConversationMessage(conversationId, message)
+        }
+      })
+      console.log(`[raya:chat] expired stale vault cards conversation=${conversationId}`)
+    }
     // 上一轮生成被强杀时会留下一条没有回复的用户消息：补一条可见提示，只补一次。
     const interruption = interruptedTurnNotice(initialMessages)
     if (interruption) {
@@ -1445,7 +1538,8 @@ export class ConversationManager {
       role,
       workspaceDir,
       'readwrite',
-      identity
+      identity,
+      apps
     )
     const systemPrompt = buildTaskSystemPrompt({
       organization,

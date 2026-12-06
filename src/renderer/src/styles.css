@@ -304,6 +304,26 @@ input:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* 有密钥卡片等待填写：系统入口与团队卡片共用的轻量提醒。 */
+.wait-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.nav-item .wait-pill {
+  margin-left: auto;
+}
+
 .chief-row {
   display: flex;
   align-items: center;
@@ -1522,6 +1542,150 @@ input:focus-visible {
 .tool-output.is-empty {
   color: var(--text-3);
   font-family: var(--font);
+}
+
+/* 保险库填写卡片：独立于工具行，提交后原地变成结果状态。 */
+.vault-request-card {
+  max-width: 640px;
+  margin: 8px 0 2px;
+  padding: 12px 14px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--bg-elev);
+}
+
+.vault-request-card.is-pending {
+  border-color: #c8b69e;
+}
+
+.vault-request-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vault-request-mark {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--ok-bg);
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.vault-request-mark.is-pending {
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 10px;
+}
+
+.vault-request-card.is-cancelled .vault-request-mark,
+.vault-request-card.is-expired .vault-request-mark {
+  background: #f3e6e4;
+  color: var(--danger);
+}
+
+.vault-request-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vault-request-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Cascadia Mono", "Sarasa Mono SC", "Consolas", monospace;
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: var(--info-bg);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.vault-request-description {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+.vault-request-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.vault-request-flags {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.vault-request-input-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.vault-request-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: #fff;
+  font-family: "Cascadia Mono", "Sarasa Mono SC", "Consolas", monospace;
+  font-size: 13px;
+}
+
+.vault-request-input:focus {
+  outline: none;
+  border-color: var(--ink);
+}
+
+.vault-request-reveal {
+  flex: none;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.vault-request-reveal:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.vault-request-note {
+  margin-top: 7px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.vault-request-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.vault-request-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 .event {
@@ -3339,6 +3503,17 @@ button.system-task-line:hover {
 
 .app-row .btn-text-danger {
   flex: none;
+  height: 28px;
+}
+
+.app-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.app-row-actions .btn {
   height: 28px;
 }
 

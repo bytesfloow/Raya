@@ -2,12 +2,14 @@
  * CLI ↔ 运行时的本地 RPC 协议（v1）。
  *
  * 运行时启动时监听一个命名管道；CLI 连接后写一行 JSON，运行时回一行 JSON。
- * 本版本不做身份验证：默认智能体可信，管道只负责把请求送进运行时。
+ * 管道名只注入受信任的会话；需要识别调用者身份的方法再附加签名令牌，
+ * 令牌由运行时按会话签发，CLI 不能自行构造其他 bot 的身份。
  */
 export const RPC_PROTOCOL_VERSION = 1
 
 export const RPC_ENV = {
-  pipe: 'RAYA_RPC_PIPE'
+  pipe: 'RAYA_RPC_PIPE',
+  token: 'RAYA_RPC_TOKEN'
 } as const
 
 /** 单条请求的上限：CLI 只传方法名和少量参数，不接受大对象。 */
@@ -17,6 +19,8 @@ export interface RpcRequest {
   id?: string | number
   method: string
   params?: unknown
+  /** 运行时签发的会话身份令牌；只对需要身份的方法必需。 */
+  token?: string
 }
 
 export interface RpcError {
@@ -42,5 +46,6 @@ export function isRpcRequest(value: unknown): value is RpcRequest {
   ) {
     return false
   }
+  if (record.token !== undefined && typeof record.token !== 'string') return false
   return true
 }

@@ -133,6 +133,10 @@ const api: RayaApi = {
     delete: (appId) =>
       ipcRenderer.invoke(IPC_CHANNELS.appsDelete, appId) as Promise<
         import('../shared/apps').AppAdminView[]
+      >,
+    setGrants: (appId, botIds) =>
+      ipcRenderer.invoke(IPC_CHANNELS.appsSetGrants, appId, botIds) as Promise<
+        import('../shared/apps').AppGrantsResult
       >
   },
   skills: {
@@ -194,6 +198,14 @@ const api: RayaApi = {
     reset: () =>
       ipcRenderer.invoke(IPC_CHANNELS.vaultReset) as Promise<
         import('../shared/vault').VaultView
+      >,
+    submitRequest: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultRequestSubmit, input) as Promise<
+        import('../shared/vault').VaultRequestSubmitResult
+      >,
+    cancelRequest: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.vaultRequestCancel, input) as Promise<
+        import('../shared/vault').VaultRequestCancelResult
       >
   },
   app: {

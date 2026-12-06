@@ -8,6 +8,7 @@
 const net = require('node:net')
 
 const RPC_ENV = 'RAYA_RPC_PIPE'
+const RPC_TOKEN_ENV = 'RAYA_RPC_TOKEN'
 const RPC_TIMEOUT_MS = 30_000
 
 const FALLBACK_HELP = `raya —— Raya 系统命令
@@ -54,7 +55,12 @@ function request(method, params) {
     socket.setEncoding('utf8')
     socket.on('connect', () => {
       socket.write(
-        `${JSON.stringify({ id: `${process.pid}-${Date.now()}`, method, params })}\n`
+        `${JSON.stringify({
+          id: `${process.pid}-${Date.now()}`,
+          method,
+          params,
+          token: process.env[RPC_TOKEN_ENV]
+        })}\n`
       )
     })
     socket.on('data', (chunk) => {

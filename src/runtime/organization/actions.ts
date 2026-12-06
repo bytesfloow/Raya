@@ -25,6 +25,7 @@ import type {
 } from '../../shared/organization'
 import type { OrganizationRepository } from '../../persistence'
 import type { GrantAppInput, RevokeAppInput } from '../../shared/apps'
+import { isBuiltinAppGrantable } from '../../shared/apps'
 import type { ModelSettingsService } from '../settings/model-settings'
 
 export type { SystemAction } from '../../shared/organization'
@@ -165,6 +166,9 @@ export class SystemActionService {
     const app = this.resolveAppRef(input.appId)
     const bot = this.resolveBotRef(input.botId)
     if (app.status !== 'active') throw new Error(`工具包「${app.name}」已停用，不能开通。`)
+    if (app.kind === 'builtin' && !isBuiltinAppGrantable(app.id) && !bot.isMain) {
+      throw new Error('这个内置工具包只对系统管家可用，不能授权给团队 bot。')
+    }
     const registration = this.repo
       .listAppRegistrations(app.id)
       .find((item) => item.botId === bot.id)
@@ -176,6 +180,9 @@ export class SystemActionService {
   private validateRevokeApp(input: RevokeAppInput): void {
     const app = this.resolveAppRef(input.appId)
     const bot = this.resolveBotRef(input.botId)
+    if (app.kind === 'builtin' && !isBuiltinAppGrantable(app.id) && bot.isMain) {
+      throw new Error('这个内置工具包始终对系统管家可用，不能取消授权。')
+    }
     const registration = this.repo
       .listAppRegistrations(app.id)
       .find((item) => item.botId === bot.id)

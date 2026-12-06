@@ -1,0 +1,10 @@
+{
+  "id": "vault",
+  "name": "保险库",
+  "command": "vault",
+  "description": "查看当前 bot 可用的保险库条目；系统管家 / Chief 缺少密钥时可发起填写卡片，worker 只能使用已有条目。",
+  "runtime": "node",
+  "entry": "index.js",
+  "version": "1.0.0",
+  "usage": "vault list [--json]；vault request NAME --description \"用途\" [--rotate] [--json]"
+}

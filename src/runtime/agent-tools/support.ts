@@ -97,8 +97,10 @@ export interface AgentServices {
   customApps?: CustomAppService
   /** 工具包命令入口目录；shell 工具把它拼在 PATH 最前面。 */
   appBinDir?: string
-  /** 运行时 RPC 命名管道；系统管家会话的 shell 会注入给 CLI。 */
+  /** 运行时 RPC 命名管道；受信任会话的 shell 会注入给 CLI。 */
   rpcPipe?: string
+  /** 为当前会话签发 RPC 身份令牌；不注入时 CLI 无法调用需要身份的能力。 */
+  rpcTokenFor?: (identity: AgentIdentity) => string
   /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件、内置工具包目录。 */
   protectedPaths?: string[]
   /** 可读但不可写的路径：内置 / 用户技能目录。 */

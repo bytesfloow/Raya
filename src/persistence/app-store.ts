@@ -171,6 +171,40 @@ export function revokeApp(
 }
 
 /**
+ * 一次性替换某个工具包的全部有效授权。
+ *
+ * 新增复用 grantApp，移除复用 revokeApp：撤销保留 revoked 审计行，
+ * 重新授权时再写回 active。返回实际变化的 bot，供上层只重建受影响会话。
+ */
+export function setAppGrants(
+  db: DatabaseSync,
+  appId: string,
+  botIds: Iterable<string>,
+  changedBy = 'settings'
+): { added: string[]; removed: string[] } {
+  const app = getApp(db, appId)
+  if (!app) throw new Error('要设置授权的工具包不存在。')
+
+  const previous = new Set(
+    listAppRegistrations(db, appId)
+      .filter((registration) => registration.status === 'active')
+      .map((registration) => registration.botId)
+  )
+  const next = new Set(
+    Array.from(botIds)
+      .filter((botId): botId is string => typeof botId === 'string')
+      .map((botId) => botId.trim())
+      .filter((botId) => Boolean(botId))
+  )
+  const added = Array.from(next).filter((botId) => !previous.has(botId))
+  const removed = Array.from(previous).filter((botId) => !next.has(botId))
+
+  for (const botId of added) grantApp(db, appId, botId, changedBy)
+  for (const botId of removed) revokeApp(db, appId, botId, changedBy)
+  return { added, removed }
+}
+
+/**
  * 内置工具包随安装包提供，始终对系统管家可用：登记缺失时补一条开通关系。
  * 只授予系统管家（is_main）——团队 bot 拿不到系统命令。
  */

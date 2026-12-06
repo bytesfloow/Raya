@@ -22,7 +22,7 @@ import type {
   ModelSettingsOperation,
   ModelSettingsView
 } from './model-settings'
-import type { AppAdminView } from './apps'
+import type { AppAdminView, AppGrantsResult } from './apps'
 import type {
   SkillDetail,
   SkillVisibilityResult,
@@ -31,7 +31,15 @@ import type {
   SkillUploadPreview,
   SkillUploadResult
 } from './skills'
-import type { VaultCreateInput, VaultUpdateInput, VaultView } from './vault'
+import type {
+  VaultCreateInput,
+  VaultRequestCancelInput,
+  VaultRequestCancelResult,
+  VaultRequestSubmitInput,
+  VaultRequestSubmitResult,
+  VaultUpdateInput,
+  VaultView
+} from './vault'
 
 export const IPC_CHANNELS = {
   runtimeGetHealth: 'runtime:get-health',
@@ -64,6 +72,7 @@ export const IPC_CHANNELS = {
   settingsCheckBlock: 'settings:check-block',
   appsList: 'apps:list',
   appsDelete: 'apps:delete',
+  appsSetGrants: 'apps:set-grants',
   skillsList: 'skills:list',
   skillsDetail: 'skills:detail',
   skillsPickUpload: 'skills:pick-upload',
@@ -79,6 +88,8 @@ export const IPC_CHANNELS = {
   vaultDelete: 'vault:delete',
   vaultSetEnabled: 'vault:set-enabled',
   vaultReset: 'vault:reset',
+  vaultRequestSubmit: 'vault:request-submit',
+  vaultRequestCancel: 'vault:request-cancel',
   appOpenExternal: 'app:open-external'
 } as const
 
@@ -168,10 +179,12 @@ export interface RayaApi {
     ) => Promise<ModelBlockInfo | null>
   }
   apps: {
-    /** 设置页预留：内置工具包 + 已绑定自定义工具包；本轮不做界面。 */
+    /** 设置页工具包列表：内置工具包 + 已登记自定义工具包。 */
     list: () => Promise<AppAdminView[]>
     /** 删除自定义工具包；内置工具包在服务层拒绝。 */
     delete: (appId: string) => Promise<AppAdminView[]>
+    /** 一次性替换工具包的授权对象；返回最新列表与受影响 bot。 */
+    setGrants: (appId: string, botIds: string[]) => Promise<AppGrantsResult>
   }
   skills: {
     list: () => Promise<SkillListResult>
@@ -200,6 +213,10 @@ export interface RayaApi {
     setEnabled: (id: string, enabled: boolean) => Promise<VaultView>
     /** 保险库文件损坏时的恢复入口：清空所有条目与密钥。 */
     reset: () => Promise<VaultView>
+    /** 聊天卡片提交：值直达主进程保险库，不经过 runtime / 模型。 */
+    submitRequest: (input: VaultRequestSubmitInput) => Promise<VaultRequestSubmitResult>
+    /** 用户取消卡片：结束挂起的 CLI 命令，卡片标记为已取消。 */
+    cancelRequest: (input: VaultRequestCancelInput) => Promise<VaultRequestCancelResult>
   }
   app: {
     getInfo: () => Promise<AppInfo>

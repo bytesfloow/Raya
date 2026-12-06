@@ -287,6 +287,12 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   revokeApp(appId: string, botId: string, revokedBy = 'system'): AppRegistrationRecord {
     return apps.revokeApp(this.conn, appId, botId, revokedBy)
   }
+  setAppGrants(appId: string, botIds: Iterable<string>): { added: string[]; removed: string[] } {
+    const db = this.conn
+    const result = transaction(db, () => apps.setAppGrants(db, appId, botIds))
+    if (result.added.length > 0 || result.removed.length > 0) this.touchRevision()
+    return result
+  }
 
   /** 内置工具包登记之后调用：保证系统管家始终开通它们。 */
   syncBuiltinAppGrants(): void { apps.syncBuiltinAppRegistrations(this.conn) }
