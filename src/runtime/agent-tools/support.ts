@@ -17,6 +17,8 @@ import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/work
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { SystemActionService } from '../organization/actions'
+import type { SkillService } from '../skills/service'
+import type { ToolAuthorizationService } from '../tools/authorization'
 import type { TaskToolContext } from '../tasks/context'
 import type { VaultRequestBroker } from '../vault/request-broker'
 import type { ProviderKeyRequestBroker } from '../provider-keys/request-broker'
@@ -93,6 +95,10 @@ export interface AgentServices {
   actions: SystemActionService
   modelSettings?: ModelSettingsService
   tasks?: TaskGateway
+  /** 成员工具授权；系统管家的成员管理工具用它读取和写入工具集。 */
+  toolAuthorization?: ToolAuthorizationService
+  /** 成员技能可见性；系统管家的成员管理工具用它读取和写入技能集。 */
+  skills?: SkillService
   /** 保险库填写请求 broker；系统 / Chief / worker 的 vault 工具共用。 */
   vaultRequests?: VaultRequestBroker
   /** 供应商密钥卡片 broker；只有系统管理工具会用到。 */

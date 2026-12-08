@@ -373,14 +373,23 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     // 技能目录出问题不应阻塞 Raya 启动；设置页会显示具体错误。
     console.error('[raya:skills] initialize failed', error)
   })
+  toolAuthorization = new ToolAuthorizationService(activeRepo)
+  const prunedToolGrants = toolAuthorization.initialize()
+  if (prunedToolGrants > 0) {
+    console.log(`[raya:tools] pruned ${prunedToolGrants} stale tool grant rows`)
+  }
   actions = new SystemActionService(
     activeRepo,
     () => emitSnapshot(),
     (action: SystemAction, applied: AppliedAction) =>
       manager?.handleActionApplied(action, applied),
     modelSettings,
-    // 删除团队时要真正清掉磁盘上的工作区目录。
-    { workspaceRoot }
+    // 删除团队时要真正清掉磁盘上的工作区目录；成员工具 / 技能也走同一条路径。
+    {
+      workspaceRoot,
+      toolAuthorization,
+      skills: skillService ?? undefined
+    }
   )
   taskStore = createTaskStoreService({
     repo: activeRepo,
@@ -395,11 +404,6 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   vaultBroker = broker
   const keyBroker = new ProviderKeyRequestBroker()
   providerKeyBroker = keyBroker
-  toolAuthorization = new ToolAuthorizationService(activeRepo)
-  const prunedToolGrants = toolAuthorization.initialize()
-  if (prunedToolGrants > 0) {
-    console.log(`[raya:tools] pruned ${prunedToolGrants} stale tool grant rows`)
-  }
 
   manager = new ConversationManager({
     repo: activeRepo,

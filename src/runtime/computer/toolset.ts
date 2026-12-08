@@ -9,6 +9,7 @@
  */
 import { createComputerTools } from './tools'
 import { createShellTool } from './shell'
+import { createOrganizationTools } from '../agent-tools/organization'
 import { createTaskTools } from '../agent-tools/tasks'
 import { createSystemTools } from '../system-tools'
 import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
@@ -92,7 +93,12 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
   let tools: unknown[] = []
   switch (role) {
     case 'system':
-      tools = [...computerTools, shell, ...systemTools]
+      tools = [
+        ...computerTools,
+        shell,
+        ...createOrganizationTools({ identity, services }),
+        ...systemTools
+      ]
       break
     case 'chief':
       tools = [

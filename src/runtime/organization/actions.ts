@@ -25,12 +25,25 @@ import type {
 } from '../../shared/organization'
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
+import type { SkillService } from '../skills/service'
+import type { ToolAuthorizationService } from '../tools/authorization'
 
 export type { SystemAction } from '../../shared/organization'
 
 export interface AppliedAction {
   affectedOrganizationIds: string[]
+  /** 工具、技能或系统提示词变化后需要重建会话的 bot。 */
+  affectedBotIds?: string[]
   notices: SystemNotice[]
+}
+
+export interface SystemActionOptions {
+  /** 需要真正清理磁盘时用：删除团队后连带删除它的工作区目录。 */
+  workspaceRoot?: string
+  /** 成员工具授权；编辑成员工具集时使用。 */
+  toolAuthorization?: ToolAuthorizationService
+  /** 成员技能可见性；编辑成员技能时使用。 */
+  skills?: SkillService
 }
 
 export interface ActionOutcome {
@@ -70,13 +83,12 @@ export class SystemActionService {
       applied: AppliedAction
     ) => void | Promise<void>,
     private readonly modelSettings?: ModelSettingsService,
-    /** 需要真正清理磁盘时用：删除团队后连带删除它的工作区目录。 */
-    private readonly options?: { workspaceRoot?: string }
+    private readonly options?: SystemActionOptions
   ) {}
 
   /** 校验并立即执行一次系统变更；失败直接抛出可读错误。 */
   async execute(action: SystemAction): Promise<ActionOutcome> {
-    this.validate(action)
+    await this.validate(action)
     const applied = await this.applyPayload(action)
     this.emitSnapshot()
     let message = applied.text
@@ -92,13 +104,13 @@ export class SystemActionService {
     return { status: 'applied', message }
   }
 
-  private validate(action: SystemAction): void {
+  private async validate(action: SystemAction): Promise<void> {
     switch (action.kind) {
       case 'create_bot':
-        this.validateCreateBot(action.input)
+        await this.validateCreateBot(action.input)
         return
       case 'update_bot':
-        this.validateUpdateBot(action.input)
+        await this.validateUpdateBot(action.input)
         return
       case 'delete_bot':
         this.validateDeleteBot(action.input)
@@ -130,7 +142,7 @@ export class SystemActionService {
     }
   }
 
-  private validateCreateBot(input: CreateBotInput): void {
+  private async validateCreateBot(input: CreateBotInput): Promise<void> {
     const name = requireText(input.name, 'bot 名称')
     const organizationId =
       input.organizationId === undefined ? this.repo.getCurrentOrganizationId() : input.organizationId
@@ -141,12 +153,15 @@ export class SystemActionService {
       throw new Error(`团队内已存在同名 bot：「${name}」。`)
     }
     requireText(input.responsibilities, '职责说明')
+    await this.validateBotResources('worker', input.toolIds, input.skillIds)
   }
 
-  private validateUpdateBot(input: UpdateBotInput): void {
+  private async validateUpdateBot(input: UpdateBotInput): Promise<void> {
     const bot = this.repo.getBot(input.botId)
     if (!bot) throw new Error('要修改的 bot 不存在。')
     assertNotSystemBuiltin(bot, '通过团队管理工具修改')
+    const role = bot.isChief ? 'chief' : 'worker'
+    await this.validateBotResources(role, input.toolIds, input.skillIds)
 
     const nextName = input.name === undefined ? bot.name : requireText(input.name, 'bot 名称')
     const nextTitle = input.title === undefined ? bot.title : input.title.trim() || '成员'
@@ -154,12 +169,17 @@ export class SystemActionService {
       input.responsibilities === undefined
         ? bot.responsibilities
         : requireText(input.responsibilities, '职责说明')
+    const nextSystemPrompt =
+      input.systemPrompt === undefined ? bot.systemPrompt : input.systemPrompt.trim()
 
     let nextOrganizationId = bot.organizationId
     let changed =
       nextName !== bot.name ||
       nextTitle !== bot.title ||
-      nextResponsibilities !== bot.responsibilities
+      nextResponsibilities !== bot.responsibilities ||
+      nextSystemPrompt !== bot.systemPrompt ||
+      input.toolIds !== undefined ||
+      input.skillIds !== undefined
 
     if (input.organizationId !== undefined && input.organizationId !== bot.organizationId) {
       if (bot.isChief) {
@@ -191,6 +211,22 @@ export class SystemActionService {
       if (target?.bots.some((item) => item.id !== bot.id && item.name === nextName)) {
         throw new Error(`团队内已存在同名 bot：「${nextName}」。`)
       }
+    }
+  }
+
+  /** 工具 / 技能资源在落库前校验，避免 bot 已经创建或修改后才失败。 */
+  private async validateBotResources(
+    role: 'chief' | 'worker',
+    toolIds: string[] | undefined,
+    skillIds: string[] | undefined
+  ): Promise<void> {
+    if (toolIds !== undefined) {
+      if (!this.options?.toolAuthorization) throw new Error('工具授权服务尚未初始化。')
+      this.options.toolAuthorization.validateSelection(role, toolIds)
+    }
+    if (skillIds !== undefined) {
+      if (!this.options?.skills) throw new Error('技能服务尚未初始化。')
+      await this.options.skills.validateBotSelection(skillIds)
     }
   }
 
@@ -437,6 +473,22 @@ export class SystemActionService {
     }
   }
 
+  /** 成员工具 / 技能配置在 bot 创建或资料更新之后落库。 */
+  private async applyBotResources(
+    botId: string,
+    toolIds: string[] | undefined,
+    skillIds: string[] | undefined
+  ): Promise<void> {
+    if (toolIds !== undefined) {
+      if (!this.options?.toolAuthorization) throw new Error('工具授权服务尚未初始化。')
+      this.options.toolAuthorization.setBotToolGrants(botId, toolIds)
+    }
+    if (skillIds !== undefined) {
+      if (!this.options?.skills) throw new Error('技能服务尚未初始化。')
+      await this.options.skills.setBotSkillVisibility(botId, skillIds)
+    }
+  }
+
   /** bot / 团队消失后，把它的「单独模型设置」一并清掉，避免残留。 */
   private pruneModelOverrides(): void {
     try {
@@ -450,23 +502,46 @@ export class SystemActionService {
     switch (action.kind) {
       case 'create_bot': {
         const bot = this.repo.createBot(action.input)
+        await this.applyBotResources(bot.id, action.input.toolIds, action.input.skillIds)
         const text = `已创建 bot「${bot.name}」（${bot.title}），所属团队：${this.organizationName(bot.organizationId)}。`
         return {
           text,
           affectedOrganizationIds: bot.organizationId ? [bot.organizationId] : [],
+          affectedBotIds: [bot.id],
           notices: this.mainNotice(text)
         }
       }
       case 'update_bot': {
         const before = this.repo.getBot(action.input.botId)
-        const bot = this.repo.updateBot(action.input)
-        const affected = [before?.organizationId ?? null, bot.organizationId].filter(
+        if (!before) throw new Error('要修改的 bot 已不存在。')
+        const hasProfileInput =
+          action.input.name !== undefined ||
+          action.input.title !== undefined ||
+          action.input.responsibilities !== undefined ||
+          action.input.systemPrompt !== undefined ||
+          action.input.organizationId !== undefined
+        let bot = before
+        if (hasProfileInput) {
+          try {
+            bot = this.repo.updateBot(action.input)
+          } catch (error) {
+            // 只改工具 / 技能时 profile 可能与当前完全一致；资源仍然要落库。
+            const unchanged =
+              error instanceof Error && error.message === '没有检测到需要修改的内容。'
+            const hasResources =
+              action.input.toolIds !== undefined || action.input.skillIds !== undefined
+            if (!unchanged || !hasResources) throw error
+          }
+        }
+        await this.applyBotResources(bot.id, action.input.toolIds, action.input.skillIds)
+        const affected = [before.organizationId ?? null, bot.organizationId].filter(
           (id): id is string => Boolean(id)
         )
         const text = `已更新 bot「${bot.name}」：${bot.title}；所属团队：${this.organizationName(bot.organizationId)}。`
         return {
           text,
           affectedOrganizationIds: Array.from(new Set(affected)),
+          affectedBotIds: [bot.id],
           notices: this.mainNotice(text)
         }
       }
@@ -505,12 +580,18 @@ export class SystemActionService {
         }
       }
       case 'update_organization': {
+        const before = this.repo.getOrganization(action.input.organizationId)
         const organization = this.repo.updateOrganization(action.input)
         const chief = organization.bots.find((bot) => bot.isChief)
+        const affectedBotIds = new Set([
+          ...(before?.bots ?? []).map((bot) => bot.id),
+          ...organization.bots.map((bot) => bot.id)
+        ])
         const text = `已更新团队「${organization.name}」，Chief：${chief?.name ?? '未识别'}，成员 ${organization.bots.length} 个。`
         return {
           text,
           affectedOrganizationIds: [organization.id],
+          affectedBotIds: Array.from(affectedBotIds),
           notices: this.mainNotice(text)
         }
       }

@@ -31,6 +31,8 @@ const ARG_WHITELIST = [
   'action',
   'task',
   'taskId',
+  'team',
+  'member',
   'name',
   'title',
   'ids',
@@ -65,10 +67,10 @@ const TOOL_LABEL: Record<string, string> = {
   raya_model_override_clear: '清除模型覆盖',
   vault_list: '查看保险库',
   vault_request: '请求填写密钥',
-  read_organization: '读取团队结构',
-  manage_bot: '提交成员变更',
-  manage_team: '提交团队变更',
-  manage_member: '提交成员变更'
+  read_organization: '查看团队与成员',
+  manage_bot: '管理成员',
+  manage_team: '管理团队',
+  manage_member: '管理成员'
 }
 
 export function toolLabel(name: string): string {

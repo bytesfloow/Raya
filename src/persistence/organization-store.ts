@@ -119,6 +119,7 @@ function insertBot(
     initials?: string
     title: string
     responsibilities: string
+    systemPrompt?: string
     organizationId: string | null
     isChief: boolean
     now: string
@@ -127,15 +128,16 @@ function insertBot(
   // 新插入的 bot 都是普通成员：不属于系统管家，也不带任何内置身份。
   db.prepare(
     `INSERT INTO bots
-      (id, name, initials, title, responsibilities, organization_id,
+      (id, name, initials, title, responsibilities, system_prompt, organization_id,
        is_chief, is_main, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
   ).run(
     input.id,
     input.name,
     input.initials ?? initialsForName(input.name),
     input.title,
     input.responsibilities,
+    input.systemPrompt ?? '',
     input.organizationId,
     input.isChief ? 1 : 0,
     input.now,
@@ -205,6 +207,7 @@ export function createBotRecord(
   const name = requireText(input.name, 'bot 名称', 40)
   const title = optionalText(input.title, '职位', 80) || '成员'
   const responsibilities = requireText(input.responsibilities, '职责说明', 1200)
+  const systemPrompt = optionalText(input.systemPrompt, '系统提示词', 8000)
 
   let organizationId: string | null
   if (input.organizationId === undefined) {
@@ -225,6 +228,7 @@ export function createBotRecord(
     name,
     title,
     responsibilities,
+    systemPrompt,
     organizationId,
     isChief: false,
     now: nowIso()
@@ -243,6 +247,10 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
     input.responsibilities === undefined
       ? current.responsibilities
       : requireText(input.responsibilities, '职责说明', 1200)
+  const nextSystemPrompt =
+    input.systemPrompt === undefined
+      ? current.systemPrompt
+      : optionalText(input.systemPrompt, '系统提示词', 8000)
 
   let nextOrganizationId = current.organizationId
   if (input.organizationId !== undefined && input.organizationId !== current.organizationId) {
@@ -266,6 +274,7 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
     nextName === current.name &&
     nextTitle === current.title &&
     nextResponsibilities === current.responsibilities &&
+    nextSystemPrompt === current.systemPrompt &&
     nextOrganizationId === current.organizationId
   ) {
     throw new Error('没有检测到需要修改的内容。')
@@ -274,7 +283,7 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
   ensureUniqueBotName(db, nextName, nextOrganizationId, current.id)
   db.prepare(
     `UPDATE bots
-     SET name = ?, initials = ?, title = ?, responsibilities = ?,
+     SET name = ?, initials = ?, title = ?, responsibilities = ?, system_prompt = ?,
          organization_id = ?, updated_at = ?
      WHERE id = ?`
   ).run(
@@ -282,6 +291,7 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
     initialsForName(nextName),
     nextTitle,
     nextResponsibilities,
+    nextSystemPrompt,
     nextOrganizationId,
     nowIso(),
     current.id
@@ -325,7 +335,8 @@ export function createOrganizationRecord(
   const newMembers = (input.newMembers ?? []).map((draft) => ({
     name: requireText(draft.name, '成员名称', 40),
     title: optionalText(draft.title, '成员职位', 80) || '成员',
-    responsibilities: requireText(draft.responsibilities, '成员职责说明', 1200)
+    responsibilities: requireText(draft.responsibilities, '成员职责说明', 1200),
+    systemPrompt: optionalText(draft.systemPrompt, '成员系统提示词', 8000)
   }))
   const existingMemberIds = Array.from(new Set(input.existingMemberBotIds ?? []))
 
@@ -358,12 +369,14 @@ export function createOrganizationRecord(
     chiefName = requireText(draft.name, 'Chief 名称', 40)
     const chiefTitle = optionalText(draft.title, 'Chief 职位', 80) || '总指挥'
     const responsibilities = requireText(draft.responsibilities, 'Chief 职责说明', 1200)
+    const systemPrompt = optionalText(draft.systemPrompt, 'Chief 系统提示词', 8000)
     chiefId = `bot-${randomUUID()}`
     insertBot(db, {
       id: chiefId,
       name: chiefName,
       title: chiefTitle,
       responsibilities,
+      systemPrompt,
       organizationId,
       isChief: true,
       now
@@ -381,6 +394,7 @@ export function createOrganizationRecord(
       name: draft.name,
       title: draft.title,
       responsibilities: draft.responsibilities,
+      systemPrompt: draft.systemPrompt,
       organizationId,
       isChief: false,
       now
@@ -571,6 +585,7 @@ export function copyMemberRecord(db: DatabaseSync, input: CopyMemberInput): BotR
     name,
     title: source.title,
     responsibilities: source.responsibilities,
+    systemPrompt: source.systemPrompt,
     organizationId: target.id,
     isChief: false,
     now: nowIso()
@@ -616,6 +631,7 @@ export function copyOrganizationRecord(
       initials: bot.initials,
       title: bot.title,
       responsibilities: bot.responsibilities,
+      systemPrompt: bot.systemPrompt,
       organizationId,
       isChief: bot.isChief,
       now

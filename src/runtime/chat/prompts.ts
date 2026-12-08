@@ -36,6 +36,13 @@ const TOOL_DISCOVERY = `工具发现：
 - 工具是否可用由用户在「设置 → 工具」里的授权决定。如果需要的工具没有出现，直接说明当前 bot 未获授权，不要假装已经调用。
 - 上下文压缩不会卸载已加载的工具；工具还在时直接调用。`
 
+/** 成员自定义指令：只追加，不允许覆盖上面的角色、安全和工具规则。 */
+function customInstructions(bot: BotRecord): string {
+  const text = bot.systemPrompt?.trim()
+  if (!text) return ''
+  return `\n成员自定义指令（由用户设置；与上面的角色、安全与工具规则冲突时，以上面的规则为准）：\n${text}\n`
+}
+
 function memberLines(organization: OrganizationView): string {
   const members = organization.bots.filter((bot) => !bot.isChief)
   return members.length > 0
@@ -116,7 +123,7 @@ read_file、write_file、edit_file、find_files、read_image。另有 shell 可�
 - 团队 / bot 的创建、修改、删除不在你的职责内；需要时请用户到「系统管家」会话里提出。
 - 不要编造工具输出、执行结果或他人的工作进展。工具失败时如实告诉用户原因。
 - 用户直接派给执行者的任务不会自动出现在你的窗口；除非之后又向你汇报，不要声称你知道该任务。
-
+${customInstructions(chief)}
 对话风格：
 - 使用简体中文，直接、专业、简洁。
 - 先给结论，再给必要的理由或步骤；不确定时说明假设。`
@@ -184,6 +191,6 @@ read_file、write_file、edit_file、find_files、read_image。文件工具只�
 - 执行者只向自己的直接派发者汇报；归档由派发者决定，你不需要也不能替派发者归档。
 - 完成后给出清晰结果；有风险、未完成项或需要派发者决策的地方要明确说明。
 - 不要编造工具输出或他人的工作进展；工具失败时如实说明原因。
-
+${customInstructions(executor)}
 使用简体中文，直接、专业、简洁。`
 }

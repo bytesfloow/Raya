@@ -81,6 +81,48 @@ export class ToolAuthorizationService {
     return granted
   }
 
+  /** 某个角色可以配置的工具清单；系统管家用它给成员设置工具。 */
+  allowedTools(role: ToolRole): ToolCatalogEntry[] {
+    return this.catalog.filter((tool) => allowedForRole(tool, role))
+  }
+
+  /**
+   * 校验一组工具 id 是否都能授权给该角色。
+   * 空数组合法，表示明确关闭该成员的全部工具。
+   */
+  validateSelection(role: ToolRole, toolIds: readonly string[]): void {
+    const seen = new Set<string>()
+    for (const toolId of toolIds) {
+      if (seen.has(toolId)) continue
+      seen.add(toolId)
+      const tool = this.byId.get(toolId)
+      if (!tool) throw new Error(`工具不存在或已被移除：${toolId}。`)
+      if (!allowedForRole(tool, role)) {
+        throw new Error(`「${tool.label}」不能授权给这个角色。`)
+      }
+    }
+  }
+
+  /**
+   * 用一组工具 id 精确替换某个 bot 的工具授权。
+   *
+   * 只对角色允许的工具写覆盖：与默认一致的项删除覆盖，保持「默认 + 覆盖」
+   * 的既有模型；空数组表示把该角色允许的工具全部关闭。
+   */
+  setBotToolGrants(botId: string, toolIds: readonly string[]): void {
+    const bot = this.repo.getBot(botId)
+    if (!bot) throw new Error('该 bot 不存在，可能已被删除。')
+    const role = agentRoleForBot(bot)
+    this.validateSelection(role, toolIds)
+    const target = new Set(toolIds)
+    for (const tool of this.catalog) {
+      if (!allowedForRole(tool, role)) continue
+      const desired = target.has(tool.id)
+      const fallback = defaultGranted(tool, role)
+      this.repo.setToolGrant(tool.id, botId, desired === fallback ? null : desired)
+    }
+  }
+
   /** 设置页视图：按 bot 展开所有角色允许的工具及最终状态。 */
   getView(): ToolAuthorizationView {
     const grants = this.repo.listToolGrants()

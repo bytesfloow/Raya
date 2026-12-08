@@ -444,6 +444,75 @@ export class SkillService {
     return { ...list, affectedBotIds: affected }
   }
 
+  /**
+   * 校验一组技能 id 是否可以设为某个 bot 的可见技能。
+   * 空数组合法，表示明确关闭该成员的全部技能。
+   */
+  async validateBotSelection(skillIds: readonly string[]): Promise<void> {
+    const scan = await this.scan()
+    const byId = new Map(scan.scanned.map((skill) => [skill.id, skill]))
+    const seen = new Set<string>()
+    for (const id of skillIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const skill = byId.get(id)
+      if (!skill) throw new Error(`技能不存在或已被移除：${id}。`)
+      if (skill.status !== 'ok') {
+        throw new Error(
+          `技能「${skill.parsed.name || skill.dirName}」当前不可用：${skill.errors.join('；') || skill.status}。`
+        )
+      }
+      if (skill.parsed.manualOnly) {
+        throw new Error(
+          `技能「${skill.parsed.name || skill.dirName}」声明了 disable-model-invocation，不能自动注入系统提示词。`
+        )
+      }
+    }
+  }
+
+  /**
+   * 用一组技能 id 精确替换某个 bot 的可见技能。
+   *
+   * 先校验目标技能可用，再逐项调整 skill_grants；不在目标集合里的技能会从
+   * 该 bot 的可见列表中移除。返回实际发生变化的 bot（供会话重建）。
+   */
+  async setBotSkillVisibility(
+    botId: string,
+    skillIds: readonly string[]
+  ): Promise<{ affectedBotIds: string[] }> {
+    if (!this.repo.getBot(botId)) throw new Error('该 bot 不存在，可能已被删除。')
+    const scan = await this.scan()
+    const byId = new Map(scan.scanned.map((skill) => [skill.id, skill]))
+    const target = new Set(skillIds)
+    for (const id of target) {
+      const skill = byId.get(id)
+      if (!skill) throw new Error(`技能不存在或已被移除：${id}。`)
+      if (skill.status !== 'ok') {
+        throw new Error(
+          `技能「${skill.parsed.name || skill.dirName}」当前不可用：${skill.errors.join('；') || skill.status}。`
+        )
+      }
+      if (skill.parsed.manualOnly) {
+        throw new Error(
+          `技能「${skill.parsed.name || skill.dirName}」声明了 disable-model-invocation，不能自动注入系统提示词。`
+        )
+      }
+    }
+
+    let changed = false
+    for (const skill of scan.scanned) {
+      const visible = skill.visibleBotIds.includes(botId)
+      const desired = target.has(skill.id)
+      if (visible === desired) continue
+      const next = desired
+        ? [...skill.visibleBotIds, botId]
+        : skill.visibleBotIds.filter((id) => id !== botId)
+      this.repo.setSkillGrants(skill.id, next)
+      changed = true
+    }
+    return { affectedBotIds: changed ? [botId] : [] }
+  }
+
   /** 删除用户技能：目录进 .trash，授权清除；内置技能拒绝。 */
   async delete(skillIdValue: string): Promise<SkillVisibilityResult> {
     const parsed = parseSkillId(skillIdValue)

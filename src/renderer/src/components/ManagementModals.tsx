@@ -217,7 +217,7 @@ export function ManagementModals({
             </label>
             {targetMissing ? (
               <p className="mgmt-warning" data-mgmt-no-target>
-                还没有其他团队；团队创建命令尚未开放。
+                还没有其他团队；可以先在系统管家对话里创建团队。
               </p>
             ) : null}
           </>
@@ -248,7 +248,7 @@ export function ManagementModals({
             </label>
             {targetMissing ? (
               <p className="mgmt-warning" data-mgmt-no-target>
-                还没有其他团队；团队创建命令尚未开放。
+                还没有其他团队；可以先在系统管家对话里创建团队。
               </p>
             ) : null}
             {conflictingName ? (

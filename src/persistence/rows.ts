@@ -15,6 +15,7 @@ export interface BotRow {
   initials: string
   title: string
   responsibilities: string
+  system_prompt: string
   organization_id: string | null
   is_chief: number
   is_main: number
@@ -115,6 +116,7 @@ export function rowToBot(row: BotRow): BotRecord {
     initials: row.initials,
     title: row.title,
     responsibilities: row.responsibilities,
+    systemPrompt: row.system_prompt,
     organizationId: row.organization_id,
     isChief: row.is_chief === 1,
     isMain: row.is_main === 1,

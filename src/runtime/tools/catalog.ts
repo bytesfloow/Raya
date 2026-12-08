@@ -153,6 +153,33 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
 
   /* ------------------------------- 系统设置 ------------------------------- */
   {
+    id: 'read_organization',
+    label: '查看团队与成员',
+    summary: '查看团队、成员、系统提示词、工具与技能配置。仅系统管家可用。',
+    category: 'system',
+    exposure: 'direct',
+    defaultRoles: SYSTEM_ONLY,
+    allowedRoles: SYSTEM_ONLY
+  },
+  {
+    id: 'manage_team',
+    label: '管理团队',
+    summary: '创建或编辑团队、Chief 与成员归属；不包含删除。仅系统管家可用。',
+    category: 'system',
+    exposure: 'direct',
+    defaultRoles: SYSTEM_ONLY,
+    allowedRoles: SYSTEM_ONLY
+  },
+  {
+    id: 'manage_member',
+    label: '管理成员',
+    summary: '创建或编辑团队成员，可设置系统提示词、工具与技能；不包含删除。仅系统管家可用。',
+    category: 'system',
+    exposure: 'direct',
+    defaultRoles: SYSTEM_ONLY,
+    allowedRoles: SYSTEM_ONLY
+  },
+  {
     id: 'raya_provider_list',
     label: '列出模型提供商',
     summary: '列出供应商绑定、密钥状态、预选模型、默认模型与 bot 覆盖。',

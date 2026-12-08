@@ -16,6 +16,8 @@ export interface BotRecord {
   initials: string
   title: string
   responsibilities: string
+  /** 用户为该成员追加的系统提示词；空字符串表示没有额外指令。 */
+  systemPrompt: string
   /** 所属团队；系统管家与未分配 bot 为 null。 */
   organizationId: string | null
   isChief: boolean
@@ -178,12 +180,19 @@ export interface NewBotDraft {
   name: string
   title?: string
   responsibilities: string
+  /** 用户追加的系统提示词；省略表示空。 */
+  systemPrompt?: string
 }
 
 export interface CreateBotInput {
   name: string
   title?: string
   responsibilities: string
+  systemPrompt?: string
+  /** 仅系统管家创建接口使用：设置该成员最终可用的工具集合。 */
+  toolIds?: string[]
+  /** 仅系统管家创建接口使用：设置该成员可见的技能集合。 */
+  skillIds?: string[]
   /** 省略表示当前团队；显式 null 表示创建一个未分配 bot。 */
   organizationId?: string | null
 }
@@ -193,6 +202,11 @@ export interface UpdateBotInput {
   name?: string
   title?: string
   responsibilities?: string
+  systemPrompt?: string
+  /** 仅系统管家编辑接口使用：设置该成员最终可用的工具集合。 */
+  toolIds?: string[]
+  /** 仅系统管家编辑接口使用：设置该成员可见的技能集合。 */
+  skillIds?: string[]
   /**
    * 仅支持「未分配 → 某团队」或「某团队 → 未分配」。
    * 跨团队移动本轮不实现，仓库层会拒绝。

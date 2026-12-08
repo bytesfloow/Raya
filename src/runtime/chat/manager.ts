@@ -404,6 +404,7 @@ export class ConversationManager {
       action,
       applied.affectedOrganizationIds
     )
+    for (const botId of applied.affectedBotIds ?? []) affectedBotIds.add(botId)
     if (affectedBotIds.size > 0) {
       await this.rebuildSessionsForBots(affectedBotIds, rebuildReasonFor(action))
     }
@@ -728,6 +729,8 @@ export class ConversationManager {
       actions: this.actions,
       modelSettings: this.modelSettings,
       tasks: this,
+      toolAuthorization: this.toolAuthorization,
+      skills: this.skills,
       vaultRequests: this.vaultRequests,
       providerKeys: this.providerKeys,
       protectedPaths: this.protectedPaths(),
@@ -1338,7 +1341,7 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: buildMainBotSystemPrompt(overview, skills),
+        systemPrompt: buildMainBotSystemPrompt(overview, skills, mainBot.systemPrompt),
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,

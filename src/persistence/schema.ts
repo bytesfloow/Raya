@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -44,6 +44,8 @@ function applyAdditiveMigrations(db: DatabaseSync): void {
   addColumnIfMissing(db, 'conversation_messages', 'tools_json', 'tools_json TEXT')
   // 有序输出块：保留正文与工具的相对顺序（思考段不落库）。
   addColumnIfMissing(db, 'conversation_messages', 'parts_json', 'parts_json TEXT')
+  // 成员级自定义系统提示词：追加在内置角色提示词之后。
+  addColumnIfMissing(db, 'bots', 'system_prompt', "system_prompt TEXT NOT NULL DEFAULT ''")
   // 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。
   createSkillGrantsTable(db)
   // 工具授权覆盖：只存与角色默认不同的项。
@@ -126,6 +128,7 @@ function createSchema(db: DatabaseSync): void {
         initials TEXT NOT NULL,
         title TEXT NOT NULL DEFAULT '',
         responsibilities TEXT NOT NULL DEFAULT '',
+        system_prompt TEXT NOT NULL DEFAULT '',
         organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
         is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
         is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),

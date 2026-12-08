@@ -89,7 +89,7 @@ const initial = authorization.getView()
 
 ok(
   'catalog-covers-all-builtins',
-  TOOL_CATALOG.length === 25,
+  TOOL_CATALOG.length === 28,
   `${TOOL_CATALOG.length} entries`
 )
 ok(
@@ -103,7 +103,7 @@ const chiefGrants = initial.grants.filter((grant) => grant.botId === chief.id)
 const workerGrants = initial.grants.filter((grant) => grant.botId === worker.id)
 ok(
   'system-defaults-to-system-manager',
-  mainGrants.filter((grant) => grant.granted).length === 19 &&
+  mainGrants.filter((grant) => grant.granted).length === 22 &&
     grantOf(initial, mainBot.id, 'raya_provider_bind')?.granted === true &&
     grantOf(initial, chief.id, 'raya_provider_bind') === undefined,
   `main=${mainGrants.filter((grant) => grant.granted).length}`
@@ -121,6 +121,15 @@ ok(
     grantOf(initial, worker.id, 'report_task')?.granted === true &&
     grantOf(initial, worker.id, 'dispatch_task') === undefined,
   `worker=${workerGrants.filter((grant) => grant.granted).length}`
+)
+ok(
+  'organization-tools-system-only',
+  grantOf(initial, mainBot.id, 'read_organization')?.granted === true &&
+    grantOf(initial, mainBot.id, 'manage_team')?.granted === true &&
+    grantOf(initial, mainBot.id, 'manage_member')?.granted === true &&
+    grantOf(initial, chief.id, 'manage_team') === undefined &&
+    grantOf(initial, worker.id, 'manage_member') === undefined,
+  'system=granted chief/worker=hidden'
 )
 ok(
   'common-tools-default-on',
@@ -170,6 +179,16 @@ await expectRejects(
   'reject-unknown-tool',
   () => authorization.setGrant(worker.id, 'not_a_tool', true),
   '该工具不存在'
+)
+await expectRejects(
+  'reject-team-tool-for-chief',
+  () => authorization.setGrant(chief.id, 'manage_team', true),
+  '不能授权给这个 bot'
+)
+await expectRejects(
+  'reject-member-tool-for-worker',
+  () => authorization.setGrant(worker.id, 'manage_member', true),
+  '不能授权给这个 bot'
 )
 
 const unregistered = { name: 'mystery_tool' }
@@ -278,7 +297,18 @@ const catalogIds = new Set(TOOL_CATALOG.map((tool) => tool.id))
 const assembledIds = new Set(Object.values(assembled).flat())
 ok(
   'assembled-counts-match-defaults',
-  assembled.system.length === 19 && assembled.chief.length === 13 && assembled.worker.length === 9,
+  assembled.system.length === 22 && assembled.chief.length === 13 && assembled.worker.length === 9,
+  `system=${assembled.system.length} chief=${assembled.chief.length} worker=${assembled.worker.length}`
+)
+ok(
+  'organization-tools-assembled-for-system-only',
+  assembled.system.includes('read_organization') &&
+    assembled.system.includes('manage_team') &&
+    assembled.system.includes('manage_member') &&
+    !assembled.chief.includes('manage_team') &&
+    !assembled.chief.includes('manage_member') &&
+    !assembled.worker.includes('manage_team') &&
+    !assembled.worker.includes('manage_member'),
   `system=${assembled.system.length} chief=${assembled.chief.length} worker=${assembled.worker.length}`
 )
 ok(
