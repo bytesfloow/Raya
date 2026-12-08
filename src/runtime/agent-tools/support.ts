@@ -2,7 +2,7 @@
  * 工具层共用的身份、服务契约与目标解析。
  *
  * 身份由运行时按会话注入，模型只能传业务参数，不能改这里的字段。
- * bot / 团队 / 工具包统一按 id 或名称解析；解析失败抛出带错误码的异常，
+ * bot / 团队统一按 id 或名称解析；解析失败抛出带错误码的异常，
  * 由各工具的结果层转成可读文本。
  */
 import type {
@@ -14,12 +14,12 @@ import type {
   TaskStatus
 } from '../../shared/organization'
 import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
-import type { AppRecord } from '../../shared/apps'
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { SystemActionService } from '../organization/actions'
 import type { TaskToolContext } from '../tasks/context'
-import type { CustomAppService } from '../apps/custom'
+import type { VaultRequestBroker } from '../vault/request-broker'
+import type { ProviderKeyRequestBroker } from '../provider-keys/request-broker'
 import { ToolArgumentError } from './result'
 
 export type AgentRole = 'system' | 'chief' | 'worker'
@@ -93,20 +93,14 @@ export interface AgentServices {
   actions: SystemActionService
   modelSettings?: ModelSettingsService
   tasks?: TaskGateway
-  /** 受控工具包目录服务：扫描目录、登记工具包、生成命令入口。 */
-  customApps?: CustomAppService
-  /** 工具包命令入口目录；shell 工具把它拼在 PATH 最前面。 */
-  appBinDir?: string
-  /** 运行时 RPC 命名管道；受信任会话的 shell 会注入给 CLI。 */
-  rpcPipe?: string
-  /** 为当前会话签发 RPC 身份令牌；不注入时 CLI 无法调用需要身份的能力。 */
-  rpcTokenFor?: (identity: AgentIdentity) => string
-  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件、内置工具包目录。 */
+  /** 保险库填写请求 broker；系统 / Chief / worker 的 vault 工具共用。 */
+  vaultRequests?: VaultRequestBroker
+  /** 供应商密钥卡片 broker；只有系统管理工具会用到。 */
+  providerKeys?: ProviderKeyRequestBroker
+  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件。 */
   protectedPaths?: string[]
   /** 可读但不可写的路径：内置 / 用户技能目录。 */
   readOnlyPaths?: string[]
-  /** 执行命令前把新建 / 删除的工具包同步成命令入口。 */
-  syncApps?: () => Promise<void>
 }
 
 /** 目标不存在或不允许操作；code 会出现在工具结果的 details.error 里。 */
@@ -160,16 +154,4 @@ export function resolveOrganization(repo: OrganizationRepository, ref: string): 
     .find((item) => item.id === text || item.name === text)
   if (!organization) throw new LookupError('not_found', `找不到团队「${text}」。`)
   return organization
-}
-
-export function resolveAppRef(repo: OrganizationRepository, ref: string): AppRecord {
-  const text = (ref ?? '').trim()
-  if (!text) throw new ToolArgumentError('请指明工具包（id、命令或名称）。')
-  const app =
-    repo.getApp(text) ??
-    repo.getAppByCommand(text) ??
-    repo.listApps().find((item) => item.name === text) ??
-    null
-  if (!app) throw new LookupError('not_found', `找不到工具包「${text}」。`)
-  return app
 }

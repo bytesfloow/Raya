@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -29,9 +29,11 @@ function migrate(db: DatabaseSync, databasePath: string): void {
     return
   }
 
-  // 老库只做必要迁移；确认卡功能已移除，旧待确认数据直接清掉。
+  // 老库只做必要迁移；确认卡与工具包机制已移除，旧表直接清掉。
   applyAdditiveMigrations(db)
   db.exec('DROP TABLE IF EXISTS proposals;')
+  db.exec('DROP TABLE IF EXISTS app_registrations;')
+  db.exec('DROP TABLE IF EXISTS apps;')
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
   console.log(`[raya:db] schema upgraded ${version} -> ${SCHEMA_VERSION} (${databasePath})`)
 }
@@ -219,33 +221,6 @@ function createSchema(db: DatabaseSync): void {
 
       CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv
         ON conversation_messages(conversation_id, created_at ASC);
-
-      CREATE TABLE IF NOT EXISTS apps (
-        id TEXT PRIMARY KEY,
-        command TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL,
-        description TEXT NOT NULL DEFAULT '',
-        kind TEXT NOT NULL CHECK (kind IN ('builtin', 'custom')),
-        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
-        entry TEXT NOT NULL,
-        version TEXT NOT NULL DEFAULT '1',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS app_registrations (
-        app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
-        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
-        granted_at TEXT NOT NULL,
-        granted_by TEXT NOT NULL,
-        revoked_at TEXT,
-        revoked_by TEXT,
-        PRIMARY KEY (app_id, bot_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_app_registrations_bot
-        ON app_registrations(bot_id, status);
 
       -- 技能可见关系：技能内容在磁盘上，这里只存「哪个 bot 能看到哪个技能」。
       CREATE TABLE IF NOT EXISTS skill_grants (

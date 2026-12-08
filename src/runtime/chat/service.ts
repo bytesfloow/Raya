@@ -31,7 +31,7 @@ import {
   type ChatVaultRequestPart,
   type ChatProviderKeyRequestPart
 } from '../../shared/chat'
-import type { AppCatalogEntry } from '../../shared/apps'
+
 import type { TaskRecord } from '../../shared/organization'
 import type { ChatDebugSnapshot, DebugToolDefinition } from '../../shared/debug'
 import type {
@@ -75,7 +75,6 @@ export interface ConversationServiceOptions {
   backend: SessionBackend
   emit: (event: ChatEvent) => void
   customTools?: unknown[]
-  toolNames?: string[]
   /** 任务会话的初始消息（从 SQLite 恢复）。 */
   initialMessages?: ChatMessage[]
   /** 任务会话对应的任务记录。 */
@@ -105,8 +104,6 @@ export interface ConversationServiceOptions {
   modelRuntime?: unknown
   /** 从持久化恢复的最后一轮调试快照时间；用于 Raya 重启后立即显示按钮。 */
   initialDebugSnapshotAt?: string | null
-  /** 当前会话装配时该 bot 已启用的工具包；写入调试快照。 */
-  debugApps?: AppCatalogEntry[]
   /** 每轮开始时保存调试快照；返回 true 表示已持久化。 */
   onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
 }
@@ -155,16 +152,11 @@ function plainSchema(value: unknown): Record<string, unknown> {
  * SDK debugInfo 不可用时的兜底：从会话创建时传入的 customTools 里取
  * 当前白名单内的工具。只复制结构化字段，不把 execute 等函数带出去。
  */
-function debugToolsFromRaw(
-  tools: unknown[] | undefined,
-  toolNames: string[] | undefined
-): DebugToolDefinition[] {
-  const active = toolNames ? new Set(toolNames) : null
+function debugToolsFromRaw(tools: unknown[] | undefined): DebugToolDefinition[] {
   const result: DebugToolDefinition[] = []
   for (const raw of tools ?? []) {
     const tool = asRecord(raw)
     if (!tool || typeof tool.name !== 'string') continue
-    if (active && !active.has(tool.name)) continue
     const annotations = asRecord(tool.annotations)
     const outputSchema = asRecord(tool.outputSchema)
     const promptGuidelines = Array.isArray(tool.promptGuidelines)
@@ -193,7 +185,6 @@ export class ConversationService {
   private readonly backend: SessionBackend
   private readonly emit: (event: ChatEvent) => void
   private readonly customTools?: unknown[]
-  private readonly toolNames?: string[]
   private readonly task: TaskRecord | null
   private sessionFile: string | null | undefined
   private readonly sessionDir?: string | null
@@ -208,7 +199,7 @@ export class ConversationService {
   private readonly model?: unknown
   private readonly modelRuntime?: unknown
   private historyClearedAt: string | null
-  private readonly debugApps: AppCatalogEntry[]
+
   private readonly onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
   private readonly internalQueue: string[] = []
   private draining = false
@@ -239,7 +230,6 @@ export class ConversationService {
     this.backend = options.backend
     this.emit = options.emit
     this.customTools = options.customTools
-    this.toolNames = options.toolNames
     this.task = options.task ?? null
     this.sessionFile = options.sessionFile
     this.sessionDir = options.sessionDir
@@ -251,7 +241,7 @@ export class ConversationService {
     this.model = options.model
     this.modelRuntime = options.modelRuntime
     this.historyClearedAt = options.historyClearedAt ?? null
-    this.debugApps = (options.debugApps ?? []).map((app) => ({ ...app }))
+
     this.onRoundSnapshot = options.onRoundSnapshot
     this.initialMessages = options.initialMessages ?? []
 
@@ -399,7 +389,6 @@ export class ConversationService {
           systemPrompt: this.systemPrompt,
           onEvent: (event) => this.handleBackendEvent(event),
           customTools: this.customTools,
-          toolNames: this.toolNames,
           sessionFile: this.sessionFile,
           sessionDir: this.sessionDir,
           persistSession: this.persistSession,
@@ -494,8 +483,7 @@ export class ConversationService {
       capturedAt: new Date().toISOString(),
       model: info?.model ?? this.state.model ?? null,
       systemPrompt: info?.systemPrompt ?? this.systemPrompt,
-      tools: info?.tools ?? debugToolsFromRaw(this.customTools, this.toolNames),
-      apps: this.debugApps.map((app) => ({ ...app }))
+      tools: info?.tools ?? debugToolsFromRaw(this.customTools)
     }
 
     try {

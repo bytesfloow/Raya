@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, type JSX } from 'react'
-import type { AppCatalogEntry } from '@shared/apps'
 import type { ChatDebugSnapshot, DebugToolDefinition } from '@shared/debug'
 import { formatStamp } from '../lib/format'
 import { humanizeIpcError } from '../lib/ipc-error'
@@ -10,7 +9,7 @@ interface SessionDebugDialogProps {
   onClose: () => void
 }
 
-type DebugTab = 'prompt' | 'tools' | 'apps'
+type DebugTab = 'prompt' | 'tools'
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -100,7 +99,13 @@ function ToolCard({ tool }: { tool: DebugToolDefinition }): JSX.Element {
           <span className="debug-tool-label">{tool.label || tool.name}</span>
           <code>{tool.name}</code>
         </div>
-        <span className="debug-tool-badge">工具</span>
+        <span className="debug-tool-badge">
+          {tool.exposure === 'deferred'
+            ? tool.active
+              ? '延迟 · 已加载'
+              : '延迟'
+            : '常驻'}
+        </span>
       </header>
       {tool.description ? <p className="debug-tool-desc">{tool.description}</p> : null}
       <h4>参数</h4>
@@ -119,31 +124,6 @@ function ToolCard({ tool }: { tool: DebugToolDefinition }): JSX.Element {
         <summary>完整 JSON 定义</summary>
         <pre data-debug-tool-schema>{JSON.stringify(tool, null, 2)}</pre>
       </details>
-    </article>
-  )
-}
-
-function AppCard({ app }: { app: AppCatalogEntry }): JSX.Element {
-  return (
-    <article className="debug-app" data-debug-app={app.id}>
-      <header className="debug-app-head">
-        <div className="debug-app-title">
-          <span className="debug-app-label">{app.name}</span>
-          <code>{app.command}</code>
-        </div>
-        <span className="debug-app-badge">{app.kind === 'builtin' ? '内置' : '自定义'}</span>
-      </header>
-      {app.description ? <p className="debug-app-desc">{app.description}</p> : null}
-      {app.usage ? (
-        <p className="debug-app-usage">
-          用法：<code>{app.usage}</code>
-        </p>
-      ) : null}
-      {app.guideFile ? (
-        <p className="debug-app-usage">
-          使用指南：<code>{app.guideFile}</code>
-        </p>
-      ) : null}
     </article>
   )
 }
@@ -225,13 +205,10 @@ export function SessionDebugDialog({
     setCopied(false)
   }, [tab])
 
-  const apps = snapshot?.apps ?? []
   const copyValue = snapshot
     ? tab === 'prompt'
       ? snapshot.systemPrompt
-      : tab === 'tools'
-        ? JSON.stringify(snapshot.tools, null, 2)
-        : JSON.stringify(apps, null, 2)
+      : JSON.stringify(snapshot.tools, null, 2)
     : ''
 
   const handleCopy = async (): Promise<void> => {
@@ -310,17 +287,7 @@ export function SessionDebugDialog({
               >
                 工具定义 <span>{snapshot.tools.length}</span>
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'apps'}
-                className={`debug-tab${tab === 'apps' ? ' active' : ''}`}
-                data-debug-tab="apps"
-                onClick={() => setTab('apps')}
-              >
-                工具包 <span>{apps.length}</span>
-              </button>
-            </div>
+              </div>
 
             <div className="debug-body" role="tabpanel">
               {tab === 'prompt' ? (
@@ -331,41 +298,27 @@ export function SessionDebugDialog({
                     <div className="debug-empty">这一轮没有系统提示词。</div>
                   )}
                 </div>
-              ) : tab === 'tools' ? (
-                snapshot.tools.length === 0 ? (
-                  <div className="debug-empty" data-debug-tools-empty>
-                    这一轮没有激活工具。
-                  </div>
-                ) : (
-                  <div className="debug-tools" data-debug-tools>
-                    {snapshot.tools.map((tool) => (
-                      <ToolCard key={tool.name} tool={tool} />
-                    ))}
-                  </div>
-                )
-              ) : apps.length === 0 ? (
-                <div className="debug-empty" data-debug-apps-empty>
-                  这一轮没有启用任何工具包。
+              ) : snapshot.tools.length === 0 ? (
+                <div className="debug-empty" data-debug-tools-empty>
+                  这一轮没有注册工具。
                 </div>
               ) : (
-                <div className="debug-apps" data-debug-apps>
-                  {apps.map((app) => (
-                    <AppCard key={app.id} app={app} />
+                <div className="debug-tools" data-debug-tools>
+                  {snapshot.tools.map((tool) => (
+                    <ToolCard key={tool.name} tool={tool} />
                   ))}
                 </div>
               )}
             </div>
 
             <footer className="debug-foot">
-              <span>只读查看，不包含密钥；内容为最后一轮实际使用的版本。</span>
+              <span>只读查看，不包含密钥；延迟工具未加载时标记为“延迟”。</span>
               <button type="button" className="ghost-btn" data-debug-copy onClick={() => void handleCopy()}>
                 {copied
                   ? '已复制'
                   : tab === 'prompt'
                     ? '复制提示词'
-                    : tab === 'tools'
-                      ? '复制工具 JSON'
-                      : '复制工具包 JSON'}
+                    : '复制工具 JSON'}
               </button>
             </footer>
           </>

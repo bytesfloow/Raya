@@ -8,7 +8,6 @@
  * - 团队之间不能互相派发；只有 Chief 可向本团队任意成员派发。
  */
 import type { ModelSettingsInput } from './model-settings'
-import type { GrantAppInput, RevokeAppInput } from './apps'
 
 export interface BotRecord {
   id: string
@@ -55,8 +54,6 @@ export type SystemActionKind =
   | 'copy_organization'
   | 'delete_organization'
   | 'model_settings'
-  | 'grant_app'
-  | 'revoke_app'
 
 export type SystemAction =
   | { kind: 'create_bot'; input: CreateBotInput }
@@ -70,8 +67,6 @@ export type SystemAction =
   | { kind: 'copy_organization'; input: CopyOrganizationInput }
   | { kind: 'delete_organization'; input: DeleteOrganizationInput }
   | { kind: 'model_settings'; input: ModelSettingsInput }
-  | { kind: 'grant_app'; input: GrantAppInput }
-  | { kind: 'revoke_app'; input: RevokeAppInput }
 
 export interface StorageInfo {
   driver: 'node:sqlite'

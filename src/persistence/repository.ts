@@ -3,7 +3,6 @@
  * 这里只有类型，没有 SQL —— 实现见 index.ts 与各 store。
  */
 import type { ChatKind, ChatMessage } from '../shared/chat'
-import type { AppRecord, AppRegistrationRecord, CreateAppInput } from '../shared/apps'
 import type {
   ArchiveRecord,
   BotRecord,
@@ -156,27 +155,6 @@ export interface OrganizationRepository {
   lastConversationPreviewMessage(conversationId: string): ChatMessage | null
   upsertConversationMessage(conversationId: string, message: ChatMessage): void
   clearConversationMessages(conversationId: string): void
-
-  /* ------------------------------- 工具包注册 ------------------------------- */
-
-  listApps(): AppRecord[]
-  getApp(appId: string): AppRecord | null
-  getAppByCommand(command: string): AppRecord | null
-  /** 内置工具包不可删除；自定义工具包可下线。 */
-  upsertApp(input: CreateAppInput): AppRecord
-  deleteApp(appId: string): void
-  /** 内置工具包目录已从安装包移除时清理登记；只处理内置工具包。 */
-  removeStaleBuiltinApp(appId: string): boolean
-  listAppRegistrations(appId?: string): AppRegistrationRecord[]
-  listEnabledAppsForBot(botId: string): AppRecord[]
-  /** 按 bot 授予发现权限；同一 bot 再次授权会恢复为 active。 */
-  grantApp(appId: string, botId: string, grantedBy?: string): AppRegistrationRecord
-  /** 取消授权；该 bot 的系统提示词目录随即不再包含这个工具包。 */
-  revokeApp(appId: string, botId: string, revokedBy?: string): AppRegistrationRecord
-  /** 一次性替换某个工具包的全部授权对象；返回新增 / 移除的 bot id。 */
-  setAppGrants(appId: string, botIds: Iterable<string>): { added: string[]; removed: string[] }
-  /** 内置工具包登记之后调用：保证系统管家始终开通它们。 */
-  syncBuiltinAppGrants(): void
 
   /* ------------------------------- 技能授权 ------------------------------- */
 

@@ -4,7 +4,7 @@
  * 目的：让它一开口就知道世界长什么样，不必每次先跑一轮查询，
  * 也减少它拿旧记忆回答「现在有哪些团队」这类问题。
  * 它是会话创建时的快照，可能过期；提示词里明确说明团队数据没有查询命令，
- * 模型提供商与模型状态可以用 `raya provider list` 核对或直接管理。
+ * 模型提供商与模型状态可以用 `raya_provider_list` 核对或直接管理。
  */
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'

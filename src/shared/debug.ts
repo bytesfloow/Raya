@@ -1,10 +1,9 @@
 /**
  * 会话调试信息。
  *
- * 快照在每轮会话开始时生成，只保留该轮实际生效的系统提示词、工具与工具包。
+ * 快照在每轮会话开始时生成，只保留该轮实际生效的系统提示词与工具定义。
  * 这里只放可结构化克隆的普通对象：不包含 SDK 类型、函数实现或密钥。
  */
-import type { AppCatalogEntry } from './apps'
 
 /** 工具的结构化定义；parameters / outputSchema 是 JSON Schema。 */
 export interface DebugToolDefinition {
@@ -13,12 +12,16 @@ export interface DebugToolDefinition {
   label: string
   description: string
   parameters: Record<string, unknown>
+  /** direct 直接声明；deferred 由 tool_search 按需加载。 */
+  exposure?: 'direct' | 'deferred'
+  /** 该轮是否已激活（deferred 工具搜索命中前为 false）。 */
+  active?: boolean
   annotations?: Record<string, unknown>
   promptGuidelines?: string[]
   outputSchema?: Record<string, unknown>
 }
 
-/** 一个会话最后一轮实际使用的系统提示词与激活工具。 */
+/** 一个会话最后一轮实际使用的系统提示词与工具。 */
 export interface ChatDebugSnapshot {
   conversationId: string
   /** 快照生成时间（ISO 8601）。 */
@@ -27,11 +30,6 @@ export interface ChatDebugSnapshot {
   model: string | null
   /** 该轮实际生效的完整系统提示词。 */
   systemPrompt: string
-  /** 该轮实际声明给模型的工具；只包含激活工具。 */
+  /** 当前注册的工具；active 标记是否已声明给模型。 */
   tools: DebugToolDefinition[]
-  /**
-   * 该轮当前 agent 已启用的工具包；与系统提示词里的工具包目录一致。
-   * 早期快照没有这个字段；读取方可以回退到当前 bot 的工具包目录。
-   */
-  apps?: AppCatalogEntry[]
 }

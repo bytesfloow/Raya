@@ -2,14 +2,15 @@
  * 按角色装配常驻工具：电脑工具 + shell + 角色专属工具。
  *
  * 职责边界：
- * - 所有角色都能用 shell：工具包就是普通 CLI 程序，按命令名直接调用；
- * - 系统管家是单体：只管文件与命令，系统级操作走 `raya` CLI，不派发任务；
+ * - 所有角色都能用 shell；shell 只负责执行 PowerShell 命令；
+ * - 系统管家是单体：只管文件、命令与系统管理工具，不派发任务；
  * - 团队 Chief 派发任务、收口汇报；worker 汇报与查看自己的任务；
-
+ * - 系统管理 / 保险库工具由 createSystemTools 按角色装配，写操作默认延迟加载。
  */
 import { createComputerTools } from './tools'
 import { createShellTool } from './shell'
 import { createTaskTools } from '../agent-tools/tasks'
+import { createSystemTools } from '../system-tools'
 import type { AgentRole, AgentIdentity, AgentServices, TaskGateway } from '../agent-tools/support'
 import { vaultClient } from '../vault/client'
 import { wrapToolsWithVaultRedaction } from '../vault/redaction'
@@ -20,8 +21,6 @@ export interface RayaToolsetOptions {
   access: 'readwrite' | 'readonly'
   services: AgentServices
   identity: AgentIdentity
-  /** 当前 bot 是否被授权发现 `vault` 工具包；只影响提示，不构成调用隔离。 */
-  vaultToolkit: boolean
 }
 
 function requireTaskGateway(services: AgentServices): TaskGateway {
@@ -31,55 +30,43 @@ function requireTaskGateway(services: AgentServices): TaskGateway {
   return services.tasks
 }
 
-function createShell(
-  services: AgentServices,
-  workspaceDir: string,
-  identity: AgentIdentity,
-  vaultToolkit: boolean
-): unknown {
-  if (!services.appBinDir) {
-    throw new Error('装配 shell 工具需要工具包命令目录；当前运行时没有注入。')
-  }
+function createShell(workspaceDir: string, identity: AgentIdentity): unknown {
   return createShellTool({
     workspaceDir,
-    binDir: services.appBinDir,
-    beforeRun: services.syncApps,
-    // RPC 管道按会话身份注入；方法级权限由运行时校验（provider.list 只给系统管家，
-    // vault.request 只给系统管家 / Chief，vault.list 允许所有角色）。
-    rpcPipe: services.rpcPipe,
-    rpcToken: services.rpcTokenFor?.(identity),
-    vaultToolkit,
-    vaultRequestAllowed: identity.role === 'system' || identity.role === 'chief',
+    // 保险库引用按身份由主进程校验后注入环境变量。
     vaultResolve: (names) => vaultClient.resolve(identity, names)
   })
 }
 
 export async function createToolsForRole(options: RayaToolsetOptions): Promise<unknown[]> {
-  const { role, workspaceDir, access, services, identity, vaultToolkit } = options
+  const { role, workspaceDir, access, services, identity } = options
   const computerTools = createComputerTools({
     workspaceDir,
     access,
     protectedPaths: services.protectedPaths,
     readOnlyPaths: services.readOnlyPaths
   })
-  const shell = createShell(services, workspaceDir, identity, vaultToolkit)
+  const shell = createShell(workspaceDir, identity)
+  const systemTools = createSystemTools({ identity, services })
   let tools: unknown[] = []
   switch (role) {
     case 'system':
-      tools = [...computerTools, shell]
+      tools = [...computerTools, shell, ...systemTools]
       break
     case 'chief':
       tools = [
         ...computerTools,
         shell,
-        ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
+        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
+        ...systemTools
       ]
       break
     case 'worker':
       tools = [
         ...computerTools,
         shell,
-        ...createTaskTools({ identity, gateway: requireTaskGateway(services) })
+        ...createTaskTools({ identity, gateway: requireTaskGateway(services) }),
+        ...systemTools
       ]
       break
   }

@@ -1046,7 +1046,7 @@ export function ChatPanel({
 
   const headerTitle = subjectName
   const headerSub = isMain
-    ? '系统管理，用对话查询工具包、模型与团队'
+    ? '系统管理，用对话查询模型、保险库与团队'
     : `${organizationName ?? '团队'}的对话入口`
 
   const composerPlaceholder = isReadOnly
@@ -1061,7 +1061,7 @@ export function ChatPanel({
 
   const emptyTitle = isMain ? '和系统管家开始工作' : '和 Chief 开始工作'
   const emptyBody = isMain
-    ? '用对话查询并管理模型、工具包与团队信息；需要密钥时会弹出填写卡片。'
+    ? '用对话查询并管理模型、保险库与团队信息；需要密钥时会弹出填写卡片。'
     : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
 
   return (

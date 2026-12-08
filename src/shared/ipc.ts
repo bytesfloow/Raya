@@ -22,7 +22,6 @@ import type {
   ModelSettingsOperation,
   ModelSettingsView
 } from './model-settings'
-import type { AppAdminView, AppGrantsResult } from './apps'
 import type {
   SkillDetail,
   SkillVisibilityResult,
@@ -76,9 +75,6 @@ export const IPC_CHANNELS = {
   settingsGetModel: 'settings:get-model',
   settingsApplyOperation: 'settings:apply-operation',
   settingsCheckBlock: 'settings:check-block',
-  appsList: 'apps:list',
-  appsDelete: 'apps:delete',
-  appsSetGrants: 'apps:set-grants',
   skillsList: 'skills:list',
   skillsDetail: 'skills:detail',
   skillsPickUpload: 'skills:pick-upload',
@@ -185,14 +181,6 @@ export interface RayaApi {
       providerId: string,
       modelId?: string
     ) => Promise<ModelBlockInfo | null>
-  }
-  apps: {
-    /** 设置页工具包列表：内置工具包 + 已登记自定义工具包。 */
-    list: () => Promise<AppAdminView[]>
-    /** 删除自定义工具包；内置工具包在服务层拒绝。 */
-    delete: (appId: string) => Promise<AppAdminView[]>
-    /** 一次性替换工具包的授权对象；返回最新列表与受影响 bot。 */
-    setGrants: (appId: string, botIds: string[]) => Promise<AppGrantsResult>
   }
   skills: {
     list: () => Promise<SkillListResult>

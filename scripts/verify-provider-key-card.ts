@@ -13,9 +13,8 @@
  *     --format=esm --outfile=tmp/verify-provider-key-card/run.mjs
  *   node tmp/verify-provider-key-card/run.mjs
  */
-import { randomUUID } from 'node:crypto'
 import type { ChatProviderKeyRequestPart } from '../src/shared/chat.ts'
-import { signRpcIdentity } from '../src/runtime/rpc/auth.ts'
+import type { AgentIdentity } from '../src/runtime/agent-tools/support.ts'
 import {
   ProviderKeyRequestBroker,
   type ProviderKeyCardHost
@@ -34,31 +33,24 @@ function record(name: string, ok: boolean, detail?: unknown): void {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}: ${JSON.stringify(detail ?? '')}`)
 }
 
-const secret = randomUUID()
-const systemToken = signRpcIdentity(
-  {
-    botId: 'main-bot',
-    botName: '系统管家',
-    role: 'system',
-    organizationId: null,
-    conversationId: 'main',
-    taskId: null,
-    dispatcherKind: null
-  },
-  secret
-)
-const workerToken = signRpcIdentity(
-  {
-    botId: 'worker-1',
-    botName: '执行者',
-    role: 'worker',
-    organizationId: 'org-1',
-    conversationId: 'task:task-1',
-    taskId: 'task-1',
-    dispatcherKind: 'bot'
-  },
-  secret
-)
+const systemIdentity: AgentIdentity = {
+  botId: 'main-bot',
+  botName: '系统管家',
+  role: 'system',
+  organizationId: null,
+  conversationId: 'main',
+  taskId: null,
+  dispatcherKind: null
+}
+const workerIdentity: AgentIdentity = {
+  botId: 'worker-1',
+  botName: '执行者',
+  role: 'worker',
+  organizationId: 'org-1',
+  conversationId: 'task:task-1',
+  taskId: 'task-1',
+  dispatcherKind: 'bot'
+}
 
 class Host implements ProviderKeyCardHost {
   readonly parts = new Map<string, ChatProviderKeyRequestPart>()
@@ -109,11 +101,11 @@ async function tick(): Promise<void> {
 
 async function testSubmit(): Promise<void> {
   const host = new Host()
-  const broker = new ProviderKeyRequestBroker(secret)
+  const broker = new ProviderKeyRequestBroker()
   broker.attachHost(host)
   let received = ''
   const pending = track(
-    broker.request(systemToken, baseParams(async (value) => {
+    broker.request(systemIdentity, baseParams(async (value) => {
       received = value
     }))
   )
@@ -142,9 +134,9 @@ async function testSubmit(): Promise<void> {
 
 async function testCancel(): Promise<void> {
   const host = new Host()
-  const broker = new ProviderKeyRequestBroker(secret)
+  const broker = new ProviderKeyRequestBroker()
   broker.attachHost(host)
-  const pending = track(broker.request(systemToken, baseParams(async () => undefined)))
+  const pending = track(broker.request(systemIdentity, baseParams(async () => undefined)))
   await tick()
   const requestId = host.list()[0].request.requestId
   const result = broker.cancel({ requestId, conversationId: 'main' })
@@ -161,9 +153,9 @@ async function testCancel(): Promise<void> {
 
 async function testTimeout(): Promise<void> {
   const host = new Host()
-  const broker = new ProviderKeyRequestBroker(secret, 30)
+  const broker = new ProviderKeyRequestBroker(30)
   broker.attachHost(host)
-  const pending = track(broker.request(systemToken, baseParams(async () => undefined)))
+  const pending = track(broker.request(systemIdentity, baseParams(async () => undefined)))
   await new Promise((resolve) => setTimeout(resolve, 60))
   record(
     'broker-timeout-expires-card',
@@ -176,21 +168,21 @@ async function testTimeout(): Promise<void> {
 
 async function testRoleAndConflict(): Promise<void> {
   const host = new Host()
-  const broker = new ProviderKeyRequestBroker(secret)
+  const broker = new ProviderKeyRequestBroker()
   broker.attachHost(host)
   let workerError: { code?: string } | null = null
   try {
-    await broker.request(workerToken, baseParams(async () => undefined))
+    await broker.request(workerIdentity, baseParams(async () => undefined))
   } catch (error) {
     workerError = error as { code?: string }
   }
   record('broker-worker-denied', workerError?.code === 'forbidden', workerError)
 
-  const first = track(broker.request(systemToken, baseParams(async () => undefined)))
+  const first = track(broker.request(systemIdentity, baseParams(async () => undefined)))
   await tick()
   let conflict: { code?: string } | null = null
   try {
-    await broker.request(systemToken, baseParams(async () => undefined))
+    await broker.request(systemIdentity, baseParams(async () => undefined))
   } catch (error) {
     conflict = error as { code?: string }
   }
@@ -206,12 +198,12 @@ async function testRoleAndConflict(): Promise<void> {
 
 async function testRetryAfterFailure(): Promise<void> {
   const host = new Host()
-  const broker = new ProviderKeyRequestBroker(secret)
+  const broker = new ProviderKeyRequestBroker()
   broker.attachHost(host)
   let attempts = 0
   const pending = track(
     broker.request(
-      systemToken,
+      systemIdentity,
       baseParams(async () => {
         attempts += 1
         if (attempts === 1) throw new Error('供应商状态已变化，请重试。')
@@ -252,9 +244,9 @@ async function testRetryAfterFailure(): Promise<void> {
 
 async function testWrongConversation(): Promise<void> {
   const host = new Host()
-  const broker = new ProviderKeyRequestBroker(secret)
+  const broker = new ProviderKeyRequestBroker()
   broker.attachHost(host)
-  const pending = track(broker.request(systemToken, baseParams(async () => undefined)))
+  const pending = track(broker.request(systemIdentity, baseParams(async () => undefined)))
   await tick()
   const requestId = host.list()[0].request.requestId
   const result = await broker.submit({
@@ -280,11 +272,11 @@ async function testWrongConversation(): Promise<void> {
 
 async function testAbort(): Promise<void> {
   const host = new Host()
-  const broker = new ProviderKeyRequestBroker(secret)
+  const broker = new ProviderKeyRequestBroker()
   broker.attachHost(host)
   const controller = new AbortController()
   const pending = track(
-    broker.request(systemToken, baseParams(async () => undefined), controller.signal)
+    broker.request(systemIdentity, baseParams(async () => undefined), controller.signal)
   )
   await tick()
   controller.abort()

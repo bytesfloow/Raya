@@ -125,20 +125,6 @@ const api: RayaApi = {
         import('../shared/model-settings').ModelBlockInfo | null
       >
   },
-  apps: {
-    list: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.appsList) as Promise<
-        import('../shared/apps').AppAdminView[]
-      >,
-    delete: (appId) =>
-      ipcRenderer.invoke(IPC_CHANNELS.appsDelete, appId) as Promise<
-        import('../shared/apps').AppAdminView[]
-      >,
-    setGrants: (appId, botIds) =>
-      ipcRenderer.invoke(IPC_CHANNELS.appsSetGrants, appId, botIds) as Promise<
-        import('../shared/apps').AppGrantsResult
-      >
-  },
   skills: {
     list: () =>
       ipcRenderer.invoke(IPC_CHANNELS.skillsList) as Promise<

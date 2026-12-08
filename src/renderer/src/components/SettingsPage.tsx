@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
-import type { AppAdminView, AppGrantView } from '@shared/apps'
 import type { ModelBlockInfo, ModelSettingsOperation } from '@shared/model-settings'
 import type { ModelCatalogView, ModelSettingsView } from '@shared/model-settings'
 import type { OrganizationSnapshot } from '@shared/organization'
@@ -8,19 +7,13 @@ import { decodeModelRef, encodeModelRef, type KeyDraft } from '../lib/model-sett
 import { SkillsSettings } from './SkillsSettings'
 import { VaultSettings } from './VaultSettings'
 
-type Category = 'general' | 'providers' | 'models' | 'vault' | 'apps' | 'skills'
+type Category = 'general' | 'providers' | 'models' | 'vault' | 'skills'
 type ProviderView = 'empty' | 'list' | 'add' | 'edit'
 
 interface AddForm {
   providerId: string
   keyText: string
   preselected: string[]
-}
-
-interface AppGrantGroup {
-  key: string
-  label: string
-  bots: Array<{ id: string; name: string; isChief: boolean }>
 }
 
 interface SettingsPageProps {
@@ -60,46 +53,12 @@ function summaryOf(names: string[]): string {
   return `已预选 ${names.length} 个模型：${names.slice(0, 2).join('、')} 等`
 }
 
-/** 设置页 IPC 错误统一去掉 Electron 包装，只留下可读原因。 */
-function ipcErrorText(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error)
-  return raw
-    .replace(/^Error invoking remote method '[^']+':\s*/i, '')
-    .replace(/^Error:\s*/i, '')
-    .trim()
-}
-
-/** 自定义工具包的中性缩写头像：中文取首字，英文取前两个字母。 */
-function appInitials(name: string): string {
-  const trimmed = name.trim()
-  if (!trimmed) return 'AP'
-  const words = trimmed.match(/[A-Za-z0-9]+/g)
-  if (words?.length) {
-    return words
-      .map((word) => word[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase()
-  }
-  return Array.from(trimmed)[0] ?? 'AP'
-}
-
 /**
  * 阻断文案里「系统 bot」由运行时空格拼接（如「系统管家 正在用它作为覆盖」），
  * 团队 bot 则是直接拼接（「团队」的开发正在用它作为覆盖）。展示前统一成不留空格的形式。
  */
 function displayBlockText(text: string): string {
   return text.replace(/([^\s，、。])\s+(正在用它作为覆盖|覆盖为|正在使用)/g, '$1$2')
-}
-
-/** 删除确认里的开通对象说明：团队名 + bot 名，不包含任何密钥。 */
-function grantSummary(grants: AppGrantView[]): string {
-  if (!grants.length) return '当前没有已授权的 bot，这个工具包仍会从系统中移除。'
-  const parts = grants.map(
-    (grant) => `「${grant.organizationName ?? '未分配'}」的${grant.botName}`
-  )
-  if (parts.length === 1) return `当前已授权给${parts[0]}。`
-  return `当前已授权给${parts.slice(0, -1).join('、')}、以及${parts[parts.length - 1]}。`
 }
 
 export function SettingsPage({
@@ -129,17 +88,6 @@ export function SettingsPage({
   const [removeKeyId, setRemoveKeyId] = useState<string | null>(null)
   const [keyNotice, setKeyNotice] = useState<string | null>(null)
   const keyNoticeRef = useRef<string | null>(null)
-  const [apps, setApps] = useState<AppAdminView[] | null>(null)
-  const [appsError, setAppsError] = useState<string | null>(null)
-  const [appsNotice, setAppsNotice] = useState<string | null>(null)
-  const [appsLoading, setAppsLoading] = useState(false)
-  const [deleteAppTarget, setDeleteAppTarget] = useState<AppAdminView | null>(null)
-  const [deleteAppBusy, setDeleteAppBusy] = useState(false)
-  const [deleteAppError, setDeleteAppError] = useState<string | null>(null)
-  const [grantTarget, setGrantTarget] = useState<AppAdminView | null>(null)
-  const [grantDraft, setGrantDraft] = useState<Set<string>>(new Set())
-  const [grantBusy, setGrantBusy] = useState(false)
-  const [grantError, setGrantError] = useState<string | null>(null)
   const initialized = useRef(false)
 
   useEffect(() => {
@@ -147,33 +95,6 @@ export function SettingsPage({
     initialized.current = true
     setProviderView(settings.boundProviders.length ? 'list' : 'empty')
   }, [settings])
-
-  useEffect(() => {
-    if (category !== 'apps') return
-    const api = window.raya?.apps
-    if (!api) {
-      setAppsError('未检测到工具包列表接口，无法读取工具包。')
-      return
-    }
-    let active = true
-    setAppsLoading(true)
-    setAppsError(null)
-    void api
-      .list()
-      .then((list) => {
-        if (active) setApps(list)
-      })
-      .catch((error: unknown) => {
-        if (!active) return
-        setAppsError(ipcErrorText(error))
-      })
-      .finally(() => {
-        if (active) setAppsLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [category])
 
   const bound = settings?.boundProviders ?? []
   const allProviders = catalog?.providers ?? []
@@ -215,42 +136,6 @@ export function SettingsPage({
     return list
   }, [snapshot])
 
-  // 工具包授权必须包含「未分配」bot；模型页的 groups 只用于模型覆盖，不复用。
-  const appGrantGroups = useMemo<AppGrantGroup[]>(() => {
-    const list: AppGrantGroup[] = []
-    if (snapshot?.mainBot) {
-      list.push({
-        key: 'system',
-        label: '系统',
-        bots: [{ id: snapshot.mainBot.id, name: snapshot.mainBot.name, isChief: false }]
-      })
-    }
-    if (snapshot?.unassignedBots?.length) {
-      list.push({
-        key: 'unassigned',
-        label: '未分配',
-        bots: snapshot.unassignedBots.map((bot) => ({
-          id: bot.id,
-          name: bot.name,
-          isChief: bot.isChief
-        }))
-      })
-    }
-    for (const org of snapshot?.organizations ?? []) {
-      if (org.isSystem) continue
-      list.push({
-        key: org.id,
-        label: org.name,
-        bots: org.bots.map((bot) => ({
-          id: bot.id,
-          name: bot.name,
-          isChief: bot.isChief
-        }))
-      })
-    }
-    return list
-  }, [snapshot])
-
   // Esc 与「关闭设置」走同一条路径：先关当前确认框，再让输入框失焦，最后才离开设置。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -273,22 +158,6 @@ export function SettingsPage({
         event.preventDefault()
         event.stopImmediatePropagation()
         setRemoveKeyId(null)
-        return
-      }
-      if (grantTarget) {
-        if (grantBusy) return
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        setGrantTarget(null)
-        setGrantError(null)
-        return
-      }
-      if (deleteAppTarget) {
-        if (deleteAppBusy) return
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        setDeleteAppTarget(null)
-        setDeleteAppError(null)
         return
       }
       if (keyLeaveOpen) {
@@ -317,10 +186,6 @@ export function SettingsPage({
     blocked,
     removeTarget,
     removeKeyTarget,
-    deleteAppTarget,
-    deleteAppBusy,
-    grantTarget,
-    grantBusy,
     busy,
     keyLeaveOpen,
     onCancelKeyLeave,
@@ -362,9 +227,6 @@ export function SettingsPage({
   const switchCategory = (next: Category): void => {
     setCategory(next)
     setBlocked(null)
-    setAppsNotice(null)
-    setGrantTarget(null)
-    setGrantError(null)
     if (next === 'providers' && !bound.length && providerView === 'add') setProviderView('empty')
   }
 
@@ -463,83 +325,6 @@ export function SettingsPage({
     }
   }
 
-  const confirmDeleteApp = async (): Promise<void> => {
-    const target = deleteAppTarget
-    if (!target || deleteAppBusy) return
-    const api = window.raya?.apps
-    if (!api) {
-      setDeleteAppError('未检测到工具包列表接口，无法删除工具包。')
-      return
-    }
-    setDeleteAppBusy(true)
-    setDeleteAppError(null)
-    try {
-      const next = await api.delete(target.id)
-      setApps(next)
-      setAppsNotice(`已删除工具包「${target.name}」，相关授权已清除。`)
-      setDeleteAppTarget(null)
-    } catch (error) {
-      setDeleteAppError(ipcErrorText(error))
-    } finally {
-      setDeleteAppBusy(false)
-    }
-  }
-
-  const openAppGrants = (app: AppAdminView): void => {
-    setGrantTarget(app)
-    setGrantDraft(new Set(app.activeGrants.map((grant) => grant.botId)))
-    setGrantError(null)
-    setAppsNotice(null)
-  }
-
-  const toggleAppGrantBot = (botId: string): void => {
-    setGrantDraft((current) => {
-      const next = new Set(current)
-      if (next.has(botId)) next.delete(botId)
-      else next.add(botId)
-      return next
-    })
-  }
-
-  const toggleAppGrantGroup = (group: AppGrantGroup): void => {
-    setGrantDraft((current) => {
-      const next = new Set(current)
-      const allChecked = group.bots.every((bot) => next.has(bot.id))
-      for (const bot of group.bots) {
-        if (allChecked) next.delete(bot.id)
-        else next.add(bot.id)
-      }
-      return next
-    })
-  }
-
-  const saveAppGrants = async (): Promise<void> => {
-    const target = grantTarget
-    if (!target || grantBusy) return
-    const api = window.raya?.apps
-    if (!api) {
-      setGrantError('未检测到工具包接口，无法保存授权对象。')
-      return
-    }
-    setGrantBusy(true)
-    setGrantError(null)
-    setAppsNotice(null)
-    try {
-      const result = await api.setGrants(target.id, Array.from(grantDraft))
-      setApps(result.apps)
-      setGrantTarget(null)
-      setAppsNotice(
-        result.affectedBotIds.length > 0
-          ? `已更新「${target.name}」的授权对象，受影响会话已重建。`
-          : `「${target.name}」的授权对象没有变化。`
-      )
-    } catch (error) {
-      setGrantError(ipcErrorText(error))
-    } finally {
-      setGrantBusy(false)
-    }
-  }
-
   const setDefault = async (value: string): Promise<void> => {
     const ref = decodeModelRef(value)
     if (!ref || busy) return
@@ -559,19 +344,13 @@ export function SettingsPage({
         ? 'vault'
         : category === 'skills'
           ? 'skills'
-          : category === 'apps'
-            ? 'apps'
-            : !modelReady
-              ? 'loading'
-              : category === 'models'
-                ? candidates.some((item) => item.available)
-                  ? 'models'
-                  : 'models-empty'
-                : `providers-${providerView}`
-
-  // 内置系统命令也是已安装的工具包：展示、不可删除。
-  const builtinApps = apps?.filter((app) => app.kind === 'builtin') ?? []
-  const customApps = apps?.filter((app) => app.kind !== 'builtin') ?? []
+          : !modelReady
+            ? 'loading'
+            : category === 'models'
+              ? candidates.some((item) => item.available)
+                ? 'models'
+                : 'models-empty'
+              : `providers-${providerView}`
 
   return (
     <div className="settings-page" data-settings-page>
@@ -611,15 +390,6 @@ export function SettingsPage({
           onClick={() => switchCategory('vault')}
         >
           保险库
-        </button>
-        <button
-          type="button"
-          className={`settings-cat${category === 'apps' ? ' active' : ''}`}
-          aria-current={category === 'apps' ? 'page' : undefined}
-          data-settings-cat="apps"
-          onClick={() => switchCategory('apps')}
-        >
-          工具包
         </button>
         <button
           type="button"
@@ -979,139 +749,6 @@ export function SettingsPage({
             </section>
           ) : null}
 
-          {baseView === 'apps' ? (
-            <section className="settings-view" data-settings-view="apps">
-              <div className="settings-inner">
-                <h2>工具包</h2>
-                <p className="settings-lead">
-                  这里列出已经装到系统里的工具包，系统内置的工具包不可删除。要新增工具包，请和系统管家对话，让它把命令程序写进工具包目录；出现合法清单后会自动出现在这里。自定义工具包默认不对任何 bot 开放，点「授权对象」勾选后才能被对应 bot 发现；内置的 vault 工具包也可以在这里调整授权对象。
-                </p>
-                {appsError ? (
-                  <p className="settings-error" role="status" data-apps-error>
-                    {appsError}
-                  </p>
-                ) : null}
-                {appsNotice ? (
-                  <p className="settings-hint" role="status" data-apps-notice>
-                    {appsNotice}
-                  </p>
-                ) : null}
-                {appsLoading && !apps ? (
-                  <p className="settings-hint" data-apps-loading>
-                    正在读取工具包…
-                  </p>
-                ) : null}
-                {!appsLoading && apps && apps.length === 0 ? (
-                  <p className="settings-hint" data-apps-empty>
-                    还没有安装任何工具包。
-                  </p>
-                ) : null}
-                <div className="app-list" data-apps-list>
-                  {builtinApps.map((app) => (
-                    <div
-                      className="app-row"
-                      key={app.id}
-                      data-app-row={app.id}
-                      data-app-kind="builtin"
-                      data-app-name={app.command}
-                    >
-                      <span className="avatar" aria-hidden="true">
-                        {appInitials(app.command)}
-                      </span>
-                      <span className="ainfo">
-                        <span className="aname">
-                          <span className="name">{app.command}</span>
-                          <span className="app-badge" data-app-badge>
-                            系统内置
-                          </span>
-                        </span>
-                        {app.description?.trim() ? (
-                          <span
-                            className="adesc"
-                            data-app-description
-                            title={app.description.trim()}
-                          >
-                            {app.description.trim()}
-                          </span>
-                        ) : null}
-                        <span className="ameta">
-                          {app.canEditGrants
-                            ? `${app.name} · 系统内置，可授权给指定 bot`
-                            : `${app.name} · 系统内置，始终对系统管家可用，无法删除`}
-                        </span>
-                      </span>
-                      {app.canEditGrants ? (
-                        <div className="app-row-actions">
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            data-app-grants={app.id}
-                            onClick={() => openAppGrants(app)}
-                          >
-                            授权对象
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  ))}
-                  {customApps.map((app) => (
-                    <div
-                      className="app-row"
-                      key={app.id}
-                      data-app-row={app.id}
-                      data-app-kind="custom"
-                      data-app-name={app.name}
-                    >
-                      <span className="avatar" aria-hidden="true">
-                        {appInitials(app.name)}
-                      </span>
-                      <span className="ainfo">
-                        <span className="aname">
-                          <span className="name">{app.name}</span>
-                        </span>
-                        {app.description?.trim() ? (
-                          <span
-                            className="adesc"
-                            data-app-description
-                            title={app.description.trim()}
-                          >
-                            {app.description.trim()}
-                          </span>
-                        ) : null}
-                        <span className="ameta">
-                          {app.activeGrantCount > 0
-                            ? `自定义 · 已授权给 ${app.activeGrantCount} 个 bot`
-                            : '自定义 · 尚未授权给任何 bot'}
-                        </span>
-                      </span>
-                      <div className="app-row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          data-app-grants={app.id}
-                          onClick={() => openAppGrants(app)}
-                        >
-                          授权对象
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-text-danger"
-                          data-app-delete={app.id}
-                          onClick={() => {
-                            setDeleteAppError(null)
-                            setDeleteAppTarget(app)
-                          }}
-                        >
-                          删除
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </section>
-          ) : null}
-
           {baseView === 'models' ? (
             <section className="settings-view" data-settings-view="models">
               <div className="settings-inner">
@@ -1322,139 +959,7 @@ export function SettingsPage({
         </div>
       ) : null}
 
-      {grantTarget ? (
-        <div className="compose-backdrop" data-settings-backdrop>
-          <section
-            className="compose-sheet confirm-sheet settings-confirm skill-visibility-sheet"
-            role="dialog"
-            aria-modal="true"
-            data-app-grants-modal
-          >
-            <h2>设置「{grantTarget.name}」的授权对象</h2>
-            <p className="lead">
-              勾选后，工具包的命令名、简介和用法会出现在对应 bot 的系统提示词里；未勾选的 bot 不会自动看到它。
-            </p>
-            <p className="settings-hint">
-              授权只决定发现范围，不改变命令入口在 shell 中的可执行范围。
-            </p>
-            {grantError ? (
-              <p className="settings-error" role="status" data-app-grants-error>
-                {grantError}
-              </p>
-            ) : null}
-            <div className="skill-visibility-groups">
-              {appGrantGroups.length === 0 ? (
-                <p className="settings-hint">还没有可授权的 bot。</p>
-              ) : null}
-              {appGrantGroups.map((group) => {
-                const allChecked =
-                  group.bots.length > 0 &&
-                  group.bots.every((bot) => grantDraft.has(bot.id))
-                return (
-                  <div className="skill-visibility-group" key={group.key}>
-                    <div className="skill-visibility-head">
-                      <span>{group.label}</span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        data-app-grants-group={group.key}
-                        onClick={() => toggleAppGrantGroup(group)}
-                      >
-                        {allChecked ? '取消本组' : '全选本组'}
-                      </button>
-                    </div>
-                    <div className="skill-visibility-members">
-                      {group.bots.map((bot) => (
-                        <label className="check-row" key={bot.id}>
-                          <input
-                            type="checkbox"
-                            data-app-grants-bot={bot.id}
-                            checked={grantDraft.has(bot.id)}
-                            onChange={() => toggleAppGrantBot(bot.id)}
-                          />
-                          <span>
-                            {bot.isChief ? 'Chief · ' : ''}
-                            {bot.name}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-            <div className="compose-actions">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                data-app-grants-cancel
-                disabled={grantBusy}
-                onClick={() => {
-                  setGrantTarget(null)
-                  setGrantError(null)
-                }}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-app-grants-save
-                disabled={grantBusy}
-                onClick={() => void saveAppGrants()}
-              >
-                {grantBusy ? '保存中…' : '保存授权对象'}
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
-
-      {deleteAppTarget ? (
-        <div className="compose-backdrop" data-settings-backdrop>
-          <section
-            className="compose-sheet confirm-sheet settings-confirm app-delete-confirm"
-            role="dialog"
-            aria-modal="true"
-            data-app-delete-confirm
-          >
-            <h2>删除「{deleteAppTarget.name}」？</h2>
-            <p className="lead">
-              删除后，这个工具包将从系统中移除，并取消它现有的全部授权。
-              {grantSummary(deleteAppTarget.activeGrants)}此操作无法恢复。
-            </p>
-            {deleteAppError ? (
-              <p className="settings-error" role="status" data-app-delete-error>
-                {deleteAppError}
-              </p>
-            ) : null}
-            <div className="compose-actions">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                data-app-delete-cancel
-                disabled={deleteAppBusy}
-                onClick={() => {
-                  setDeleteAppTarget(null)
-                  setDeleteAppError(null)
-                }}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                data-app-delete-ok
-                disabled={deleteAppBusy}
-                onClick={() => void confirmDeleteApp()}
-              >
-                删除
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
-    </div>
+      </div>
   )
 }
 

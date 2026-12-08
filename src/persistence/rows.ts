@@ -1,4 +1,3 @@
-import type { AppRecord, AppRegistrationRecord } from '../shared/apps'
 import type { ChatKind, ChatMessage } from '../shared/chat'
 import type {
   ArchiveRecord,
@@ -100,29 +99,6 @@ export interface ConversationRow {
   updated_at: string
 }
 
-export interface AppRow {
-  id: string
-  command: string
-  name: string
-  description: string
-  kind: AppRecord['kind']
-  status: AppRecord['status']
-  entry: string
-  version: string
-  created_at: string
-  updated_at: string
-}
-
-export interface AppRegistrationRow {
-  app_id: string
-  bot_id: string
-  status: AppRegistrationRecord['status']
-  granted_at: string
-  granted_by: string
-  revoked_at: string | null
-  revoked_by: string | null
-}
-
 export interface ConversationRecord {
   id: string
   kind: ChatKind
@@ -207,33 +183,6 @@ export function rowToArchive(row: ArchiveRow): ArchiveRecord {
     archivedByUserId: row.archived_by_user === 1,
     archivedByBotId: row.archived_by_bot_id,
     createdAt: row.created_at
-  }
-}
-
-export function rowToApp(row: AppRow): AppRecord {
-  return {
-    id: row.id,
-    command: row.command,
-    name: row.name,
-    description: row.description,
-    kind: row.kind,
-    status: row.status,
-    entry: row.entry,
-    version: row.version,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
-  }
-}
-
-export function rowToAppRegistration(row: AppRegistrationRow): AppRegistrationRecord {
-  return {
-    appId: row.app_id,
-    botId: row.bot_id,
-    status: row.status,
-    grantedAt: row.granted_at,
-    grantedBy: row.granted_by,
-    revokedAt: row.revoked_at,
-    revokedBy: row.revoked_by
   }
 }
 

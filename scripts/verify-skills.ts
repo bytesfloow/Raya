@@ -255,8 +255,8 @@ async function main(): Promise<void> {
     updatedAt: '',
     bots: [chiefBot, workerBot]
   }
-  const chiefPrompt = buildChiefSystemPrompt(orgView, chiefBot, [], [], forBotA)
-  const mainPrompt = buildMainBotSystemPrompt([], undefined, forBotA)
+  const chiefPrompt = buildChiefSystemPrompt(orgView, chiefBot, [], forBotA)
+  const mainPrompt = buildMainBotSystemPrompt(undefined, forBotA)
   ok(
     'Chief 提示词注入已设为可见技能',
     chiefPrompt.includes('meeting-notes') && chiefPrompt.includes(forBotA[0].filePath)
@@ -264,7 +264,7 @@ async function main(): Promise<void> {
   ok('系统管家提示词注入已设为可见技能', mainPrompt.includes('meeting-notes'))
   ok(
     '系统管家没有可用技能时明确提示',
-    buildMainBotSystemPrompt([]).includes('你当前没有可用的技能')
+    buildMainBotSystemPrompt(undefined, []).includes('你当前没有可用的技能')
   )
 
   const preview = await service.inspectUpload(join(UPLOAD_ROOT, 'meeting-notes'))

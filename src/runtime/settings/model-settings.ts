@@ -1057,7 +1057,7 @@ export class ModelSettingsService {
   resolveProvider(ref: string): ModelCatalogProvider {
     const text = (ref ?? '').trim()
     if (!text) {
-      throw new ModelSettingsCommandError('usage', '请提供供应商标识或名称。', '例如 raya provider show deepseek。')
+      throw new ModelSettingsCommandError('usage', '请提供供应商标识或名称。', '例如调用 raya_provider_show，provider 传 "deepseek"。')
     }
     const catalog = this.getCatalog().providers
     const byId = catalog.find((provider) => provider.id === text)
@@ -1095,7 +1095,7 @@ export class ModelSettingsService {
     throw new ModelSettingsCommandError(
       'not_found',
       `找不到供应商「${text}」。`,
-      ids.length > 0 ? `可用供应商：${ids.join('、')}。用 raya provider list 查看全部。` : '用 raya provider list 查看可用供应商。'
+      ids.length > 0 ? `可用供应商：${ids.join('、')}。用 raya_provider_list 查看全部。` : '用 raya_provider_list 查看可用供应商。'
     )
   }
 
@@ -1106,7 +1106,7 @@ export class ModelSettingsService {
       throw new ModelSettingsCommandError(
         'not_found',
         `找不到供应商「${providerId}」。`,
-        '用 raya provider list 查看可用供应商。'
+        '用 raya_provider_list 查看可用供应商。'
       )
     }
     const text = (ref ?? '').trim()
@@ -1114,7 +1114,7 @@ export class ModelSettingsService {
       throw new ModelSettingsCommandError(
         'usage',
         '请提供模型 id 或名称。',
-        `先用 raya provider models ${provider.id} 查看可用模型。`
+        `先用 raya_provider_models 查看可用模型。`
       )
     }
     const byId = provider.models.find((model) => model.id === text)
@@ -1137,7 +1137,7 @@ export class ModelSettingsService {
     throw new ModelSettingsCommandError(
       'not_found',
       `「${provider.name}」下找不到模型「${text}」。`,
-      ids.length > 0 ? `可用模型：${ids.join('、')}。用 raya provider models ${provider.id} 查看全部。` : '用 raya provider models 查看可用模型。'
+      ids.length > 0 ? `可用模型：${ids.join('、')}。用 raya_provider_models 查看全部。` : '用 raya_provider_models 查看可用模型。'
     )
   }
 
@@ -1145,7 +1145,7 @@ export class ModelSettingsService {
   resolveBot(ref: string): { bot: BotRecord; label: BotLabelView } {
     const text = (ref ?? '').trim()
     if (!text) {
-      throw new ModelSettingsCommandError('usage', '请提供 bot 名称或 id。', '例如 raya model override set --bot "研发一组/小明" ...')
+      throw new ModelSettingsCommandError('usage', '请提供 bot 名称或 id。', '例如调用 raya_model_override_set，bot 传 "研发一组/小明"。')
     }
     const all = this.allBotEntries()
     const byId = all.find((entry) => entry.bot.id === text)
@@ -1225,7 +1225,7 @@ export class ModelSettingsService {
       throw new ModelSettingsCommandError(
         'not_found',
         `本机目录里暂时没有「${provider.name}」的模型。`,
-        '先运行 raya provider list 查看目录状态。'
+        '先调用 raya_provider_list 查看目录状态。'
       )
     }
     const view = this.getView()
@@ -1347,7 +1347,7 @@ export class ModelSettingsService {
     return {
       title: `现在不能移除「${name}」的密钥`,
       text: `${detail}。请先把默认模型或相关 bot 的覆盖改掉，再移除密钥。`,
-      hint: '先运行 raya model default set 或 raya model override clear 改掉引用，再重试。',
+      hint: '先调用 raya_model_default_set 或 raya_model_override_clear 改掉引用，再重试。',
       details: { references }
     }
   }
@@ -1363,7 +1363,7 @@ export class ModelSettingsService {
       throw new ModelSettingsCommandError(
         'not_found',
         `本机目录里暂时没有「${provider.name}」，无法绑定。`,
-        '先运行 raya provider list 查看目录状态。'
+        '先调用 raya_provider_list 查看目录状态。'
       )
     }
     const preselected = this.resolveModelIds(provider, models)
@@ -1383,7 +1383,7 @@ export class ModelSettingsService {
       throw new ModelSettingsCommandError(
         'conflict',
         `「${provider.name}」已在绑定列表中，但预选模型不同。`,
-        `用 raya provider select ${provider.id} --models ${bound.preselected.join(',') || '<模型 id>'} 整表替换预选模型。`,
+        `用 raya_provider_select 整表替换预选模型。`,
         { current: [...bound.preselected], requested: preselected }
       )
     }
@@ -1440,7 +1440,7 @@ export class ModelSettingsService {
       throw new ModelSettingsCommandError(
         'not_found',
         `「${provider.name}」尚未绑定。`,
-        `先运行 raya provider bind ${provider.id} --models ${preselected.join(',')} 绑定。`
+        `先调用 raya_provider_bind 绑定。`
       )
     }
     if (this.sameIds(bound.preselected, preselected)) {
@@ -1537,7 +1537,7 @@ export class ModelSettingsService {
       throw new ModelSettingsCommandError(
         'not_found',
         `「${provider.name}」尚未绑定。`,
-        `先运行 raya provider bind ${provider.id} ... 绑定，再填写密钥。`
+        `先调用 raya_provider_bind 绑定，再填写密钥。`
       )
     }
     this.validateOperation({ kind: 'save_key', providerId: provider.id, apiKey: null })
@@ -1820,7 +1820,7 @@ export class ModelSettingsService {
         throw new ModelSettingsCommandError(
           'not_found',
           `「${provider.name}」在本机目录里没有模型。`,
-          '先运行 raya provider list 查看目录状态。'
+          '先调用 raya_provider_list 查看目录状态。'
         )
       }
       return provider.models.map((model) => model.id)
@@ -1828,8 +1828,8 @@ export class ModelSettingsService {
     if (!Array.isArray(models) || models.length === 0) {
       throw new ModelSettingsCommandError(
         'usage',
-        '请用 --models 指定至少一个模型，或用 --all-models 选择全部。',
-        `先用 raya provider models ${provider.id} 查看模型 id。`
+        '请用 models 指定至少一个模型，或用 allModels 选择全部。',
+        `先用 raya_provider_models 查看模型 id（provider 传 "${provider.id}"）。`
       )
     }
     const ids = models.map((ref) => this.resolveModelRef(provider.id, ref).id)

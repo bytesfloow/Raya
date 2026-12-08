@@ -4,7 +4,6 @@
  * 只用既有 app_state 键值表，不新增数据库表：每个会话一个键，内容是
  * ChatDebugSnapshot 的 JSON。快照在每轮开始时覆盖，Raya 重启后仍可读取。
  */
-import type { AppCatalogEntry } from '../../shared/apps'
 import type { OrganizationRepository } from '../../persistence'
 import type { ChatDebugSnapshot, DebugToolDefinition } from '../../shared/debug'
 
@@ -25,20 +24,6 @@ function isDebugTool(value: unknown): value is DebugToolDefinition {
   )
 }
 
-function isDebugApp(value: unknown): value is AppCatalogEntry {
-  if (!value || typeof value !== 'object') return false
-  const app = value as Partial<AppCatalogEntry>
-  return (
-    typeof app.id === 'string' &&
-    typeof app.command === 'string' &&
-    typeof app.name === 'string' &&
-    typeof app.description === 'string' &&
-    (app.usage === undefined || typeof app.usage === 'string') &&
-    (app.guideFile === undefined || typeof app.guideFile === 'string') &&
-    (app.kind === 'builtin' || app.kind === 'custom')
-  )
-}
-
 function parseSnapshot(raw: string | null, conversationId: string): ChatDebugSnapshot | null {
   if (!raw) return null
   try {
@@ -56,8 +41,7 @@ function parseSnapshot(raw: string | null, conversationId: string): ChatDebugSna
       capturedAt: value.capturedAt,
       model: typeof value.model === 'string' ? value.model : null,
       systemPrompt: value.systemPrompt,
-      tools: value.tools.filter(isDebugTool),
-      apps: Array.isArray(value.apps) ? value.apps.filter(isDebugApp) : undefined
+      tools: value.tools.filter(isDebugTool)
     }
   } catch {
     return null

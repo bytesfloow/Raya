@@ -74,7 +74,7 @@ export interface ProviderOverrideView {
   modelName: string
 }
 
-/** `raya provider list` 的只读数据：默认模型、bot 覆盖与全部提供商目录。 */
+/** `raya_provider_list` 的只读数据：默认模型、bot 覆盖与全部提供商目录。 */
 export interface ProviderOverview {
   customized: boolean
   default: ProviderDefaultView | null

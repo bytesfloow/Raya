@@ -1,9 +1,11 @@
 /**
  * 供应商密钥填写请求的端口类型。
  *
- * capabilities 只依赖这个接口；真正的卡片、超时与提交由 ProviderKeyRequestBroker 实现。
+ * 系统工具只依赖这个接口；真正的卡片、超时与提交由 ProviderKeyRequestBroker 实现。
  * `onSubmit` 拿到用户提交的明文后立即交给 ModelSettingsService；值不再回传。
  */
+import type { AgentIdentity } from '../agent-tools/support'
+
 export interface ProviderKeyRequestParams {
   providerId: string
   providerName: string
@@ -14,9 +16,9 @@ export interface ProviderKeyRequestParams {
   onSubmit: (value: string) => Promise<void>
 }
 
-export interface ProviderKeyRpcService {
+export interface ProviderKeyRequestService {
   request(
-    token: string | undefined,
+    identity: AgentIdentity,
     params: ProviderKeyRequestParams,
     signal?: AbortSignal
   ): Promise<void>

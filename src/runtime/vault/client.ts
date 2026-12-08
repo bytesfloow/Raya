@@ -82,7 +82,7 @@ function request(
 }
 
 export const vaultClient = {
-  /** `vault list`：只拿条目名 / 用途，绝不含值。 */
+  /** `vault_list`：只拿条目名 / 用途，绝不含值。 */
   async list(caller: VaultCaller): Promise<VaultAgentEntry[]> {
     const ack = await request(
       {
@@ -99,7 +99,7 @@ export const vaultClient = {
     return ack.entries
   },
 
-  /** `vault request` 出卡片前检查条目元数据；不含密钥值。 */
+  /** `vault_request` 出卡片前检查条目元数据；不含密钥值。 */
   async inspect(caller: VaultCaller, name: string): Promise<VaultRequestInspection> {
     const ack = await request(
       {

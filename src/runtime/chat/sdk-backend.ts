@@ -37,35 +37,37 @@ function plainJson<T>(value: T, fallback: T): T {
 
 /**
  * 把 SDK 的 ToolInfo / ToolDefinition 收敛成调试 DTO。
- * 只取当前激活的工具；未激活的内置工具不会出现在这里。
+ * 包含全部注册工具；deferred 工具会带 active=false，方便确认搜索前后状态。
  */
 function debugTools(session: AgentSession): DebugToolDefinition[] {
   const activeNames = new Set(session.getActiveToolNames())
   return session
     .getAllTools()
-    .filter((info) => activeNames.has(info.name))
+    .filter((info) => !info.sourceInfo.path.startsWith('builtin:'))
     .map((info) => {
-      const definition = session.getToolDefinition(info.name)
-      const annotations = info.annotations ?? definition?.annotations
-      const promptGuidelines = info.promptGuidelines ?? definition?.promptGuidelines
-      const outputSchema = definition?.outputSchema
-      return {
-        name: info.name,
-        label: definition?.label ?? info.name,
-        description: info.description ?? definition?.description ?? '',
-        parameters: plainJson(
-          (definition?.parameters ?? info.parameters ?? {}) as Record<string, unknown>,
-          {}
-        ),
-        ...(annotations
-          ? { annotations: plainJson(annotations as Record<string, unknown>, {}) }
-          : {}),
-        ...(promptGuidelines ? { promptGuidelines: [...promptGuidelines] } : {}),
-        ...(outputSchema
-          ? { outputSchema: plainJson(outputSchema as Record<string, unknown>, {}) }
-          : {})
-      }
-    })
+    const definition = session.getToolDefinition(info.name)
+    const annotations = info.annotations ?? definition?.annotations
+    const promptGuidelines = info.promptGuidelines ?? definition?.promptGuidelines
+    const outputSchema = definition?.outputSchema
+    return {
+      name: info.name,
+      label: definition?.label ?? info.name,
+      description: info.description ?? definition?.description ?? '',
+      parameters: plainJson(
+        (definition?.parameters ?? info.parameters ?? {}) as Record<string, unknown>,
+        {}
+      ),
+      exposure: info.exposure === 'deferred' ? 'deferred' : 'direct',
+      active: activeNames.has(info.name),
+      ...(annotations
+        ? { annotations: plainJson(annotations as Record<string, unknown>, {}) }
+        : {}),
+      ...(promptGuidelines ? { promptGuidelines: [...promptGuidelines] } : {}),
+      ...(outputSchema
+        ? { outputSchema: plainJson(outputSchema as Record<string, unknown>, {}) }
+        : {})
+    }
+  })
 }
 
 const TOOL_STATUS_TEXT: Record<string, string> = {
@@ -81,10 +83,20 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   archive_task: '正在归档任务…',
   read_archives: '正在查看任务归档…',
   read_task_workspace: '正在查看任务工作区…',
-  read_apps: '正在读取工具包清单…',
-  manage_app_access: '正在提交工具包开通变更…',
-  read_models: '正在读取模型设置…',
-  manage_model: '正在提交模型分配变更…'
+  tool_search: '正在搜索工具…',
+  raya_provider_list: '正在读取供应商…',
+  raya_provider_show: '正在查看供应商…',
+  raya_provider_models: '正在读取模型列表…',
+  raya_provider_bind: '正在绑定供应商…',
+  raya_provider_unbind: '正在解绑供应商…',
+  raya_provider_select: '正在更新预选模型…',
+  raya_provider_key_set: '正在保存供应商密钥…',
+  raya_provider_key_remove: '正在移除供应商密钥…',
+  raya_model_default_set: '正在设置默认模型…',
+  raya_model_override_set: '正在设置模型覆盖…',
+  raya_model_override_clear: '正在清除模型覆盖…',
+  vault_list: '正在读取保险库…',
+  vault_request: '正在请求填写密钥…'
 }
 
 export class SdkSessionBackend implements SessionBackend {
@@ -98,13 +110,13 @@ export class SdkSessionBackend implements SessionBackend {
     const loader = new sdk.DefaultResourceLoader({
       cwd: options.cwd,
       agentDir,
-      // 只加载 Raya 自己提供的系统提示词和常驻工具；不启用 codemode / tool_search。
+      // 只加载 Raya 自己提供的系统提示词和工具；内置扩展里只启用 tool_search。
       noExtensions: true,
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
       noContextFiles: true,
-      extensionFactories: [],
+      extensionFactories: [sdk.createToolSearchExtension()],
       systemPromptOverride: () => options.systemPrompt,
       appendSystemPromptOverride: () => []
     })
@@ -129,11 +141,18 @@ export class SdkSessionBackend implements SessionBackend {
       sessionManager = sdk.SessionManager.inMemory(options.cwd)
     }
 
+    // 不用 `tools` 白名单：白名单里的 deferred 工具会被当成 active，重启时也不会从
+    // transcript 恢复 loadout。这里只把 tool_search 放进默认工具集，direct 自定义工具
+    // 按注册自动激活，deferred 工具保持不激活，等 tool_search 命中后再加载。
+    const settingsManager = sdk.SettingsManager.create(options.cwd, agentDir)
+    settingsManager.applyOverrides({ defaultTools: ['tool_search'] })
+
     const createOptions: Parameters<typeof sdk.createAgentSession>[0] = {
       cwd: options.cwd,
       agentDir,
       resourceLoader: loader,
-      sessionManager
+      sessionManager,
+      settingsManager
     }
 
     const rawOptions = createOptions as unknown as Record<string, unknown>
@@ -143,16 +162,15 @@ export class SdkSessionBackend implements SessionBackend {
     if (options.customTools && options.customTools.length > 0) {
       createOptions.customTools = options.customTools as ToolDefinition[]
     }
-    if (options.toolNames && options.toolNames.length > 0) {
-      // 显式白名单：不会加载 read / bash / edit / write 等内置工具。
-      createOptions.tools = options.toolNames
-    } else {
-      createOptions.noTools = 'all'
-    }
 
     const { session } = await sdk.createAgentSession(createOptions)
+    // tool_search 是延迟工具的唯一入口；恢复旧 transcript 时如果没记录它，补回来。
+    const activeTools = session.getActiveToolNames()
+    if (!activeTools.includes('tool_search')) {
+      session.setActiveToolsByName([...activeTools, 'tool_search'])
+    }
     console.log(
-      `[raya:chat] createAgentSession ms=${Date.now() - loadedAt} total=${Date.now() - startedAt} tools=${options.toolNames?.join(',') ?? 'none'} session=${session.sessionFile ?? 'memory'}`
+      `[raya:chat] createAgentSession ms=${Date.now() - loadedAt} total=${Date.now() - startedAt} activeToolCount=${session.getActiveToolNames().length} session=${session.sessionFile ?? 'memory'}`
     )
 
     return new SdkAgentSessionHandle(session, options.onEvent)

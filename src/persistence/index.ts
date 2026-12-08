@@ -4,7 +4,6 @@
  */
 import { accessSync, closeSync, constants, openSync, readSync, statSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import type { AppRecord, AppRegistrationRecord, CreateAppInput } from '../shared/apps'
 import type { ChatMessage } from '../shared/chat'
 import type {
   ArchiveRecord, BotRecord, CopyMemberInput, CopyOrganizationInput, CreateBotInput,
@@ -14,7 +13,6 @@ import type {
 } from '../shared/organization'
 import { DEFAULT_CURRENT_ORG_KEY, DRIVER, describeSqliteError, requireDb, transaction } from './db'
 import * as appState from './app-state-store'
-import * as apps from './app-store'
 import * as conversations from './conversation-store'
 import * as orgs from './organization-store'
 import * as skills from './skill-store'
@@ -58,7 +56,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
       db.exec('PRAGMA journal_mode = WAL;')
       db.exec('PRAGMA busy_timeout = 5000;')
       initializeDatabase(db, this.databasePath)
-      apps.syncBuiltinAppRegistrations(db)
       this.openResult = { status: 'ready', driver: DRIVER, databasePath: this.databasePath,
         message: `SQLite 已就绪：${this.databasePath}` }
       return this.openResult
@@ -269,48 +266,6 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   }
   clearConversationMessages(conversationId: string): void {
     conversations.clearConversationMessages(this.conn, conversationId)
-  }
-
-  /* ------------------------------ 工具包注册 ------------------------------ */
-
-  listApps(): AppRecord[] { return apps.listApps(this.conn) }
-  getApp(appId: string): AppRecord | null { return apps.getApp(this.conn, appId) }
-  getAppByCommand(command: string): AppRecord | null { return apps.getAppByCommand(this.conn, command) }
-  upsertApp(input: CreateAppInput): AppRecord { return apps.upsertApp(this.conn, input) }
-  listAppRegistrations(appId?: string): AppRegistrationRecord[] {
-    return apps.listAppRegistrations(this.conn, appId)
-  }
-  listEnabledAppsForBot(botId: string): AppRecord[] { return apps.listEnabledAppsForBot(this.conn, botId) }
-  grantApp(appId: string, botId: string, grantedBy = 'system'): AppRegistrationRecord {
-    return apps.grantApp(this.conn, appId, botId, grantedBy)
-  }
-  revokeApp(appId: string, botId: string, revokedBy = 'system'): AppRegistrationRecord {
-    return apps.revokeApp(this.conn, appId, botId, revokedBy)
-  }
-  setAppGrants(appId: string, botIds: Iterable<string>): { added: string[]; removed: string[] } {
-    const db = this.conn
-    const result = transaction(db, () => apps.setAppGrants(db, appId, botIds))
-    if (result.added.length > 0 || result.removed.length > 0) this.touchRevision()
-    return result
-  }
-
-  /** 内置工具包登记之后调用：保证系统管家始终开通它们。 */
-  syncBuiltinAppGrants(): void { apps.syncBuiltinAppRegistrations(this.conn) }
-
-  deleteApp(appId: string): void {
-    const db = this.conn
-    transaction(db, () => apps.deleteAppRecord(db, appId))
-    this.touchRevision()
-  }
-
-  removeStaleBuiltinApp(appId: string): boolean {
-    const db = this.conn
-    let removed = false
-    transaction(db, () => {
-      removed = apps.deleteStaleBuiltinAppRecord(db, appId)
-    })
-    if (removed) this.touchRevision()
-    return removed
   }
 
   /* ------------------------------ 技能授权 ------------------------------ */

@@ -20,7 +20,6 @@ import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
-import { CustomAppService } from '../src/runtime/apps/custom.ts'
 import { recordActiveConversation } from '../src/runtime/navigation/active-conversation.ts'
 import type { SessionBackend, SessionCreateOptions } from '../src/runtime/chat/backend.ts'
 import { MAIN_CONVERSATION_ID, chiefConversationId } from '../src/shared/chat.ts'
@@ -30,7 +29,6 @@ const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-switch-continuity')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
-const APPS_ROOT = join(WORK_DIR, 'apps')
 // 用户只能直接与系统管家 / Chief 对话；用这两个会话验证切换连续性。
 const CID_A = MAIN_CONVERSATION_ID
 let CID_B = ''
@@ -64,14 +62,10 @@ async function waitFor<T>(read: () => T | null | undefined, timeoutMs = 3000): P
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORKSPACE_ROOT, { recursive: true })
-  await mkdir(APPS_ROOT, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
-  process.env.RAYA_APPS_DIR = APPS_ROOT
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService({ userRoot: APPS_ROOT, builtinRoot: join(APPS_ROOT, 'builtin'), binRoot: join(APPS_ROOT, 'bin') })
-  await customApps.ensureRoots()
 
   /** 生成闸门：send 先推一段增量，再由测试手动放行或由 close 释放。 */
   const gates: Array<{ release: (value?: string) => void; options: SessionCreateOptions }> = []
@@ -104,7 +98,7 @@ async function main(): Promise<void> {
 
   const manager = new ConversationManager({
     repo,
-    actions: new SystemActionService(repo, () => undefined, () => undefined, undefined, customApps),
+    actions: new SystemActionService(repo, () => undefined, () => undefined, undefined),
     tasks: createTaskStoreService({
       repo,
       workspaceRoot: WORKSPACE_ROOT,
@@ -112,11 +106,9 @@ async function main(): Promise<void> {
     }),
     backend,
     workspaceRoot: WORKSPACE_ROOT,
-    appBinDir: join(APPS_ROOT, 'bin'),
     emitChat: (event) => {
       if (event.type === 'state') emittedStates.push(event.state)
     },
-    customApps
   })
 
   try {

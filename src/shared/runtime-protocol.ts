@@ -30,7 +30,6 @@ import type {
   ModelSettingsOperation,
   ModelSettingsView
 } from './model-settings'
-import type { AppAdminView, DeleteAppResult } from './apps'
 import type { GeneralSettingsView } from './general-settings'
 import type { ChatDebugSnapshot } from './debug'
 import type {
@@ -49,11 +48,11 @@ import type { VaultAgentEntry, VaultRequestInspection } from './vault'
  * 11：新增保险库解析 / 列表请求。
  * 12：新增技能管理请求。
  * 14：聊天增量携带 partId，并新增有序输出块 chat-part 事件。
- * 15：新增工具包按 bot 设置授权对象的请求。
  * 16：新增保险库填写卡片的挂起请求与结果回执。
+ * 17：移除工具包机制，系统管理 / 保险库改走原生工具。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 16
+export const RUNTIME_PROTOCOL_VERSION = 17
 
 export interface PingRequest {
   type: 'ping'
@@ -216,27 +215,6 @@ export interface SettingsCheckBlockRequest {
   modelId?: string
 }
 
-/** 设置页工具包列表：内置工具包 + 已绑定自定义工具包。 */
-export interface AppsListRequest {
-  type: 'apps-list'
-  requestId: string
-}
-
-/** 设置页删除自定义工具包；内置工具包在服务层拒绝。 */
-export interface AppsDeleteRequest {
-  type: 'apps-delete'
-  requestId: string
-  appId: string
-}
-
-/** 一次性替换某个工具包的授权对象；内置工具包在服务层拒绝。 */
-export interface AppsSetGrantsRequest {
-  type: 'apps-set-grants'
-  requestId: string
-  appId: string
-  botIds: string[]
-}
-
 /* ------------------------------- 技能管理 ------------------------------- */
 
 export interface SkillsListRequest {
@@ -314,7 +292,7 @@ export interface VaultResolveRequest {
   names: string[]
 }
 
-/** `vault request` 出卡片前检查条目是否存在、可用、当前授权。 */
+/** `vault_request` 出卡片前检查条目是否存在、可用、当前授权。 */
 export interface VaultInspectRequest {
   type: 'vault-inspect'
   requestId: string
@@ -440,9 +418,7 @@ export type MainToRuntimeMessage =
   | SettingsGetModelRequest
   | SettingsApplyOperationRequest
   | SettingsCheckBlockRequest
-  | AppsListRequest
-  | AppsDeleteRequest
-  | AppsSetGrantsRequest
+
   | SkillsListRequest
   | SkillsDetailRequest
   | SkillsInspectUploadRequest
@@ -557,18 +533,6 @@ export interface SettingsAckMessage {
   blocked?: ModelBlockInfo | null
 }
 
-/** 对 apps-* 请求的统一应答。 */
-export interface AppsAckMessage {
-  type: 'apps-ack'
-  requestId: string
-  ok: boolean
-  error?: string
-  apps?: AppAdminView[]
-  deleted?: DeleteAppResult
-  /** apps-set-grants 的实际变化 bot；空数组表示授权没有变化。 */
-  affectedBotIds?: string[]
-}
-
 export interface RuntimeClosedMessage {
   type: 'runtime-closed'
   requestId: string
@@ -588,7 +552,7 @@ export type RuntimeToMainMessage =
   | OrgAckMessage
   | TaskAckMessage
   | SettingsAckMessage
-  | AppsAckMessage
+
   | SkillsAckMessage
   | VaultListRequest
   | VaultResolveRequest

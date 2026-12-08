@@ -112,7 +112,7 @@ export interface ChatVaultRequestGrant {
 }
 
 /**
- * 保险库填写卡片：agent 执行 `vault request` 后挂在工具段之后，
+ * 保险库填写卡片：agent 调用 `vault_request` 后挂在工具段之后，
  * 用户只填值；名称、用途、授权范围都由运行时预填且只读。
  */
 export interface ChatVaultRequestView {
@@ -127,7 +127,7 @@ export interface ChatVaultRequestView {
   enabled: boolean
   hasValue: boolean
   authorized: boolean
-  /** 显式轮换：条目本来可用，但 agent 用 --rotate 请求覆盖。 */
+  /** 显式轮换：条目本来可用，但 agent 传 rotate=true 请求覆盖。 */
   rotate: boolean
   grants: ChatVaultRequestGrant[]
   /** 授权对象总数；界面只展示前几项，其余折叠为“等 N 项”。 */
@@ -151,7 +151,7 @@ export interface ChatVaultRequestPart {
 export type ChatProviderKeyRequestState = 'pending' | 'submitted' | 'cancelled' | 'expired'
 
 /**
- * 供应商密钥填写卡片：agent 执行 `raya provider bind` / `raya provider key set`
+ * 供应商密钥填写卡片：agent 调用 `raya_provider_bind` / `raya_provider_key_set`
  * 后挂到当前助手消息。供应商、用途和是否覆盖都由运行时预填且只读。
  */
 export interface ChatProviderKeyRequestView {

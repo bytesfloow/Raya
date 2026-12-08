@@ -27,10 +27,8 @@ export interface SessionCreateOptions {
   systemPrompt: string
   /** 流式增量与过程状态回调。 */
   onEvent: (event: SessionBackendEvent) => void
-  /** 工具包自定义工具；由 SDK 后端转换为 ToolDefinition。 */
+  /** 自定义工具（含常驻与延迟）；由 SDK 后端转换为 ToolDefinition。 */
   customTools?: unknown[]
-  /** 需要启用的工具名；不传则由后端决定（Chief 会话不启用工具）。 */
-  toolNames?: string[]
   /** 已有任务会话的 JSONL 文件；用于重启后恢复上下文。 */
   sessionFile?: string | null
   /** 任务会话的 JSONL 目录；新建持久化会话时使用。 */

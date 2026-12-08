@@ -18,14 +18,12 @@ import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
-import { CustomAppService } from '../src/runtime/apps/custom.ts'
 import type { SessionBackend } from '../src/runtime/chat/backend.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-member-removal')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
-const APPS_ROOT = join(WORK_DIR, 'apps')
 
 interface Check {
   name: string
@@ -47,14 +45,10 @@ async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
   await mkdir(WORKSPACE_ROOT, { recursive: true })
-  await mkdir(APPS_ROOT, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
-  process.env.RAYA_APPS_DIR = APPS_ROOT
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService({ userRoot: APPS_ROOT, builtinRoot: join(APPS_ROOT, 'builtin'), binRoot: join(APPS_ROOT, 'bin') })
-  await customApps.ensureRoots()
   let manager: ConversationManager | null = null
   const actions = new SystemActionService(
     repo,
@@ -63,7 +57,6 @@ async function main(): Promise<void> {
       await manager?.handleActionApplied(action, applied)
     },
     undefined,
-    customApps
   )
   const tasks = createTaskStoreService({
     repo,
@@ -90,9 +83,7 @@ async function main(): Promise<void> {
     tasks,
     backend,
     workspaceRoot: WORKSPACE_ROOT,
-    appBinDir: join(APPS_ROOT, 'bin'),
     emitChat: () => undefined,
-    customApps
   })
   manager = chatManager
 

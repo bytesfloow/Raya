@@ -9,8 +9,6 @@ import { IPC_CHANNELS } from '../shared/ipc'
 import { parseSkillId } from '../shared/skills'
 import { VAULT_FILE_NAME } from '../shared/vault'
 import {
-  requireAppBotIds,
-  requireAppId,
   requireModelOperation,
   requireProviderKeyCancelInput,
   requireProviderKeySubmitInput,
@@ -35,9 +33,6 @@ app.setAppUserModelId('com.raya.desktop')
 
 interface AppPaths {
   workspaceDir: string
-  appsDir: string
-  builtinAppsDir: string
-  appBinDir: string
   databasePath: string
   skillsDir: string
   builtinSkillsDir: string
@@ -51,7 +46,7 @@ let appPaths: AppPaths | null = null
 
 /**
  * 路径必须在 app ready 之后再解析：早于 ready 时 `--user-data-dir` 还没生效，
- * 多开测试台会共用默认的 userData 目录（工具包命令入口会互相覆盖）。
+ * 多开测试台会共用默认的 userData 目录。
  */
 function resolveAppPaths(): AppPaths {
   const userDataDir = app.getPath('userData')
@@ -66,12 +61,6 @@ function resolveAppPaths(): AppPaths {
       : join(dirname(databasePath), VAULT_FILE_NAME)
   return {
     workspaceDir: resolve(process.env.RAYA_WORKSPACE_DIR ?? join(userDataDir, 'workspaces')),
-    appsDir: resolve(process.env.RAYA_APPS_DIR ?? join(userDataDir, 'apps')),
-    builtinAppsDir: resolve(
-      process.env.RAYA_BUILTIN_APPS_DIR ??
-        join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'apps', 'builtin')
-    ),
-    appBinDir: resolve(process.env.RAYA_APP_BIN_DIR ?? join(userDataDir, 'bin')),
     databasePath,
     skillsDir: resolve(process.env.RAYA_SKILLS_DIR ?? join(userDataDir, 'skills')),
     builtinSkillsDir: resolve(
@@ -274,9 +263,7 @@ const SYSTEM_ACTION_KINDS = new Set([
   'delete_member',
   'copy_organization',
   'delete_organization',
-  'model_settings',
-  'grant_app',
-  'revoke_app'
+  'model_settings'
 ])
 
 function requireSystemAction(value: unknown): SystemAction {
@@ -312,13 +299,6 @@ function registerIpcHandlers(): void {
         typeof modelId === 'string' && modelId ? modelId : undefined
       )
     }
-  )
-  ipcMain.handle(IPC_CHANNELS.appsList, () => requireSupervisor().listApps())
-  ipcMain.handle(IPC_CHANNELS.appsDelete, (_event, appId: unknown) =>
-    requireSupervisor().deleteApp(requireString(appId, '工具包标识'))
-  )
-  ipcMain.handle(IPC_CHANNELS.appsSetGrants, (_event, appId: unknown, botIds: unknown) =>
-    requireSupervisor().setAppGrants(requireAppId(appId), requireAppBotIds(botIds))
   )
   ipcMain.handle(IPC_CHANNELS.skillsList, () => requireSupervisor().listSkills())
   ipcMain.handle(IPC_CHANNELS.skillsDetail, (_event, skillId: unknown) =>
@@ -491,9 +471,6 @@ void app.whenReady().then(async () => {
   runtimeSupervisor = new RuntimeSupervisor(
     join(__dirname, 'runtime.js'),
     paths.workspaceDir,
-    paths.appsDir,
-    paths.builtinAppsDir,
-    paths.appBinDir,
     paths.databasePath,
     paths.skillsDir,
     paths.builtinSkillsDir,

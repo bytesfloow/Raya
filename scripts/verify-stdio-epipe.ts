@@ -251,7 +251,6 @@ function launchElectron(userDataDir: string, logDir: string): {
   delete env.NODE_OPTIONS
   env.RAYA_DB_PATH = join(userDataDir, 'raya.db')
   env.RAYA_WORKSPACE_DIR = join(userDataDir, 'workspaces')
-  env.RAYA_APPS_DIR = join(userDataDir, 'apps')
   env.RAYA_STDIO_LOG_DIR = logDir
 
   const child = spawn(ELECTRON_BIN, ['.', `--user-data-dir=${userDataDir}`], {

@@ -3,7 +3,7 @@
  *
  * 设计约束：
  * - 界面拿到的任何 View 都不包含密钥值；值只在主进程内存和本次 shell 子进程环境中出现；
- * - 智能体侧的条目视图只有名称 / 用途 / 分类，用于 `vault list`；
+ * - 智能体侧的条目视图只有名称 / 用途 / 分类，用于 `vault_list`；
  * - 授权只认 bot / 团队 / 全员三档，主进程是唯一裁决方。
  */
 
@@ -53,14 +53,14 @@ export interface VaultUpdateInput {
   value?: string
 }
 
-/** `vault list` 返回给智能体的条目：只有名称与用途，绝不含值。 */
+/** `vault_list` 返回给智能体的条目：只有名称与用途，绝不含值。 */
 export interface VaultAgentEntry {
   name: string
   description: string
 }
 
 /**
- * `vault request` 弹出卡片前的只读检查结果。
+ * `vault_request` 弹出卡片前的只读检查结果。
  * 不含密钥值；用于决定是新建、补授权、启用还是轮换。
  */
 export interface VaultRequestInspection {

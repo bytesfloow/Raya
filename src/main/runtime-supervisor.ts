@@ -30,7 +30,6 @@ import type {
   ModelSettingsOperation,
   ModelSettingsView
 } from '../shared/model-settings'
-import type { AppAdminView, AppGrantsResult } from '../shared/apps'
 import type {
   SkillDetail,
   SkillVisibilityResult,
@@ -54,7 +53,6 @@ import type {
 import { writeStderr, writeStdout } from './stdio-guard'
 import {
   RUNTIME_PROTOCOL_VERSION,
-  type AppsAckMessage,
   type ChatAckMessage,
   type ChatDeltaMessage,
   type ChatPartMessage,
@@ -145,9 +143,6 @@ export class RuntimeSupervisor {
   constructor(
     private readonly runtimeEntryPath: string,
     private readonly workspaceDir: string,
-    private readonly appsDir: string,
-    private readonly builtinAppsDir: string,
-    private readonly appBinDir: string,
     private readonly databasePath: string,
     private readonly skillsDir: string,
     private readonly builtinSkillsDir: string,
@@ -196,9 +191,6 @@ export class RuntimeSupervisor {
         ...process.env,
         RAYA_RUNTIME: '1',
         RAYA_WORKSPACE_DIR: this.workspaceDir,
-        RAYA_APPS_DIR: this.appsDir,
-        RAYA_BUILTIN_APPS_DIR: this.builtinAppsDir,
-        RAYA_APP_BIN_DIR: this.appBinDir,
         RAYA_DB_PATH: this.databasePath,
         RAYA_SKILLS_DIR: this.skillsDir,
         RAYA_BUILTIN_SKILLS_DIR: this.builtinSkillsDir,
@@ -523,42 +515,6 @@ export class RuntimeSupervisor {
     return ack.blocked ?? null
   }
 
-  async listApps(): Promise<AppAdminView[]> {
-    const ack = await this.request<AppsAckMessage>(
-      { type: 'apps-list', requestId: randomUUID() },
-      '列出工具包',
-      ORG_REQUEST_TIMEOUT_MS
-    )
-    if (!ack.ok || !ack.apps) throw new Error(ack.error ?? '列出工具包失败。')
-    return ack.apps.map((app) => ({ ...app }))
-  }
-
-  async deleteApp(appId: string): Promise<AppAdminView[]> {
-    const ack = await this.request<AppsAckMessage>(
-      { type: 'apps-delete', requestId: randomUUID(), appId },
-      '删除工具包',
-      ARCHIVE_REQUEST_TIMEOUT_MS
-    )
-    if (!ack.ok) throw new Error(ack.error ?? '删除工具包失败。')
-    if (!ack.apps) throw new Error('删除工具包后没有返回最新工具包列表。')
-    return ack.apps.map((app) => ({ ...app }))
-  }
-
-  async setAppGrants(appId: string, botIds: string[]): Promise<AppGrantsResult> {
-    const ack = await this.request<AppsAckMessage>(
-      { type: 'apps-set-grants', requestId: randomUUID(), appId, botIds },
-      '更新工具包授权对象',
-      CHAT_NEW_TIMEOUT_MS
-    )
-    if (!ack.ok || !ack.apps || !ack.affectedBotIds) {
-      throw new Error(ack.error ?? '更新工具包授权对象失败。')
-    }
-    return {
-      apps: ack.apps.map((app) => ({ ...app })),
-      affectedBotIds: [...ack.affectedBotIds]
-    }
-  }
-
   /* ------------------------------- 技能管理 ------------------------------- */
 
   async listSkills(): Promise<SkillListResult> {
@@ -763,7 +719,7 @@ export class RuntimeSupervisor {
     }
   }
 
-  /** `vault list`：只回条目名与用途，值永远不经过这条通道。 */
+  /** `vault_list`：只回条目名与用途，值永远不经过这条通道。 */
   private handleVaultList(message: {
     requestId: string
     botId: string
@@ -808,7 +764,7 @@ export class RuntimeSupervisor {
     }
   }
 
-  /** `vault request` 出卡片前检查条目；只回元数据，不含密钥。 */
+  /** `vault_request` 出卡片前检查条目；只回元数据，不含密钥。 */
   private handleVaultInspect(message: {
     requestId: string
     botId: string
@@ -1075,9 +1031,6 @@ export class RuntimeSupervisor {
         this.resolveRequest(message.requestId, message)
         return
       case 'settings-ack':
-        this.resolveRequest(message.requestId, message)
-        return
-      case 'apps-ack':
         this.resolveRequest(message.requestId, message)
         return
       case 'skills-ack':

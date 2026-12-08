@@ -211,23 +211,3 @@ export function requireSkillBotIds(value: unknown): string[] {
   if (ids.length > 500) throw new Error('一次最多选择 500 个可见对象。')
   return ids
 }
-
-/* --------------------------------- 工具包 --------------------------------- */
-
-export function requireAppId(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim()) throw new Error('工具包标识无效。')
-  return value.trim()
-}
-
-export function requireAppBotIds(value: unknown): string[] {
-  if (!Array.isArray(value)) throw new Error('工具包授权对象无效。')
-  const ids = Array.from(
-    new Set(
-      value
-        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-        .map((item) => item.trim())
-    )
-  )
-  if (ids.length > 500) throw new Error('一次最多授权给 500 个 bot。')
-  return ids
-}

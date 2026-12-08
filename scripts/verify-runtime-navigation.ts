@@ -206,7 +206,6 @@ async function startRuntime(): Promise<void> {
   port = new FakePort()
   ;(process as unknown as { parentPort: FakePort }).parentPort = port
   process.env.RAYA_WORKSPACE_DIR = join(WORK_DIR, 'workspaces')
-  process.env.RAYA_APPS_DIR = join(WORK_DIR, 'apps')
   process.env.RAYA_DB_PATH = DB_PATH
   process.env.RAYA_RUNTIME = '1'
   // 只加载模块里的消息循环：bootstrap 会自己完成 SQLite 打开与握手。

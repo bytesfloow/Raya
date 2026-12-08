@@ -87,7 +87,6 @@ function launch(name: string, userDataDir: string): Instance {
   delete env.NODE_OPTIONS
   env.RAYA_DB_PATH = join(userDataDir, 'raya.db')
   env.RAYA_WORKSPACE_DIR = join(userDataDir, 'workspaces')
-  env.RAYA_APPS_DIR = join(userDataDir, 'apps')
 
   const child = spawn(
     ELECTRON_BIN,

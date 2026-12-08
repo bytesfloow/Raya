@@ -19,7 +19,6 @@ import type {
   TaskConversationView
 } from '../../shared/chat'
 import type { ChatDebugSnapshot } from '../../shared/debug'
-import type { AppCatalogEntry } from '../../shared/apps'
 import { EMPTY_CHAT_STATE, MAIN_CONVERSATION_ID, chiefConversationId, encodeSystemNotice, encodeTaskNotice, isTaskConversationId, organizationIdFromConversation, taskIdFromConversation } from '../../shared/chat'
 import type {
   ArchiveDetail,
@@ -39,11 +38,9 @@ import { buildMainBotSystemPrompt } from '../main-bot/prompt'
 import { renderMainBotOverview } from '../main-bot/overview'
 import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
-import { AppCatalogService } from '../apps/catalog'
 import { createToolsForRole } from '../computer/toolset'
 import type { AgentRole, AgentIdentity, AgentServices, TaskListItem } from '../agent-tools/support'
 import { agentRoleForBot } from '../agent-tools/support'
-import type { CustomAppService } from '../apps/custom'
 import { chiefWorkspaceAccessError, isTaskVisibleToChief } from '../workspace/access'
 import { truncate } from '../../shared/text'
 import { listWorkspaceDirectory, readWorkspaceTextFile } from '../workspace/io'
@@ -54,7 +51,6 @@ import type { SkillService } from '../skills/service'
 import type { SkillPromptEntry } from '../../shared/skills'
 import { VAULT_FILE_NAME } from '../../shared/vault'
 import { ChatDebugSnapshotStore } from './debug-snapshots'
-import { signRpcIdentity } from '../rpc/auth'
 import type { VaultRequestBroker } from '../vault/request-broker'
 import type { ProviderKeyRequestBroker } from '../provider-keys/request-broker'
 
@@ -63,11 +59,6 @@ interface ConversationManagerOptions {
   actions: SystemActionService
   backend: SessionBackend
   workspaceRoot: string
-  appBinDir: string
-  /** 运行时 RPC 命名管道；受信任会话的 shell 会用到。 */
-  rpcPipe?: string
-  /** 签发 RPC 身份令牌的密钥；与 RPC server 共享。 */
-  rpcAuthSecret?: string
   /** 保险库填写请求 broker；用于会话取消 / 关闭时清理挂起卡片。 */
   vaultRequests?: VaultRequestBroker
   /** 供应商密钥卡片 broker；同样需要在会话取消 / 关闭时清理。 */
@@ -75,7 +66,6 @@ interface ConversationManagerOptions {
   tasks: TaskStoreService
   emitChat: (event: ChatEvent) => void
   modelSettings?: ModelSettingsService
-  customApps?: CustomAppService
   skills?: SkillService
 }
 
@@ -151,14 +141,8 @@ function collapsePreviewText(text: string): string {
 }
 
 /** 重建日志里的可读原因；只影响日志文案，不参与「要不要重建」的判定。 */
-function rebuildReasonFor(action: SystemAction): string {
-  switch (action.kind) {
-    case 'grant_app':
-    case 'revoke_app':
-      return '工具包开通关系已变更，会话已按新的工具包目录重建。'
-    default:
-      return '团队编制或角色已变更，会话已按新角色重建。'
-  }
+function rebuildReasonFor(_action: SystemAction): string {
+  return '团队编制或角色已变更，会话已按新角色重建。'
 }
 
 /** 会话指向的团队 / 任务是否已经从库里消失；系统管家不会消失。 */
@@ -194,19 +178,14 @@ export class ConversationManager {
   private readonly actions: SystemActionService
   private readonly backend: SessionBackend
   private readonly workspaceRoot: string
-  private readonly appBinDir: string
-  private readonly rpcPipe?: string
-  private readonly rpcAuthSecret?: string
   private readonly vaultRequests?: VaultRequestBroker
   private readonly providerKeys?: ProviderKeyRequestBroker
   private readonly tasks: TaskStoreService
   private readonly emitChat: (event: ChatEvent) => void
   private readonly modelSettings?: ModelSettingsService
-  private readonly customApps?: CustomAppService
   private readonly skills?: SkillService
   private readonly services = new Map<string, ConversationService>()
   private readonly creating = new Map<string, Promise<ConversationService>>()
-  private readonly appCatalog: AppCatalogService
   private readonly debugSnapshots: ChatDebugSnapshotStore
   /** 因正在生成而推迟的会话重建；每个会话只保留最新的一次。 */
   private readonly deferredRebuilds = new Map<string, DeferredSessionRebuild>()
@@ -216,17 +195,12 @@ export class ConversationManager {
     this.actions = options.actions
     this.backend = options.backend
     this.workspaceRoot = options.workspaceRoot
-    this.appBinDir = options.appBinDir
-    this.rpcPipe = options.rpcPipe
-    this.rpcAuthSecret = options.rpcAuthSecret
     this.vaultRequests = options.vaultRequests
     this.providerKeys = options.providerKeys
     this.tasks = options.tasks
     this.emitChat = options.emitChat
     this.modelSettings = options.modelSettings
-    this.customApps = options.customApps
     this.skills = options.skills
-    this.appCatalog = new AppCatalogService(this.repo, this.customApps)
     this.debugSnapshots = new ChatDebugSnapshotStore(this.repo)
   }
 
@@ -274,12 +248,7 @@ export class ConversationManager {
    */
   getDebugSnapshot(conversationId: string): ChatDebugSnapshot | null {
     this.assertDebugSnapshotAccess(conversationId)
-    const snapshot = this.debugSnapshots.get(conversationId)
-    if (!snapshot || snapshot.apps) return snapshot
-    // 早期快照还没有 apps 字段：按当前 bot 的工具包目录补齐，避免调试页显示为空。
-    const botId = this.botIdForConversation(conversationId)
-    if (!botId) return snapshot
-    return { ...snapshot, apps: this.appCatalog.listForBot(botId) }
+    return this.debugSnapshots.get(conversationId)
   }
 
   private assertDebugSnapshotAccess(conversationId: string): void {
@@ -452,9 +421,7 @@ export class ConversationManager {
    * 语义判定：这次变更是否改变了某个 bot 的**工具集或角色**，返回需要在下次创建时
    * 拿到新工具 / 新角色的 botId。空集表示与任何 bot 的工具、角色都无关。
    *
-   * 两类来源：
-   * - 工具包开通 → 提示词里的工具包目录变了；
-   * - 团队与成员结构 → 谁是 Chief、谁属于哪个团队变了（角色与名册）。
+   * 唯一来源：团队与成员结构 → 谁是 Chief、谁属于哪个团队变了（角色与名册）。
    *
    * 不要把这里改回 kind 白名单：新增 action kind 时，先问「它改谁的角色或工具集」，
    * 再决定要不要在这里加分支；忘了加时下面的 default 会告警。
@@ -476,11 +443,6 @@ export class ConversationManager {
     }
 
     switch (action.kind) {
-      case 'grant_app':
-      case 'revoke_app':
-        // 提示词里的工具包目录变化：只有被开通 / 取消的那一个 bot。
-        affected.add(action.input.botId)
-        return affected
       case 'create_bot':
         // 新 bot 还没有会话；只有接收它的团队 Chief 名册变了。
         addChiefOf(action.input.organizationId ?? this.repo.getCurrentOrganizationId())
@@ -761,21 +723,16 @@ export class ConversationManager {
       actions: this.actions,
       modelSettings: this.modelSettings,
       tasks: this,
-      customApps: this.customApps,
-      appBinDir: this.appBinDir,
-      rpcPipe: this.rpcPipe,
-      rpcTokenFor: this.rpcAuthSecret
-        ? (identity) => signRpcIdentity(identity, this.rpcAuthSecret!)
-        : undefined,
+      vaultRequests: this.vaultRequests,
+      providerKeys: this.providerKeys,
       protectedPaths: this.protectedPaths(),
       readOnlyPaths: this.skills
         ? [this.skills.builtinRoot, this.skills.userRoot]
-        : undefined,
-      syncApps: this.customApps ? () => this.syncApps() : undefined
+        : undefined
     }
   }
 
-  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件与内置工具包目录。 */
+  /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件。 */
   private protectedPaths(): string[] {
     const databasePath = this.repo.databasePath
     const dataDir = dirname(databasePath)
@@ -783,47 +740,28 @@ export class ConversationManager {
     // 不能使用 RAYA_VAULT_ 前缀，那个命名空间保留给注入给 shell 的密钥变量。
     const vaultPath =
       process.env.RAYA_APP_VAULT_PATH?.trim() || join(dataDir, VAULT_FILE_NAME)
-    const paths = [
+    return [
       databasePath,
       join(dataDir, 'raya-model-keys.json'),
       vaultPath,
       `${vaultPath}.tmp`
     ]
-    if (this.customApps) paths.push(this.customApps.builtinRoot)
-    return paths
-  }
-
-  /** 扫描工具包目录并重建命令入口；新建的工具包下一次 shell 调用即可用。 */
-  private async syncApps(): Promise<void> {
-    if (!this.customApps) return
-    try {
-      await this.customApps.sync(this.repo)
-      this.repo.syncBuiltinAppGrants()
-    } catch (error) {
-      console.warn(
-        `[raya:toolkits] 同步工具包目录失败：${error instanceof Error ? error.message : String(error)}`
-      )
-    }
   }
 
   private async toolsForRole(
     role: AgentRole,
     workspaceDir: string,
     access: 'readwrite' | 'readonly',
-    identity: AgentIdentity,
-    apps: AppCatalogEntry[]
-  ): Promise<{ tools: unknown[]; toolNames: string[] }> {
+    identity: AgentIdentity
+  ): Promise<{ tools: unknown[] }> {
     const tools = await createToolsForRole({
       role,
       workspaceDir,
       access,
       services: this.toolServices(),
-      identity,
-      vaultToolkit: apps.some((app) => app.command === 'vault')
+      identity
     })
-    // 工具名白名单直接取装配结果：自定义工具包工具也必须在白名单里才会挂上会话。
-    const toolNames = (tools as Array<{ name: string }>).map((tool) => tool.name)
-    return { tools, toolNames }
+    return { tools }
   }
 
   /**
@@ -1357,21 +1295,19 @@ export class ConversationManager {
   }
 
   private async createService(conversationId: string): Promise<ConversationService> {
-    await this.syncApps()
     if (conversationId === MAIN_CONVERSATION_ID) {
       const mainBot = this.repo.getSnapshotBase().mainBot
       const workspaceDir = join(this.workspaceRoot, 'main-bot')
       const sessionDir = join(workspaceDir, 'sessions')
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'main', null)
-      const apps = this.appCatalog.listForBot(mainBot.id)
       const skills = await this.skillsForBot(mainBot.id)
       // 系统现状随提示词一起注入：省掉一轮「先查再答」，也避免它按旧记忆回答。
       const overview = renderMainBotOverview({
         repo: this.repo,
         modelSettings: this.modelSettings
       })
-      // 系统管家是单体：不派发任务，系统级操作走 raya CLI。
+      // 系统管家是单体：不派发任务，系统级操作走系统工具。
       const role = agentRoleForBot(mainBot)
       const identity: AgentIdentity = {
         botId: mainBot.id,
@@ -1382,13 +1318,7 @@ export class ConversationManager {
         taskId: null,
         dispatcherKind: null
       }
-      const { tools, toolNames } = await this.toolsForRole(
-        role,
-        workspaceDir,
-        'readwrite',
-        identity,
-        apps
-      )
+      const { tools } = await this.toolsForRole(role, workspaceDir, 'readwrite', identity)
       const service = new ConversationService({
         conversationId,
         kind: 'main',
@@ -1396,22 +1326,20 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: buildMainBotSystemPrompt(apps, overview, skills),
+        systemPrompt: buildMainBotSystemPrompt(overview, skills),
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,
-        toolNames,
         sessionDir,
         persistSession: true,
         ...persisted,
         ...this.modelOptionsFor(mainBot.id),
         initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
-        debugApps: apps,
         onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
         onRunSettled: () => this.handleRunSettled(conversationId)
       })
       console.log(
-        `[raya:chat] main bot service created workspace=${workspaceDir} apps=${apps.map((app) => app.command).join(',')} tools=${toolNames.join(',')} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
+        `[raya:chat] main bot service created workspace=${workspaceDir} tools=${tools.length} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
       )
       return service
     }
@@ -1437,7 +1365,6 @@ export class ConversationManager {
     const sessionDir = join(workspaceDir, 'sessions')
     await mkdir(sessionDir, { recursive: true })
     const persisted = this.bindDurableConversation(conversationId, 'chief', organization.id)
-    const apps = this.appCatalog.listForBot(chief.id)
     const skills = await this.skillsForBot(chief.id)
     const role = agentRoleForBot(chief)
     const identity: AgentIdentity = {
@@ -1449,13 +1376,7 @@ export class ConversationManager {
       taskId: null,
       dispatcherKind: null
     }
-    const { tools, toolNames } = await this.toolsForRole(
-      role,
-      workspaceDir,
-      'readonly',
-      identity,
-      apps
-    )
+    const { tools } = await this.toolsForRole(role, workspaceDir, 'readonly', identity)
     const service = new ConversationService({
       conversationId,
       kind: 'chief',
@@ -1463,22 +1384,20 @@ export class ConversationManager {
       subjectTitle: chief.title,
       organizationId: organization.id,
       workspaceDir,
-      systemPrompt: buildChiefSystemPrompt(organization, chief, tasks, apps, skills),
+      systemPrompt: buildChiefSystemPrompt(organization, chief, tasks, skills),
       backend: this.backend,
       emit: this.emitChat,
       customTools: tools,
-      toolNames,
       sessionDir,
       persistSession: true,
       ...persisted,
       ...this.modelOptionsFor(chief.id),
       initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
-      debugApps: apps,
       onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
       onRunSettled: () => this.handleRunSettled(conversationId)
     })
     console.log(
-      `[raya:chat] chief service created organization=${organization.id} chief=${chief.id} tools=${toolNames.join(',')} workspace=${workspaceDir} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
+      `[raya:chat] chief service created organization=${organization.id} chief=${chief.id} tools=${tools.length} workspace=${workspaceDir} sessionFile=${persisted.sessionFile ?? 'new'} messages=${persisted.initialMessages.length}`
     )
     return service
   }
@@ -1557,7 +1476,6 @@ export class ConversationManager {
     await mkdir(workspaceDir, { recursive: true })
     await mkdir(sessionDir, { recursive: true })
 
-    const apps = this.appCatalog.listForBot(executor.id)
     const skills = await this.skillsForBot(executor.id)
     const role = agentRoleForBot(executor)
     const identity: AgentIdentity = {
@@ -1569,13 +1487,7 @@ export class ConversationManager {
       taskId: task.id,
       dispatcherKind: task.dispatcherKind
     }
-    const { tools, toolNames } = await this.toolsForRole(
-      role,
-      workspaceDir,
-      'readwrite',
-      identity,
-      apps
-    )
+    const { tools } = await this.toolsForRole(role, workspaceDir, 'readwrite', identity)
     const systemPrompt = buildTaskSystemPrompt({
       organization,
       executor,
@@ -1584,7 +1496,6 @@ export class ConversationManager {
       dispatcherName: task.dispatcherName,
       hasReportTool: task.dispatcherKind === 'bot',
       workspaceDir,
-      apps,
       skills
     })
 
@@ -1599,7 +1510,6 @@ export class ConversationManager {
       backend: this.backend,
       emit: this.emitChat,
       customTools: tools,
-      toolNames,
       initialMessages: this.tasks.listMessages(task.id),
       task,
       sessionFile: task.sessionFile,
@@ -1607,7 +1517,6 @@ export class ConversationManager {
       persistSession: true,
       ...this.modelOptionsFor(executor.id),
       initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
-      debugApps: apps,
       onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),
       onSessionFile: (sessionFile: string | null) => {
         if (sessionFile) this.tasks.setSessionFile(task.id, sessionFile)
@@ -1621,7 +1530,7 @@ export class ConversationManager {
       }
     })
     console.log(
-      `[raya:chat] task service created task=${task.id} dispatcher=${task.dispatcherKind}:${task.dispatcherName} executor=${executor.name} tools=${toolNames.join(',')} workspace=${workspaceDir}`
+      `[raya:chat] task service created task=${task.id} dispatcher=${task.dispatcherKind}:${task.dispatcherName} executor=${executor.name} tools=${tools.length} workspace=${workspaceDir}`
     )
     console.log(
       `[raya:tasks] task session conversation=${conversationId} sessionFile=${task.sessionFile ?? 'new'} sessionDir=${sessionDir}`

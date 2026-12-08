@@ -110,7 +110,7 @@ export class VaultService {
     return { entries, updatedAt: this.updatedAt }
   }
 
-  /** `vault list` 工具视图：只返回被授权、启用且值可用的条目名。 */
+  /** `vault_list` 工具视图：只返回被授权、启用且值可用的条目名。 */
   listForAgent(identity: VaultAgentIdentity): VaultAgentEntry[] {
     this.requireReadable()
     return this.entries
@@ -128,7 +128,7 @@ export class VaultService {
   }
 
   /**
-   * `vault request` 出卡片前的只读检查：只返回元数据，不含值。
+   * `vault_request` 出卡片前的只读检查：只返回元数据，不含值。
    * 不要求已有授权，否则 agent 无法为缺失条目发起请求。
    */
   inspectForAgent(identity: VaultAgentIdentity, rawName: string): VaultRequestInspection {

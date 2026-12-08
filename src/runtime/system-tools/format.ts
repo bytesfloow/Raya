@@ -1,36 +1,35 @@
 /**
- * raya CLI 的人读输出。
+ * 系统工具的人读输出。
  *
- * 只负责把运行时返回的结构化结果排版成中文；不读取环境、不发请求。
- * JSON 输出由 index.js 统一处理，保证 stdout 只有一份可解析结果。
+ * 只负责把结构化结果排版成中文；不读取环境、不发请求。
+ * 输入来自 ModelSettingsService / VaultRequestBroker，字段按运行时现有结果读取。
  */
 
-function text(value) {
+function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-function modelLabel(model) {
-  const name = text(model && model.name) || text(model && model.id)
-  return name
+function modelLabel(model: any): string {
+  return text(model && model.name) || text(model && model.id)
 }
 
-function modelRefLabel(ref) {
+function modelRefLabel(ref: any): string {
   if (!ref) return '未设置'
   return `${text(ref.providerName) || text(ref.providerId)} / ${text(ref.modelName) || text(ref.modelId)}`
 }
 
-function credentialLabel(provider) {
+function credentialLabel(provider: any): string {
   if (!provider || provider.keyRequired !== true) return '不需要'
   if (provider.credentialSource === 'raya') return '已保存到 Raya'
   if (provider.credentialSource === 'pi') return '使用本机 PI 凭据'
   return '未配置'
 }
 
-function yesNo(value) {
+function yesNo(value: unknown): string {
   return value ? '是' : '否'
 }
 
-function refLine(reference) {
+function refLine(reference: any): string {
   if (reference.kind === 'default') {
     return `- 全局默认模型：${text(reference.modelName)}`
   }
@@ -38,14 +37,20 @@ function refLine(reference) {
   return `- bot ${team}${text(reference.botName) || text(reference.botId)}：${text(reference.modelName)}`
 }
 
-function providerList(data) {
+function referenceLines(data: any): string[] {
+  const references = Array.isArray(data.references) ? data.references : []
+  if (references.length === 0) return ['- 引用位置：无']
+  return ['- 引用位置：', ...references.map(refLine)]
+}
+
+function providerList(data: any): string {
   if (!data || typeof data !== 'object') {
     return 'Raya 没有返回可读的提供商数据。'
   }
   const providers = Array.isArray(data.providers) ? data.providers : []
-  const bound = providers.filter((provider) => provider.bound)
-  const unbound = providers.filter((provider) => !provider.bound)
-  const lines = []
+  const bound = providers.filter((provider: any) => provider.bound)
+  const unbound = providers.filter((provider: any) => !provider.bound)
+  const lines: string[] = []
 
   if (data.customized && data.default) {
     const status = data.default.available ? '' : '（当前不可用：密钥缺失）'
@@ -66,8 +71,7 @@ function providerList(data) {
     return lines.join('\n')
   }
 
-  lines.push('')
-  lines.push(`已绑定（${bound.length}）：`)
+  lines.push('', `已绑定（${bound.length}）：`)
   if (bound.length === 0) lines.push('- 无')
   for (const provider of bound) {
     const key = !provider.keyRequired
@@ -82,8 +86,7 @@ function providerList(data) {
     lines.push(`- ${provider.name}（${provider.id}）：${key}；预选 ${selected}${status}`)
   }
 
-  lines.push('')
-  lines.push(`未绑定（${unbound.length}）：`)
+  lines.push('', `未绑定（${unbound.length}）：`)
   if (unbound.length === 0) lines.push('- 无')
   for (const provider of unbound) {
     const key = provider.keyRequired ? '需要密钥' : '无需密钥'
@@ -95,7 +98,7 @@ function providerList(data) {
   return lines.join('\n')
 }
 
-function providerShow(data) {
+function providerShow(data: any): string {
   if (!data || !data.provider) return 'Raya 没有返回可读的供应商数据。'
   const provider = data.provider
   const lines = [
@@ -122,9 +125,7 @@ function providerShow(data) {
     lines.push(`bot 覆盖（${usages.overrides.length}）：`)
     for (const override of usages.overrides) {
       const team = override.teamName ? `「${override.teamName}」的 ` : ''
-      lines.push(
-        `- ${team}${override.botName}：${override.modelName}`
-      )
+      lines.push(`- ${team}${override.botName}：${override.modelName}`)
     }
   } else {
     lines.push('bot 覆盖：无')
@@ -132,7 +133,7 @@ function providerShow(data) {
   return lines.join('\n')
 }
 
-function providerModels(data) {
+function providerModels(data: any): string {
   if (!data || !data.provider) return 'Raya 没有返回可读的模型数据。'
   const models = Array.isArray(data.models) ? data.models : []
   const start = data.offset + 1
@@ -142,11 +143,11 @@ function providerModels(data) {
       (models.length > 0 ? `，显示 ${start}-${end}` : '')
   ]
   for (const model of models) {
-    const flags = []
+    const flags: string[] = []
     if (model.preselected) flags.push('已预选')
     if (model.isDefault) flags.push('默认')
     if (model.usedByBots > 0) flags.push(`被 ${model.usedByBots} 个 bot 覆盖`)
-    const meta = []
+    const meta: string[] = []
     if (model.contextWindow) meta.push(`上下文 ${model.contextWindow}`)
     if (model.maxTokens) meta.push(`输出 ${model.maxTokens}`)
     if (model.reasoning) meta.push('推理')
@@ -159,13 +160,24 @@ function providerModels(data) {
   }
   if (data.truncated) {
     lines.push(
-      `\n已显示 ${start}-${end}，共 ${data.total} 个；用 --offset ${data.offset + models.length} 查看更多。`
+      `\n已显示 ${start}-${end}，共 ${data.total} 个；用 offset=${data.offset + models.length} 查看更多。`
     )
   }
   return lines.join('\n')
 }
 
-function providerBind(data) {
+function defaultLine(value: any): string {
+  const after = value.after
+  if (!after) return '默认模型：未设置（沿用本机 PI 默认）'
+  if (value.changed) {
+    return `默认模型：已设为 ${modelRefLabel(after)}（之前 ${
+      value.before ? modelRefLabel(value.before) : '未设置'
+    }）`
+  }
+  return `默认模型：保持 ${modelRefLabel(after)}`
+}
+
+function providerBind(data: any): string {
   const provider = data.provider
   if (data.alreadyBound && !data.changed) {
     return `「${provider.name}」已经是绑定状态，预选模型没有变化。`
@@ -179,7 +191,7 @@ function providerBind(data) {
   return lines.join('\n')
 }
 
-function providerSelect(data) {
+function providerSelect(data: any): string {
   const provider = data.provider
   if (!data.changed) {
     return `「${provider.name}」的预选模型没有变化。`
@@ -191,7 +203,26 @@ function providerSelect(data) {
   ].join('\n')
 }
 
-function providerUnbind(data) {
+function previewUnbind(data: any): string {
+  const would = data.wouldRemove || {}
+  const lines = ['预览：解除绑定会做以下变更。']
+  lines.push(`- 绑定：${would.binding ? '会移除' : '本来就没有'}`)
+  if (Array.isArray(would.preselected) && would.preselected.length > 0) {
+    lines.push(`- 预选模型：${would.preselected.map(modelLabel).join('、')}`)
+  }
+  lines.push(`- Raya 保存的密钥：${would.key ? '会移除' : '本来没有'}`)
+  lines.push(...referenceLines(data))
+  if (data.blocked) {
+    lines.push('- 引用检查：会被拒绝')
+    if (data.blockText) lines.push(`原因：${data.blockText}`)
+  } else {
+    lines.push('- 引用检查：通过')
+  }
+  if (data.hint) lines.push(`提示：${data.hint}`)
+  return lines.join('\n')
+}
+
+function providerUnbind(data: any): string {
   if (data.dryRun) return previewUnbind(data)
   const provider = data.provider
   if (data.alreadyUnbound) {
@@ -211,26 +242,7 @@ function providerUnbind(data) {
   return lines.join('\n')
 }
 
-function previewUnbind(data) {
-  const would = data.wouldRemove || {}
-  const lines = ['预览：解除绑定会做以下变更。']
-  lines.push(`- 绑定：${would.binding ? '会移除' : '本来就没有'}`)
-  if (Array.isArray(would.preselected) && would.preselected.length > 0) {
-    lines.push(`- 预选模型：${would.preselected.map(modelLabel).join('、')}`)
-  }
-  lines.push(`- Raya 保存的密钥：${would.key ? '会移除' : '本来没有'}`)
-  lines.push(...referenceLines(data))
-  if (data.blocked) {
-    lines.push(`- 引用检查：会被拒绝`)
-    if (data.blockText) lines.push(`原因：${data.blockText}`)
-  } else {
-    lines.push('- 引用检查：通过')
-  }
-  if (data.hint) lines.push(`提示：${data.hint}`)
-  return lines.join('\n')
-}
-
-function providerKey(data) {
+function providerKey(data: any): string {
   const provider = data.provider
   if (!data.changed) {
     return `「${provider.name}」的密钥没有变化。`
@@ -238,14 +250,12 @@ function providerKey(data) {
   return `已保存「${provider.name}」的密钥。\n密钥来源：${credentialLabel(provider)}`
 }
 
-function providerKeyRemove(data) {
+function providerKeyRemove(data: any): string {
   if (data.dryRun) {
     const lines = ['预览：移除供应商密钥。']
     lines.push(`- Raya 保存的密钥：${data.wouldRemove?.key ? '会移除' : '本来没有'}`)
     lines.push(...referenceLines(data))
-    lines.push(
-      `- 引用检查：${data.blocked ? '会被拒绝' : '通过'}`
-    )
+    lines.push(`- 引用检查：${data.blocked ? '会被拒绝' : '通过'}`)
     if (data.blockText) lines.push(`原因：${data.blockText}`)
     if (data.hint) lines.push(`提示：${data.hint}`)
     return lines.join('\n')
@@ -253,7 +263,7 @@ function providerKeyRemove(data) {
   return `已移除「${data.provider.name}」的密钥。\n密钥来源：${credentialLabel(data.provider)}`
 }
 
-function modelDefault(data) {
+function modelDefault(data: any): string {
   const after = data.default.after
   if (!after) return '默认模型已清空，沿用本机 PI 默认。'
   if (!data.changed) {
@@ -266,7 +276,7 @@ function modelDefault(data) {
   ].join('\n')
 }
 
-function modelOverride(data) {
+function modelOverride(data: any): string {
   const bot = data.bot
   const team = bot.teamName ? `「${bot.teamName}」的 ` : ''
   const after = data.override.after
@@ -287,7 +297,7 @@ function modelOverride(data) {
   ].join('\n')
 }
 
-function modelOverrideClear(data) {
+function modelOverrideClear(data: any): string {
   if (data.dryRun) {
     const lines = ['预览：清除 bot 模型覆盖。']
     lines.push(
@@ -299,34 +309,58 @@ function modelOverrideClear(data) {
   return modelOverride(data)
 }
 
-function defaultLine(value) {
-  const after = value.after
-  if (!after) return '默认模型：未设置（沿用本机 PI 默认）'
-  if (value.changed) {
-    return `默认模型：已设为 ${modelRefLabel(after)}（之前 ${
-      value.before ? modelRefLabel(value.before) : '未设置'
-    }）`
+function vaultList(data: any): string {
+  const entries = Array.isArray(data?.entries) ? data.entries : []
+  if (entries.length === 0) {
+    return data?.canRequest
+      ? '当前没有可用的保险库条目。缺少密钥时可以用 vault_request 发起填写卡片。'
+      : '当前没有可用的保险库条目。缺少密钥时请向直接派发者说明。'
   }
-  return `默认模型：保持 ${modelRefLabel(after)}`
+  const lines = [`可用保险库条目（${entries.length}）：`]
+  for (const entry of entries) {
+    const description = text(entry.description).trim()
+    lines.push(`- ${entry.name}${description ? `：${description}` : ''}`)
+  }
+  lines.push(
+    data?.canRequest
+      ? '缺少条目时可以用 vault_request 让用户填写；引用时使用 $env:RAYA_VAULT_<名称>。'
+      : '只能使用已有条目；引用时使用 $env:RAYA_VAULT_<名称>。'
+  )
+  return lines.join('\n')
 }
 
-function referenceLines(data) {
-  const references = Array.isArray(data.references) ? data.references : []
-  if (references.length === 0) return ['- 引用位置：无']
-  return ['- 引用位置：', ...references.map(refLine)]
+function vaultRequest(data: any): string {
+  const name = text(data?.name)
+  if (!name) return '保险库请求已处理。'
+  return data?.created
+    ? `已保存保险库条目「${name}」并授权给当前 bot。`
+    : `保险库条目「${name}」已更新。`
 }
 
-module.exports = {
-  referenceLine: refLine,
-  providerList,
-  providerShow,
-  providerModels,
-  providerBind,
-  providerSelect,
-  providerUnbind,
-  providerKey,
-  providerKeyRemove,
-  modelDefault,
-  modelOverride,
-  modelOverrideClear
+const FORMATTERS: Record<string, (data: any) => string> = {
+  raya_provider_list: providerList,
+  raya_provider_show: providerShow,
+  raya_provider_models: providerModels,
+  raya_provider_bind: providerBind,
+  raya_provider_select: providerSelect,
+  raya_provider_unbind: providerUnbind,
+  raya_provider_key_set: providerKey,
+  raya_provider_key_remove: providerKeyRemove,
+  raya_model_default_set: modelDefault,
+  raya_model_override_set: modelOverride,
+  raya_model_override_clear: modelOverrideClear,
+  vault_list: vaultList,
+  vault_request: vaultRequest
+}
+
+export function formatSystemToolResult(name: string, data: unknown): string {
+  const formatter = FORMATTERS[name]
+  if (!formatter) {
+    try {
+      return JSON.stringify(data, null, 2)
+    } catch {
+      return String(data)
+    }
+  }
+  return formatter(data)
 }

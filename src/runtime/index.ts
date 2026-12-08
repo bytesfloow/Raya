@@ -12,7 +12,6 @@
  * 会话实现通过 ConversationManager + SessionBackend 封装；以后换成
  * `pi --mode rpc` 只需要替换 backend，不影响 IPC 协议。
  */
-import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { MessagePortMain } from 'electron'
@@ -34,7 +33,6 @@ import {
   type SettingsAckMessage,
   type SkillsAckMessage,
   type TaskAckMessage,
-  type AppsAckMessage,
   type ProviderKeyAckMessage
 } from '../shared/runtime-protocol'
 import { SdkSessionBackend } from './chat/sdk-backend'
@@ -50,9 +48,6 @@ import { startAcceptFixtures } from './accept-fixtures'
 import { createTaskStoreService, type TaskStoreService } from './tasks/store'
 import { ModelSettingsService } from './settings/model-settings'
 import { readGeneralSettings, writeDebugMode } from './settings/general-settings'
-import { CustomAppService } from './apps/custom'
-import { deleteCustomApp, listAppAdminViews, setAppGrants } from './apps/service'
-import { createRpcServer, type RpcServer } from './rpc/server'
 import { VaultRequestBroker } from './vault/request-broker'
 import { ProviderKeyRequestBroker } from './provider-keys/request-broker'
 import {
@@ -71,15 +66,23 @@ if (!runtimePort) {
   process.exit(1)
 }
 
+// 先挂消息监听再初始化服务：主进程可能在 runtime-ready 之前就发来设置 / 预览请求。
+// 初始化完成前先排队，避免消息在 parentPort 还没有监听器时被丢掉。
+const pendingRuntimeMessages: MainToRuntimeMessage[] = []
+let runtimeMessageReady = false
+runtimePort.on('message', (event) => {
+  const message = event.data as MainToRuntimeMessage
+  if (!runtimeMessageReady) {
+    pendingRuntimeMessages.push(message)
+    return
+  }
+  void handleMessage(message)
+})
+
 const workspaceRoot = resolve(process.env.RAYA_WORKSPACE_DIR ?? process.cwd())
 const databasePath = resolve(
   process.env.RAYA_DB_PATH ?? join(workspaceRoot, 'raya.db')
 )
-const appsRoot = resolve(process.env.RAYA_APPS_DIR ?? join(workspaceRoot, 'apps'))
-const builtinAppsRoot = resolve(
-  process.env.RAYA_BUILTIN_APPS_DIR ?? join(process.cwd(), 'apps', 'builtin')
-)
-const appBinDir = resolve(process.env.RAYA_APP_BIN_DIR ?? join(workspaceRoot, 'bin'))
 const skillsRoot = resolve(process.env.RAYA_SKILLS_DIR ?? join(workspaceRoot, 'skills'))
 const builtinSkillsRoot = resolve(
   process.env.RAYA_BUILTIN_SKILLS_DIR ?? join(process.cwd(), 'skills', 'builtin')
@@ -90,9 +93,7 @@ let actions: SystemActionService | null = null
 let manager: ConversationManager | null = null
 let taskStore: TaskStoreService | null = null
 let modelSettings: ModelSettingsService | null = null
-let customApps: CustomAppService | null = null
 let skillService: SkillService | null = null
-let rpcServer: RpcServer | null = null
 let vaultBroker: VaultRequestBroker | null = null
 let providerKeyBroker: ProviderKeyRequestBroker | null = null
 let storageStatus: RuntimeReadyMessage['storageStatus'] = 'error'
@@ -274,15 +275,6 @@ function postSettingsAck(
   post(message)
 }
 
-function postAppsAck(
-  requestId: string,
-  ok: boolean,
-  payload: Omit<AppsAckMessage, 'type' | 'requestId' | 'ok'> = {}
-): void {
-  const message: AppsAckMessage = { type: 'apps-ack', requestId, ok, ...payload }
-  post(message)
-}
-
 function postSkillsAck(
   requestId: string,
   ok: boolean,
@@ -320,9 +312,6 @@ async function bootstrap(): Promise<void> {
   )
 
   // 握手与消息循环不依赖数据库：存储坏了也要能回答请求，界面才能显示错误。
-  runtimePort!.on('message', (event) => {
-    void handleMessage(event.data as MainToRuntimeMessage)
-  })
   runtimePort!.start()
 
   const ready: RuntimeReadyMessage = {
@@ -337,6 +326,12 @@ async function bootstrap(): Promise<void> {
   }
   runtimePort!.postMessage(ready)
   emitSnapshot()
+
+  // 初始化期间排队的请求现在可以按到达顺序处理了。
+  runtimeMessageReady = true
+  for (const message of pendingRuntimeMessages.splice(0)) {
+    void handleMessage(message)
+  }
 
   console.log(
     `[raya:runtime] ready protocol=${RUNTIME_PROTOCOL_VERSION} main_bot=idle storage=${storageStatus}`
@@ -355,14 +350,6 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     console.error(`[raya:runtime] 创建工作目录失败 path=${workspaceRoot}`, error)
   })
 
-  customApps = new CustomAppService({ userRoot: appsRoot, builtinRoot: builtinAppsRoot, binRoot: appBinDir })
-  await customApps.ensureRoots().catch((error: unknown) => {
-    console.error(`[raya:runtime] 创建工具包目录失败 path=${appsRoot}`, error)
-  })
-  await customApps.sync(activeRepo).catch((error: unknown) => {
-    console.error('[raya:runtime] 扫描工具包目录失败', error)
-  })
-  activeRepo.syncBuiltinAppGrants()
   const settings = await ModelSettingsService.create(activeRepo, databasePath)
   modelSettings = settings
   skillService = new SkillService({
@@ -391,31 +378,11 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   // 用户只能与团队 Chief 对话：清掉旧版本遗留的用户–成员直达会话。
   taskStore.purgeUserDirectTasks()
 
-  // 系统命令的本地 RPC：CLI 通过命名管道把请求送进运行时。
-  let rpcPipe: string | undefined
-  const rpcPipeName = `\\\\.\\pipe\\raya-runtime-${randomUUID()}`
-  const rpcAuthSecret = randomBytes(32).toString('hex')
-  const broker = new VaultRequestBroker(activeRepo, rpcAuthSecret)
+  // 保险库 / 供应商密钥卡片 broker 直接给原生工具使用，不再经过 CLI RPC。
+  const broker = new VaultRequestBroker(activeRepo)
   vaultBroker = broker
-  const keyBroker = new ProviderKeyRequestBroker(rpcAuthSecret)
+  const keyBroker = new ProviderKeyRequestBroker()
   providerKeyBroker = keyBroker
-  const server = createRpcServer({
-    pipeName: rpcPipeName,
-    context: {
-      modelSettings: settings,
-      rpcAuthSecret,
-      vault: broker,
-      providerKeys: keyBroker
-    }
-  })
-  try {
-    await server.start()
-    rpcServer = server
-    rpcPipe = rpcPipeName
-  } catch (error) {
-    console.error('[raya:rpc] start failed', error)
-    await server.stop().catch(() => undefined)
-  }
 
   manager = new ConversationManager({
     repo: activeRepo,
@@ -423,14 +390,10 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     tasks: taskStore,
     backend: new SdkSessionBackend(),
     workspaceRoot,
-    appBinDir,
-    rpcPipe,
-    rpcAuthSecret,
     vaultRequests: broker,
     providerKeys: keyBroker,
     emitChat: postChatEvent,
     modelSettings,
-    customApps,
     skills: skillService ?? undefined
   })
   broker.attachHost(manager)
@@ -736,69 +699,6 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       return
     }
 
-    case 'apps-list': {
-      try {
-        if (!repo) throw new Error('数据库尚未初始化。')
-        // 目录即事实：先扫描一次，新建 / 删除的工具包立刻反映到设置页。
-        await customApps?.sync(repo)
-        // 新出现的内置工具包也要立即补上系统管家的授权，避免列表与提示词短窗口不一致。
-        repo.syncBuiltinAppGrants()
-        postAppsAck(message.requestId, true, { apps: listAppAdminViews(repo) })
-      } catch (error) {
-        console.error('[raya:toolkits] list toolkits failed', error)
-        postAppsAck(message.requestId, false, { error: errorText(error) })
-      }
-      return
-    }
-
-    case 'apps-delete': {
-      try {
-        const activeRepo = requireRepo()
-        // 删除会清空开通关系，先记下曾开通它的 bot，删除后按新工具快照重建它们的会话。
-        const affectedBotIds = activeRepo
-          .listAppRegistrations(message.appId)
-          .map((registration) => registration.botId)
-        const deleted = await deleteCustomApp(activeRepo, customApps, message.appId)
-        await manager?.rebuildSessionsForBots(
-          affectedBotIds,
-          '工具包已删除，会话已按新工具重建。'
-        )
-        emitSnapshot()
-        postAppsAck(message.requestId, true, {
-          apps: listAppAdminViews(activeRepo),
-          deleted
-        })
-      } catch (error) {
-        console.error('[raya:toolkits] delete toolkit failed', error)
-        postAppsAck(message.requestId, false, { error: errorText(error) })
-      }
-      return
-    }
-
-    case 'apps-set-grants': {
-      try {
-        const activeRepo = requireRepo()
-        const grants = setAppGrants(activeRepo, message.appId, message.botIds)
-        if (grants.affectedBotIds.length > 0) {
-          await manager?.rebuildSessionsForBots(
-            grants.affectedBotIds,
-            '工具包授权对象已变更，会话已按新的工具包目录重建。'
-          )
-        }
-        console.log(
-          `[raya:toolkits] grants updated app=${message.appId} affected=${grants.affectedBotIds.join(',') || 'none'}`
-        )
-        postAppsAck(message.requestId, true, {
-          apps: grants.apps,
-          affectedBotIds: grants.affectedBotIds
-        })
-      } catch (error) {
-        console.error('[raya:toolkits] set grants failed', error)
-        postAppsAck(message.requestId, false, { error: errorText(error) })
-      }
-      return
-    }
-
     case 'skills-list': {
       try {
         if (!skillService) throw new Error('技能服务尚未初始化。')
@@ -942,10 +842,6 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
     case 'runtime-close': {
       vaultBroker?.dispose()
       providerKeyBroker?.dispose()
-      await rpcServer?.stop().catch((error: unknown) => {
-        console.error('[raya:rpc] stop failed', error)
-      })
-      rpcServer = null
       await manager?.closeAll().catch((error: unknown) => {
         console.error('[raya:runtime] close all conversations failed', error)
       })
@@ -983,10 +879,7 @@ function shutdown(reason: string): void {
   forceExit.unref()
   vaultBroker?.dispose()
   providerKeyBroker?.dispose()
-  void (rpcServer?.stop() ?? Promise.resolve())
-    .catch((error: unknown) => {
-      console.error('[raya:rpc] stop during shutdown failed', error)
-    })
+  void Promise.resolve()
     .then(() => manager?.closeAll() ?? Promise.resolve())
     .catch((error: unknown) => {
       console.error('[raya:runtime] close conversations during shutdown failed', error)

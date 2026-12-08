@@ -19,7 +19,6 @@ import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
-import { CustomAppService } from '../src/runtime/apps/custom.ts'
 import {
   INTERRUPTED_TURN_NOTICE_ID_PREFIX,
   INTERRUPTED_TURN_NOTICE_TEXT
@@ -31,7 +30,6 @@ const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-interrupted-turn')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
-const APPS_ROOT = join(WORK_DIR, 'apps')
 
 interface Check {
   name: string
@@ -53,17 +51,13 @@ async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
   await mkdir(WORKSPACE_ROOT, { recursive: true })
-  await mkdir(APPS_ROOT, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
-  process.env.RAYA_APPS_DIR = APPS_ROOT
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
-  const customApps = new CustomAppService({ userRoot: APPS_ROOT, builtinRoot: join(APPS_ROOT, 'builtin'), binRoot: join(APPS_ROOT, 'bin') })
-  await customApps.ensureRoots()
 
   const makeManager = (): ConversationManager => {
-    const actions = new SystemActionService(repo, () => undefined, () => undefined, undefined, customApps)
+    const actions = new SystemActionService(repo, () => undefined, () => undefined, undefined)
     const tasks = createTaskStoreService({
       repo,
       workspaceRoot: WORKSPACE_ROOT,
@@ -89,9 +83,7 @@ async function main(): Promise<void> {
       tasks,
       backend,
       workspaceRoot: WORKSPACE_ROOT,
-    appBinDir: join(APPS_ROOT, 'bin'),
       emitChat: () => undefined,
-      customApps
     })
   }
 

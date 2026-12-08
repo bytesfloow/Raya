@@ -24,8 +24,6 @@ import type {
   UpdateOrganizationInput
 } from '../../shared/organization'
 import type { OrganizationRepository } from '../../persistence'
-import type { GrantAppInput, RevokeAppInput } from '../../shared/apps'
-import { isBuiltinAppGrantable } from '../../shared/apps'
 import type { ModelSettingsService } from '../settings/model-settings'
 
 export type { SystemAction } from '../../shared/organization'
@@ -129,65 +127,6 @@ export class SystemActionService {
       case 'model_settings':
         if (!this.modelSettings) throw new Error('模型设置服务尚未初始化。')
         return
-      case 'grant_app':
-        this.validateGrantApp(action.input)
-        return
-      case 'revoke_app':
-        this.validateRevokeApp(action.input)
-        return
-    }
-  }
-
-  private resolveAppRef(ref: string) {
-    const text = (ref ?? '').trim()
-    const app =
-      this.repo.getApp(text) ??
-      this.repo.getAppByCommand(text) ??
-      this.repo.listApps().find((item) => item.name === text) ??
-      null
-    if (!app) throw new Error(`找不到工具包「${text}」。`)
-    return app
-  }
-
-  private resolveBotRef(ref: string) {
-    const text = (ref ?? '').trim()
-    const base = this.repo.getSnapshotBase()
-    const bot =
-      [
-        base.mainBot,
-        ...base.unassignedBots,
-        ...base.organizations.flatMap((org) => org.bots)
-      ].find((item) => item.id === text || item.name === text) ?? null
-    if (!bot) throw new Error(`找不到 bot「${text}」。`)
-    return bot
-  }
-
-  private validateGrantApp(input: GrantAppInput): void {
-    const app = this.resolveAppRef(input.appId)
-    const bot = this.resolveBotRef(input.botId)
-    if (app.status !== 'active') throw new Error(`工具包「${app.name}」已停用，不能开通。`)
-    if (app.kind === 'builtin' && !isBuiltinAppGrantable(app.id) && !bot.isMain) {
-      throw new Error('这个内置工具包只对系统管家可用，不能授权给团队 bot。')
-    }
-    const registration = this.repo
-      .listAppRegistrations(app.id)
-      .find((item) => item.botId === bot.id)
-    if (registration?.status === 'active') {
-      throw new Error(`「${bot.name}」已经开通了工具包「${app.name}」。`)
-    }
-  }
-
-  private validateRevokeApp(input: RevokeAppInput): void {
-    const app = this.resolveAppRef(input.appId)
-    const bot = this.resolveBotRef(input.botId)
-    if (app.kind === 'builtin' && !isBuiltinAppGrantable(app.id) && bot.isMain) {
-      throw new Error('这个内置工具包始终对系统管家可用，不能取消授权。')
-    }
-    const registration = this.repo
-      .listAppRegistrations(app.id)
-      .find((item) => item.botId === bot.id)
-    if (!registration || registration.status !== 'active') {
-      throw new Error(`「${bot.name}」当前没有开通工具包「${app.name}」。`)
     }
   }
 
@@ -674,28 +613,6 @@ export class SystemActionService {
         if (!this.modelSettings) throw new Error('模型设置服务尚未初始化。')
         const text = await this.modelSettings.applyOperations(action.input.operations)
         return { text, affectedOrganizationIds: [], notices: this.mainNotice(text) }
-      }
-      case 'grant_app': {
-        const app = this.resolveAppRef(action.input.appId)
-        const bot = this.resolveBotRef(action.input.botId)
-        this.repo.grantApp(app.id, bot.id, 'system')
-        const text = `已给「${bot.name}」开通工具包「${app.name}」（${app.command}）。`
-        return {
-          text,
-          affectedOrganizationIds: [],
-          notices: this.mainNotice(text)
-        }
-      }
-      case 'revoke_app': {
-        const app = this.resolveAppRef(action.input.appId)
-        const bot = this.resolveBotRef(action.input.botId)
-        this.repo.revokeApp(app.id, bot.id, 'system')
-        const text = `已取消「${bot.name}」对工具包「${app.name}」（${app.command}）的注册。`
-        return {
-          text,
-          affectedOrganizationIds: [],
-          notices: this.mainNotice(text)
-        }
       }
     }
   }

@@ -3,11 +3,11 @@
  *
  * 与保险库卡片的区别：密钥直接写进运行时的模型密钥存储，不经过主进程写库。
  * 流程：
- * 1. `raya provider bind` / `raya provider key set` 触发 request；
- * 2. broker 把卡片 part 追加到当前助手消息，挂起 CLI 的 RPC；
+ * 1. `raya_provider_bind` / `raya_provider_key_set` 工具触发 request；
+ * 2. broker 把卡片 part 追加到当前助手消息，挂起工具调用；
  * 3. 用户在卡片提交，值从 renderer → 主进程 → runtime；broker 调 onSubmit
- *    （内部走 ModelSettingsService.applyOperation），成功后唤醒 CLI；
- * 4. 取消 / 超时 / 会话关闭时更新卡片并结束挂起的 CLI。
+ *    （内部走 ModelSettingsService.applyOperation），成功后唤醒工具；
+ * 4. 取消 / 超时 / 会话关闭时更新卡片并结束挂起的工具调用。
  *
  * 本文件从不落盘或记录密钥值；值只在 submit 调用栈里短暂存在。
  */
@@ -16,14 +16,14 @@ import type {
   ChatProviderKeyRequestPart,
   ChatProviderKeyRequestView
 } from '../../shared/chat'
-import { verifyRpcIdentity } from '../rpc/auth'
+import type { AgentIdentity } from '../agent-tools/support'
 import {
   ProviderKeyRequestError,
   type ProviderKeyRequestParams,
-  type ProviderKeyRpcService
+  type ProviderKeyRequestService
 } from './types'
 
-/** 卡片有效期；shell 工具会把绑定 / 填密钥的等待上限单独放宽到 31 分钟。 */
+/** 卡片有效期；工具调用会一直等待到提交、取消或超时。 */
 export const PROVIDER_KEY_REQUEST_TIMEOUT_MS = 30 * 60_000
 
 export interface ProviderKeyCardHost {
@@ -60,33 +60,22 @@ export interface ProviderKeySubmitResult {
   error?: string
 }
 
-export class ProviderKeyRequestBroker implements ProviderKeyRpcService {
+export class ProviderKeyRequestBroker implements ProviderKeyRequestService {
   private readonly byId = new Map<string, PendingRequest>()
   private readonly byConversation = new Map<string, PendingRequest>()
   private host: ProviderKeyCardHost | null = null
 
-  constructor(
-    private readonly secret: string,
-    private readonly timeoutMs = PROVIDER_KEY_REQUEST_TIMEOUT_MS
-  ) {}
+  constructor(private readonly timeoutMs = PROVIDER_KEY_REQUEST_TIMEOUT_MS) {}
 
   attachHost(host: ProviderKeyCardHost): void {
     this.host = host
   }
 
   request(
-    token: string | undefined,
+    identity: AgentIdentity,
     params: ProviderKeyRequestParams,
     signal?: AbortSignal
   ): Promise<void> {
-    const identity = verifyRpcIdentity(token, this.secret)
-    if (!identity) {
-      throw new ProviderKeyRequestError(
-        'forbidden',
-        '当前命令不在可识别的 Raya 会话中运行，缺少有效的身份令牌。',
-        '请通过 Raya 的 shell 调用 raya。'
-      )
-    }
     if (identity.role !== 'system') {
       throw new ProviderKeyRequestError(
         'forbidden',

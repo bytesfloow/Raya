@@ -2,14 +2,14 @@
  * 保险库填写请求 broker（runtime 侧）。
  *
  * 流程：
- * 1. CLI 调 `vault.request`，runtime 校验身份 / 角色并检查条目状态；
+ * 1. `vault_request` 工具调用进入 runtime，校验身份 / 角色并检查条目状态；
  * 2. 主进程登记待处理请求（vault-request-open），成功后 runtime 把卡片 part
  *    追加到当前助手消息；
  * 3. 用户在界面提交，值只走 renderer → 主进程；主进程写库后回执
- *    `vault-request-result`，本 broker 更新卡片并唤醒挂起的 CLI；
+ *    `vault-request-result`，本 broker 更新卡片并唤醒挂起的工具调用；
  * 4. 超时 / 取消 / 会话关闭时更新卡片为失效并清理主进程记录。
  *
- * 本文件从不接触密钥值；CLI 只拿到条目名与 created 标记。
+ * 本文件从不接触密钥值；工具只拿到条目名与 created 标记。
  */
 import { randomUUID } from 'node:crypto'
 import type {
@@ -24,16 +24,16 @@ import {
   type VaultRequestInspection
 } from '../../shared/vault'
 import type { OrganizationRepository } from '../../persistence'
+import type { AgentIdentity } from '../agent-tools/support'
 import type {
   VaultListOutcome,
   VaultRequestOutcome,
   VaultRequestParams,
-  VaultRpcService
-} from '../rpc/capabilities'
-import { verifyRpcIdentity, type RpcIdentity } from '../rpc/auth'
+  VaultRequestService
+} from './types'
 import { vaultClient, type VaultCaller } from './client'
 
-/** 卡片有效期；CLI 的 shell 等待上限由 shell 工具单独放宽。 */
+/** 卡片有效期；工具调用会一直等待到提交、取消或超时。 */
 export const VAULT_REQUEST_TIMEOUT_MS = 30 * 60_000
 const MAX_DESCRIPTION_LENGTH = 500
 const MAX_GRANT_LABELS = 20
@@ -64,7 +64,7 @@ export interface VaultBrokerClient {
 interface PendingRequest {
   requestId: string
   conversationId: string
-  identity: RpcIdentity
+  identity: AgentIdentity
   view: ChatVaultRequestView
   timer: NodeJS.Timeout
   signal?: AbortSignal
@@ -73,14 +73,13 @@ interface PendingRequest {
   reject: (error: Error) => void
 }
 
-export class VaultRequestBroker implements VaultRpcService {
+export class VaultRequestBroker implements VaultRequestService {
   private readonly byId = new Map<string, PendingRequest>()
   private readonly byConversation = new Map<string, PendingRequest>()
   private host: VaultCardHost | null = null
 
   constructor(
     private readonly repo: OrganizationRepository,
-    private readonly secret: string,
     private readonly client: VaultBrokerClient = vaultClient
   ) {}
 
@@ -88,9 +87,8 @@ export class VaultRequestBroker implements VaultRpcService {
     this.host = host
   }
 
-  /** `vault list`：任何角色都能看自己可用的条目；worker 看不到 request 提示。 */
-  async list(token: string | undefined): Promise<VaultListOutcome> {
-    const identity = this.identity(token)
+  /** `vault_list`：任何角色都能看自己可用的条目；worker 看不到 request 提示。 */
+  async list(identity: AgentIdentity): Promise<VaultListOutcome> {
     const entries = await this.client.list({
       botId: identity.botId,
       organizationId: identity.organizationId,
@@ -102,13 +100,13 @@ export class VaultRequestBroker implements VaultRpcService {
     }
   }
 
-  /** `vault request`：只有系统管家 / Chief 能发起。 */
+  /** `vault_request`：只有系统管家 / Chief 能发起。 */
   request(
-    token: string | undefined,
+    identity: AgentIdentity,
     params: VaultRequestParams,
     signal?: AbortSignal
   ): Promise<VaultRequestOutcome> {
-    return this.startRequest(token, params, signal)
+    return this.startRequest(identity, params, signal)
   }
 
   /** 主进程写库完成 / 取消 / 过期回执。 */
@@ -194,11 +192,10 @@ export class VaultRequestBroker implements VaultRpcService {
   }
 
   private async startRequest(
-    token: string | undefined,
+    identity: AgentIdentity,
     params: VaultRequestParams,
     signal?: AbortSignal
   ): Promise<VaultRequestOutcome> {
-    const identity = this.identity(token)
     if (identity.role !== 'system' && identity.role !== 'chief') {
       throw new Error('只有系统管家或团队 Chief 可以发起密钥填写请求。')
     }
@@ -230,7 +227,7 @@ export class VaultRequestBroker implements VaultRpcService {
     )
     if (inspection.usable && !params.rotate) {
       throw new Error(
-        `当前 bot 已经可以使用条目「${name}」，无需填写；如需轮换密钥请加 --rotate。`
+        `当前 bot 已经可以使用条目「${name}」，无需填写；如需轮换密钥请传 rotate: true。`
       )
     }
 
@@ -356,14 +353,6 @@ export class VaultRequestBroker implements VaultRpcService {
     }
   }
 
-  private identity(token: string | undefined): RpcIdentity {
-    const identity = verifyRpcIdentity(token, this.secret)
-    if (!identity) {
-      throw new Error('当前命令不在可识别的 Raya 会话中运行，缺少有效的身份令牌。')
-    }
-    return identity
-  }
-
   private grantLabels(grants: VaultGrant[]): {
     labels: ChatVaultRequestGrant[]
     total: number
@@ -392,7 +381,7 @@ export class VaultRequestBroker implements VaultRpcService {
     return { labels, total: Math.max(grants.length, labels.length) }
   }
 
-  private grantAllows(grant: VaultGrant, identity: RpcIdentity): boolean {
+  private grantAllows(grant: VaultGrant, identity: AgentIdentity): boolean {
     if (grant.type === 'all') return true
     if (grant.type === 'organization') {
       return Boolean(identity.organizationId && grant.id === identity.organizationId)
