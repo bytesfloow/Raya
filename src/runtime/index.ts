@@ -33,6 +33,7 @@ import {
   type SettingsAckMessage,
   type SkillsAckMessage,
   type TaskAckMessage,
+  type ToolsAckMessage,
   type ProviderKeyAckMessage
 } from '../shared/runtime-protocol'
 import { SdkSessionBackend } from './chat/sdk-backend'
@@ -50,6 +51,7 @@ import { ModelSettingsService } from './settings/model-settings'
 import { readGeneralSettings, writeDebugMode } from './settings/general-settings'
 import { VaultRequestBroker } from './vault/request-broker'
 import { ProviderKeyRequestBroker } from './provider-keys/request-broker'
+import { ToolAuthorizationService } from './tools/authorization'
 import {
   recordActiveConversation,
   resolveActiveConversation
@@ -96,6 +98,7 @@ let modelSettings: ModelSettingsService | null = null
 let skillService: SkillService | null = null
 let vaultBroker: VaultRequestBroker | null = null
 let providerKeyBroker: ProviderKeyRequestBroker | null = null
+let toolAuthorization: ToolAuthorizationService | null = null
 let storageStatus: RuntimeReadyMessage['storageStatus'] = 'error'
 let storageMessage = 'SQLite 尚未初始化。'
 /** 存储打不开时的可读说明；有值时所有需要数据库的请求都直接把它报给界面。 */
@@ -284,6 +287,15 @@ function postSkillsAck(
   post(message)
 }
 
+function postToolsAck(
+  requestId: string,
+  ok: boolean,
+  payload: Omit<ToolsAckMessage, 'type' | 'requestId' | 'ok'> = {}
+): void {
+  const message: ToolsAckMessage = { type: 'tools-ack', requestId, ok, ...payload }
+  post(message)
+}
+
 function postProviderKeyAck(requestId: string, ok: boolean, error?: string): void {
   const message: ProviderKeyAckMessage = {
     type: 'provider-key-ack',
@@ -383,6 +395,11 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   vaultBroker = broker
   const keyBroker = new ProviderKeyRequestBroker()
   providerKeyBroker = keyBroker
+  toolAuthorization = new ToolAuthorizationService(activeRepo)
+  const prunedToolGrants = toolAuthorization.initialize()
+  if (prunedToolGrants > 0) {
+    console.log(`[raya:tools] pruned ${prunedToolGrants} stale tool grant rows`)
+  }
 
   manager = new ConversationManager({
     repo: activeRepo,
@@ -394,7 +411,8 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     providerKeys: keyBroker,
     emitChat: postChatEvent,
     modelSettings,
-    skills: skillService ?? undefined
+    skills: skillService ?? undefined,
+    toolAuthorization
   })
   broker.attachHost(manager)
   keyBroker.attachHost(manager)
@@ -798,6 +816,35 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       } catch (error) {
         console.error('[raya:skills] delete failed', error)
         postSkillsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'tools-get-authorization': {
+      try {
+        if (!toolAuthorization) throw new Error('工具授权服务尚未初始化。')
+        postToolsAck(message.requestId, true, { authorization: toolAuthorization.getView() })
+      } catch (error) {
+        console.error('[raya:tools] get authorization failed', error)
+        postToolsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'tools-set-grant': {
+      try {
+        if (!toolAuthorization) throw new Error('工具授权服务尚未初始化。')
+        const authorization = toolAuthorization.setGrant(
+          message.botId,
+          message.toolId,
+          message.granted
+        )
+        // 工具集是会话创建时的快照；改完授权后丢弃受影响会话，下一条消息按新授权重建。
+        await manager?.rebuildSessionsForBots([message.botId], '工具授权已变更。')
+        postToolsAck(message.requestId, true, { authorization })
+      } catch (error) {
+        console.error('[raya:tools] set grant failed', error)
+        postToolsAck(message.requestId, false, { error: errorText(error) })
       }
       return
     }

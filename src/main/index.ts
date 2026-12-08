@@ -328,6 +328,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.skillsOpenDirectory, (_event, skillId: unknown) =>
     openUserSkillDirectory(skillId)
   )
+  ipcMain.handle(IPC_CHANNELS.toolsGetAuthorization, () =>
+    requireSupervisor().getToolAuthorization()
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.toolsSetGrant,
+    (_event, botId: unknown, toolId: unknown, granted: unknown) =>
+      requireSupervisor().setToolGrant(
+        requireString(botId, 'bot 标识'),
+        requireString(toolId, '工具标识'),
+        requireBoolean(granted, '授权开关')
+      )
+  )
   ipcMain.handle(IPC_CHANNELS.vaultList, () => requireVault().listView())
   ipcMain.handle(IPC_CHANNELS.vaultCreate, (_event, input: unknown) =>
     requireVault().create(requireVaultCreateInput(input))

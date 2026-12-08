@@ -5,9 +5,10 @@ import type { OrganizationSnapshot } from '@shared/organization'
 import type { GeneralSettingsView } from '@shared/general-settings'
 import { decodeModelRef, encodeModelRef, type KeyDraft } from '../lib/model-settings'
 import { SkillsSettings } from './SkillsSettings'
+import { ToolSettings } from './ToolSettings'
 import { VaultSettings } from './VaultSettings'
 
-type Category = 'general' | 'providers' | 'models' | 'vault' | 'skills'
+type Category = 'general' | 'providers' | 'models' | 'tools' | 'vault' | 'skills'
 type ProviderView = 'empty' | 'list' | 'add' | 'edit'
 
 interface AddForm {
@@ -344,7 +345,9 @@ export function SettingsPage({
         ? 'vault'
         : category === 'skills'
           ? 'skills'
-          : !modelReady
+          : category === 'tools'
+            ? 'tools'
+            : !modelReady
             ? 'loading'
             : category === 'models'
               ? candidates.some((item) => item.available)
@@ -384,6 +387,15 @@ export function SettingsPage({
         </button>
         <button
           type="button"
+          className={`settings-cat${category === 'tools' ? ' active' : ''}`}
+          aria-current={category === 'tools' ? 'page' : undefined}
+          data-settings-cat="tools"
+          onClick={() => switchCategory('tools')}
+        >
+          工具
+        </button>
+        <button
+          type="button"
           className={`settings-cat${category === 'vault' ? ' active' : ''}`}
           aria-current={category === 'vault' ? 'page' : undefined}
           data-settings-cat="vault"
@@ -418,6 +430,7 @@ export function SettingsPage({
 
           {baseView === 'vault' ? <VaultSettings snapshot={snapshot} /> : null}
           {baseView === 'skills' ? <SkillsSettings snapshot={snapshot} /> : null}
+          {baseView === 'tools' ? <ToolSettings /> : null}
 
           {baseView === 'general' ? (
             <section className="settings-view" data-settings-view="general">

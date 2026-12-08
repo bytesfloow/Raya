@@ -17,9 +17,11 @@ import * as conversations from './conversation-store'
 import * as orgs from './organization-store'
 import * as skills from './skill-store'
 import * as tasks from './task-store'
+import * as tools from './tool-store'
 import type {
   CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
-  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, UpsertConversationInput
+  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, ToolGrantRecord,
+  UpsertConversationInput
 } from './repository'
 import type { ConversationRecord } from './rows'
 import { initializeDatabase } from './schema'
@@ -29,7 +31,8 @@ export { DRIVER } from './db'
 export { nowIso } from './db'
 export type {
   CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
-  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, UpsertConversationInput
+  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, ToolGrantRecord,
+  UpsertConversationInput
 } from './repository'
 export type { ConversationRecord }
 
@@ -289,6 +292,21 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   pruneSkillGrants(existingSkillIds: Iterable<string>): string[] {
     const db = this.conn
     return transaction(db, () => skills.pruneSkillGrants(db, existingSkillIds))
+  }
+
+  /* ------------------------------ 工具授权 ------------------------------ */
+
+  listToolGrants(): ToolGrantRecord[] { return tools.listToolGrants(this.conn) }
+
+  setToolGrant(toolId: string, botId: string, granted: boolean | null): void {
+    const db = this.conn
+    const changed = transaction(db, () => tools.setToolGrant(db, toolId, botId, granted))
+    if (changed) this.touchRevision()
+  }
+
+  pruneToolGrants(existingToolIds: Iterable<string>): number {
+    const db = this.conn
+    return transaction(db, () => tools.pruneToolGrants(db, existingToolIds))
   }
 
   /** 每次取连接都重新检查：close() 之后 db 为 null，绝不缓存 prepare 语句。 */

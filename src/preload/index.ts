@@ -160,6 +160,16 @@ const api: RayaApi = {
       await ipcRenderer.invoke(IPC_CHANNELS.skillsOpenDirectory, skillId)
     }
   },
+  tools: {
+    getAuthorization: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.toolsGetAuthorization) as Promise<
+        import('../shared/tools').ToolAuthorizationView
+      >,
+    setGrant: (botId, toolId, granted) =>
+      ipcRenderer.invoke(IPC_CHANNELS.toolsSetGrant, botId, toolId, granted) as Promise<
+        import('../shared/tools').ToolAuthorizationView
+      >
+  },
   vault: {
     list: () =>
       ipcRenderer.invoke(IPC_CHANNELS.vaultList) as Promise<

@@ -38,6 +38,7 @@ import type {
   SkillUploadPreview,
   SkillUploadResult
 } from '../shared/skills'
+import type { ToolAuthorizationView } from '../shared/tools'
 import type {
   VaultRequestCancelInput,
   VaultRequestCancelResult,
@@ -69,6 +70,7 @@ import {
   type SettingsAckMessage,
   type SkillsAckMessage,
   type TaskAckMessage,
+  type ToolsAckMessage,
   type VaultAckMessage,
   type ProviderKeyAckMessage
 } from '../shared/runtime-protocol'
@@ -591,6 +593,32 @@ export class RuntimeSupervisor {
     return ack.visibility
   }
 
+  /* ------------------------------- 工具授权 ------------------------------- */
+
+  async getToolAuthorization(): Promise<ToolAuthorizationView> {
+    const ack = await this.request<ToolsAckMessage>(
+      { type: 'tools-get-authorization', requestId: randomUUID() },
+      '读取工具授权',
+      ORG_REQUEST_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.authorization) throw new Error(ack.error ?? '读取工具授权失败。')
+    return ack.authorization
+  }
+
+  async setToolGrant(
+    botId: string,
+    toolId: string,
+    granted: boolean
+  ): Promise<ToolAuthorizationView> {
+    const ack = await this.request<ToolsAckMessage>(
+      { type: 'tools-set-grant', requestId: randomUUID(), botId, toolId, granted },
+      '保存工具授权',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.authorization) throw new Error(ack.error ?? '保存工具授权失败。')
+    return ack.authorization
+  }
+
   async getArchive(archiveId: string): Promise<ArchiveDetail> {
     const ack = await this.request<TaskAckMessage>(
       { type: 'task-get-archive', requestId: randomUUID(), archiveId },
@@ -1034,6 +1062,9 @@ export class RuntimeSupervisor {
         this.resolveRequest(message.requestId, message)
         return
       case 'skills-ack':
+        this.resolveRequest(message.requestId, message)
+        return
+      case 'tools-ack':
         this.resolveRequest(message.requestId, message)
         return
       case 'vault-list':

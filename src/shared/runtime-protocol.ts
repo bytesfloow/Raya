@@ -41,6 +41,7 @@ import type {
   SkillUploadResult
 } from './skills'
 import type { VaultAgentEntry, VaultRequestInspection } from './vault'
+import type { ToolAuthorizationView } from './tools'
 
 /**
  * 10：用户只能与团队 Chief 对话，移除用户–成员直达任务（task-start / archive / delete）；
@@ -50,9 +51,10 @@ import type { VaultAgentEntry, VaultRequestInspection } from './vault'
  * 14：聊天增量携带 partId，并新增有序输出块 chat-part 事件。
  * 16：新增保险库填写卡片的挂起请求与结果回执。
  * 17：移除工具包机制，系统管理 / 保险库改走原生工具。
+ * 18：新增内置工具授权（角色默认 + bot 覆盖）。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 17
+export const RUNTIME_PROTOCOL_VERSION = 18
 
 export interface PingRequest {
   type: 'ping'
@@ -275,6 +277,31 @@ export interface SkillsAckMessage {
   visibility?: SkillVisibilityResult
 }
 
+/* ------------------------------- 工具授权 ------------------------------- */
+
+export interface ToolsGetAuthorizationRequest {
+  type: 'tools-get-authorization'
+  requestId: string
+}
+
+/** 写入 bot 级覆盖；与角色默认相同会删除覆盖。 */
+export interface ToolsSetGrantRequest {
+  type: 'tools-set-grant'
+  requestId: string
+  botId: string
+  toolId: string
+  granted: boolean
+}
+
+/** 对 tools-* 请求的统一应答。 */
+export interface ToolsAckMessage {
+  type: 'tools-ack'
+  requestId: string
+  ok: boolean
+  error?: string
+  authorization?: ToolAuthorizationView
+}
+
 /** 保险库：runtime 只报条目名，主进程校验授权并返回本次要用的值。 */
 export interface VaultListRequest {
   type: 'vault-list'
@@ -426,6 +453,8 @@ export type MainToRuntimeMessage =
   | SkillsRefreshRequest
   | SkillsSetVisibilityRequest
   | SkillsDeleteRequest
+  | ToolsGetAuthorizationRequest
+  | ToolsSetGrantRequest
   | VaultAckMessage
   | VaultRequestResultMessage
   | ProviderKeySubmitRequest
@@ -554,6 +583,7 @@ export type RuntimeToMainMessage =
   | SettingsAckMessage
 
   | SkillsAckMessage
+  | ToolsAckMessage
   | VaultListRequest
   | VaultResolveRequest
   | VaultInspectRequest

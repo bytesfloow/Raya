@@ -89,6 +89,17 @@ export interface SkillGrantRecord {
   createdAt: string
 }
 
+/**
+ * 工具授权覆盖：只存与角色默认不同的项。
+ * 没有记录时按工具目录的 defaultRoles 计算；有记录时以 granted 为准。
+ */
+export interface ToolGrantRecord {
+  toolId: string
+  botId: string
+  granted: boolean
+  updatedAt: string
+}
+
 export interface SnapshotBase {
   mainBot: BotRecord
   organizations: OrganizationView[]
@@ -165,4 +176,12 @@ export interface OrganizationRepository {
   deleteSkillGrants(skillId: string): string[]
   /** 清理磁盘上已不存在的技能授权；返回受影响的 bot id。 */
   pruneSkillGrants(existingSkillIds: Iterable<string>): string[]
+
+  /* ------------------------------- 工具授权 ------------------------------- */
+
+  listToolGrants(): ToolGrantRecord[]
+  /** 写入 bot 级工具覆盖；granted 为 null 时删除覆盖、回到角色默认。 */
+  setToolGrant(toolId: string, botId: string, granted: boolean | null): void
+  /** 清理目录里已不存在的工具覆盖；返回删除条数。 */
+  pruneToolGrants(existingToolIds: Iterable<string>): number
 }

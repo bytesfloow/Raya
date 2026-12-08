@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -46,6 +46,8 @@ function applyAdditiveMigrations(db: DatabaseSync): void {
   addColumnIfMissing(db, 'conversation_messages', 'parts_json', 'parts_json TEXT')
   // 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。
   createSkillGrantsTable(db)
+  // 工具授权覆盖：只存与角色默认不同的项。
+  createToolGrantsTable(db)
 }
 
 function createSkillGrantsTable(db: DatabaseSync): void {
@@ -59,6 +61,20 @@ function createSkillGrantsTable(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS ix_skill_grants_skill ON skill_grants(skill_id);
     CREATE INDEX IF NOT EXISTS ix_skill_grants_bot ON skill_grants(bot_id);
+  `)
+}
+
+function createToolGrantsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tool_grants (
+      tool_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      granted INTEGER NOT NULL CHECK (granted IN (0, 1)),
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tool_id, bot_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_tool_grants_bot ON tool_grants(bot_id);
   `)
 }
 
@@ -232,6 +248,17 @@ function createSchema(db: DatabaseSync): void {
 
       CREATE INDEX IF NOT EXISTS ix_skill_grants_skill ON skill_grants(skill_id);
       CREATE INDEX IF NOT EXISTS ix_skill_grants_bot ON skill_grants(bot_id);
+
+      -- 工具授权覆盖：只存与角色默认不同的项，删除记录即恢复默认。
+      CREATE TABLE IF NOT EXISTS tool_grants (
+        tool_id TEXT NOT NULL,
+        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        granted INTEGER NOT NULL CHECK (granted IN (0, 1)),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tool_id, bot_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS ix_tool_grants_bot ON tool_grants(bot_id);
     `)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
     db.exec('COMMIT;')

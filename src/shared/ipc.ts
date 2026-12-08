@@ -30,6 +30,7 @@ import type {
   SkillUploadPreview,
   SkillUploadResult
 } from './skills'
+import type { ToolAuthorizationView } from './tools'
 import type {
   VaultCreateInput,
   VaultRequestCancelInput,
@@ -84,6 +85,8 @@ export const IPC_CHANNELS = {
   skillsSetVisibility: 'skills:set-visibility',
   skillsDelete: 'skills:delete',
   skillsOpenDirectory: 'skills:open-directory',
+  toolsGetAuthorization: 'tools:get-authorization',
+  toolsSetGrant: 'tools:set-grant',
   vaultList: 'vault:list',
   vaultCreate: 'vault:create',
   vaultUpdate: 'vault:update',
@@ -199,6 +202,12 @@ export interface RayaApi {
     remove: (skillId: string) => Promise<SkillVisibilityResult>
     /** 仅用户技能；在系统文件浏览器中定位到技能目录。 */
     openDirectory: (skillId: string) => Promise<void>
+  }
+  tools: {
+    /** 当前内置工具目录与每个 bot 的最终授权状态。 */
+    getAuthorization: () => Promise<ToolAuthorizationView>
+    /** 修改单个 bot 的工具授权；与角色默认相同会恢复默认。 */
+    setGrant: (botId: string, toolId: string, granted: boolean) => Promise<ToolAuthorizationView>
   }
   vault: {
     /** 列出全部条目（设置页视图）；绝不返回密钥值。 */

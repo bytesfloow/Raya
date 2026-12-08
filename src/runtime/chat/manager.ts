@@ -53,6 +53,7 @@ import { VAULT_FILE_NAME } from '../../shared/vault'
 import { ChatDebugSnapshotStore } from './debug-snapshots'
 import type { VaultRequestBroker } from '../vault/request-broker'
 import type { ProviderKeyRequestBroker } from '../provider-keys/request-broker'
+import type { ToolAuthorizationService } from '../tools/authorization'
 
 interface ConversationManagerOptions {
   repo: OrganizationRepository
@@ -67,6 +68,8 @@ interface ConversationManagerOptions {
   emitChat: (event: ChatEvent) => void
   modelSettings?: ModelSettingsService
   skills?: SkillService
+  /** 工具授权：会话创建时计算一次最终工具集。 */
+  toolAuthorization?: ToolAuthorizationService
 }
 
 function defaultTitle(instructions: string): string {
@@ -184,6 +187,7 @@ export class ConversationManager {
   private readonly emitChat: (event: ChatEvent) => void
   private readonly modelSettings?: ModelSettingsService
   private readonly skills?: SkillService
+  private readonly toolAuthorization?: ToolAuthorizationService
   private readonly services = new Map<string, ConversationService>()
   private readonly creating = new Map<string, Promise<ConversationService>>()
   private readonly debugSnapshots: ChatDebugSnapshotStore
@@ -201,6 +205,7 @@ export class ConversationManager {
     this.emitChat = options.emitChat
     this.modelSettings = options.modelSettings
     this.skills = options.skills
+    this.toolAuthorization = options.toolAuthorization
     this.debugSnapshots = new ChatDebugSnapshotStore(this.repo)
   }
 
@@ -754,12 +759,19 @@ export class ConversationManager {
     access: 'readwrite' | 'readonly',
     identity: AgentIdentity
   ): Promise<{ tools: unknown[] }> {
+    // 工具授权是角色默认 + bot 覆盖；会话创建时计算一次，变更后由
+    // rebuildSessionsForBots 丢弃服务，下一条消息再按新授权重建。
+    const grantedToolIds = this.toolAuthorization?.effectiveGrantedToolIds(
+      identity.botId,
+      identity.role
+    )
     const tools = await createToolsForRole({
       role,
       workspaceDir,
       access,
       services: this.toolServices(),
-      identity
+      identity,
+      grantedToolIds
     })
     return { tools }
   }
