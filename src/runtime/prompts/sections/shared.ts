@@ -14,7 +14,7 @@ import { renderSkillCatalog } from '../../skills/catalog'
  * 只放进系统管家和 Chief；团队成员的身份句不提产品名。
  */
 export const RAYA_PRODUCT_INTRO =
-  'Raya 分成系统管家和团队。系统管家不属于任何团队，管理模型提供商、预选模型、默认与覆盖，也可以创建和编辑团队、成员、角色模板。团队里有 Chief 和成员。用户可以和系统管家、Chief 对话，把工作交给 Chief；成员的任务会话只能只读查看。只有 Chief 派发任务，成员向直接派发者汇报，由派发者决定是否归档。'
+  'Raya 分成系统管家和团队。系统管家不属于任何团队，管理模型提供商、预选模型、默认与覆盖，也可以创建和编辑团队、成员、角色模板。团队承接用户交给的工作。Chief 和用户对话，派发任务，并决定是否归档。成员执行任务，向直接派发者汇报；任务会话只读。'
 
 export function renderRoleIdentity(input: {
   organization: OrganizationView
