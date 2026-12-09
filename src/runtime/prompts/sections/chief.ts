@@ -1,5 +1,6 @@
 import type { ChiefPromptContext, PromptSpec } from '../types'
 import {
+  RAYA_PRODUCT_INTRO,
   renderCustomInstructions,
   renderRoleIdentity,
   renderSkills,
@@ -7,19 +8,20 @@ import {
 } from './shared'
 
 export const chiefPromptSpec: PromptSpec<ChiefPromptContext> = {
-  version: 'chief@2',
+  version: 'chief@10',
   sections: [
     {
       id: 'identity',
       title: '身份',
       source: 'role',
       render: ({ organization, chief, profile }) =>
-        renderRoleIdentity({
+        `${RAYA_PRODUCT_INTRO}
+${renderRoleIdentity({
           organization,
           bot: chief,
           profile,
           roleLabel: '团队 Chief'
-        })
+        })}`
     },
     {
       id: 'members',
