@@ -292,6 +292,23 @@ export function SessionDebugDialog({
             <div className="debug-body" role="tabpanel">
               {tab === 'prompt' ? (
                 <div className="debug-prompt" data-debug-prompt>
+                  {snapshot.promptSections?.length ? (
+                    <details className="debug-sections" data-debug-sections>
+                      <summary>
+                        提示词分段 · {snapshot.promptSections.length} 段
+                        {snapshot.promptVersion ? ` · ${snapshot.promptVersion}` : ''}
+                      </summary>
+                      <ul>
+                        {snapshot.promptSections.map((section) => (
+                          <li key={section.id}>
+                            <span>{section.title}</span>
+                            <code>{section.source}</code>
+                            <span>{section.chars} 字</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
                   {snapshot.systemPrompt.trim() ? (
                     <MarkdownBody text={snapshot.systemPrompt} />
                   ) : (

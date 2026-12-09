@@ -11,10 +11,17 @@ import type {
   MoveMemberInput, OrganizationView, TaskEventView, TaskRecord, UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
+import type {
+  CreatePromptProfileInput,
+  DeletePromptProfileInput,
+  PromptProfileRecord,
+  UpdatePromptProfileInput
+} from '../shared/prompts'
 import { DEFAULT_CURRENT_ORG_KEY, DRIVER, describeSqliteError, requireDb, transaction } from './db'
 import * as appState from './app-state-store'
 import * as conversations from './conversation-store'
 import * as orgs from './organization-store'
+import * as promptProfiles from './prompt-profile-store'
 import * as skills from './skill-store'
 import * as tasks from './task-store'
 import * as tools from './tool-store'
@@ -120,6 +127,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     return {
       mainBot, unassignedBots,
       organizations: orgs.listOrganizations(this.conn),
+      promptProfiles: promptProfiles.listPromptProfiles(this.conn),
       currentOrganizationId: this.getCurrentOrganizationId(),
       revision: this.revision
     }
@@ -198,6 +206,34 @@ class SqliteOrganizationRepository implements OrganizationRepository {
   deleteOrganization(input: DeleteOrganizationInput): void {
     orgs.deleteOrganizationRecord(this.conn, input)
     this.touchRevision()
+  }
+
+  /* ------------------------------- 角色模板 ------------------------------- */
+
+  listPromptProfiles(): PromptProfileRecord[] {
+    return promptProfiles.listPromptProfiles(this.conn)
+  }
+
+  getPromptProfile(profileId: string): PromptProfileRecord | null {
+    return promptProfiles.getPromptProfile(this.conn, profileId)
+  }
+
+  createPromptProfile(input: CreatePromptProfileInput): PromptProfileRecord {
+    const created = promptProfiles.createPromptProfileRecord(this.conn, input)
+    this.touchRevision()
+    return created
+  }
+
+  updatePromptProfile(input: UpdatePromptProfileInput): PromptProfileRecord {
+    const updated = promptProfiles.updatePromptProfileRecord(this.conn, input)
+    this.touchRevision()
+    return updated
+  }
+
+  deletePromptProfile(input: DeletePromptProfileInput): { affectedBotIds: string[] } {
+    const result = promptProfiles.deletePromptProfileRecord(this.conn, input.profileId)
+    this.touchRevision()
+    return result
   }
 
   /* ------------------------- 任务 / 消息 / 归档 ------------------------- */

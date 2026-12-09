@@ -33,7 +33,11 @@ import {
 } from '../../shared/chat'
 
 import type { TaskRecord } from '../../shared/organization'
-import type { ChatDebugSnapshot, DebugToolDefinition } from '../../shared/debug'
+import type {
+  ChatDebugPromptSection,
+  ChatDebugSnapshot,
+  DebugToolDefinition
+} from '../../shared/debug'
 import type {
   AgentSessionHandle,
   SessionBackend,
@@ -72,6 +76,8 @@ export interface ConversationServiceOptions {
   organizationId: string | null
   workspaceDir: string
   systemPrompt: string
+  /** 提示词注册表版本与分段；只用于调试快照，不参与生成。 */
+  promptMeta?: { version: string; sections: ChatDebugPromptSection[] }
   backend: SessionBackend
   emit: (event: ChatEvent) => void
   customTools?: unknown[]
@@ -201,6 +207,7 @@ export class ConversationService {
   private historyClearedAt: string | null
 
   private readonly onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
+  private readonly promptMeta?: { version: string; sections: ChatDebugPromptSection[] }
   private readonly internalQueue: string[] = []
   private draining = false
   private initialMessages: ChatMessage[]
@@ -243,6 +250,7 @@ export class ConversationService {
     this.historyClearedAt = options.historyClearedAt ?? null
 
     this.onRoundSnapshot = options.onRoundSnapshot
+    this.promptMeta = options.promptMeta
     this.initialMessages = options.initialMessages ?? []
 
     this.state = {
@@ -483,6 +491,12 @@ export class ConversationService {
       capturedAt: new Date().toISOString(),
       model: info?.model ?? this.state.model ?? null,
       systemPrompt: info?.systemPrompt ?? this.systemPrompt,
+      ...(this.promptMeta
+        ? {
+            promptVersion: this.promptMeta.version,
+            promptSections: this.promptMeta.sections
+          }
+        : {}),
       tools: info?.tools ?? debugToolsFromRaw(this.customTools)
     }
 

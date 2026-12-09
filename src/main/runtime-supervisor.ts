@@ -1464,6 +1464,12 @@ function cloneSnapshot(snapshot: OrganizationSnapshot): OrganizationSnapshot {
       bots: organization.bots.map((bot) => ({ ...bot }))
     })),
     unassignedBots: snapshot.unassignedBots.map((bot) => ({ ...bot })),
+    promptProfiles: snapshot.promptProfiles.map((profile) => ({
+      ...profile,
+      responsibilities: [...profile.responsibilities],
+      methods: [...profile.methods],
+      boundaries: [...profile.boundaries]
+    })),
     tasks: snapshot.tasks.map((task) => ({ ...task })),
     taskEvents: snapshot.taskEvents.map((event) => ({ ...event })),
     archives: snapshot.archives.map((archive) => ({ ...archive })),

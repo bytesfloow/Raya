@@ -16,9 +16,8 @@ import { DatabaseSync } from 'node:sqlite'
 import type { OrganizationRepository, SkillGrantRecord } from '../src/persistence/index.ts'
 import type { SkillSummary } from '../src/shared/skills.ts'
 import { openPrimaryStorage } from '../src/runtime/storage/primary.ts'
-import { buildChiefSystemPrompt } from '../src/runtime/chat/prompts.ts'
+import { buildChiefPrompt, buildMainBotPrompt } from '../src/runtime/prompts/build.ts'
 import { createComputerTools } from '../src/runtime/computer/tools.ts'
-import { buildMainBotSystemPrompt } from '../src/runtime/main-bot/prompt.ts'
 import { renderSkillCatalog } from '../src/runtime/skills/catalog.ts'
 import { SkillService } from '../src/runtime/skills/service.ts'
 
@@ -224,7 +223,7 @@ async function main(): Promise<void> {
   const emptyCatalog = renderSkillCatalog([])
   ok(
     '没有可用技能时明确提示',
-    emptyCatalog.includes('技能：') && emptyCatalog.includes('你当前没有可用的技能')
+    emptyCatalog.includes('技能：') && emptyCatalog.includes('暂无')
   )
 
   const chiefBot = {
@@ -234,6 +233,7 @@ async function main(): Promise<void> {
     title: '总指挥',
     responsibilities: '协调',
     systemPrompt: '',
+    promptProfileId: null,
     organizationId: 'org-check',
     isChief: true,
     isMain: false,
@@ -256,8 +256,27 @@ async function main(): Promise<void> {
     updatedAt: '',
     bots: [chiefBot, workerBot]
   }
-  const chiefPrompt = buildChiefSystemPrompt(orgView, chiefBot, [], forBotA)
-  const mainPrompt = buildMainBotSystemPrompt(undefined, forBotA)
+  const mainBotRecord = {
+    ...chiefBot,
+    id: 'bot-main',
+    name: '系统管家',
+    isChief: false,
+    isMain: true,
+    organizationId: null
+  }
+  const chiefPrompt = buildChiefPrompt({
+    organization: orgView,
+    chief: chiefBot,
+    skills: forBotA,
+    profile: null,
+    customInstructions: chiefBot.systemPrompt
+  }).text
+  const mainPrompt = buildMainBotPrompt({
+    mainBot: mainBotRecord,
+    skills: forBotA,
+    profile: null,
+    customInstructions: ''
+  }).text
   ok(
     'Chief 提示词注入已设为可见技能',
     chiefPrompt.includes('meeting-notes') && chiefPrompt.includes(forBotA[0].filePath)
@@ -265,7 +284,12 @@ async function main(): Promise<void> {
   ok('系统管家提示词注入已设为可见技能', mainPrompt.includes('meeting-notes'))
   ok(
     '系统管家没有可用技能时明确提示',
-    buildMainBotSystemPrompt(undefined, []).includes('你当前没有可用的技能')
+    buildMainBotPrompt({
+      mainBot: mainBotRecord,
+      skills: [],
+      profile: null,
+      customInstructions: ''
+    }).text.includes('技能：暂无。')
   )
 
   const preview = await service.inspectUpload(join(UPLOAD_ROOT, 'meeting-notes'))

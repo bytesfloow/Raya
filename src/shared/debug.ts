@@ -21,6 +21,14 @@ export interface DebugToolDefinition {
   outputSchema?: Record<string, unknown>
 }
 
+/** 系统提示词中一个 section 的来源与体量；用于调试面板定位内容。 */
+export interface ChatDebugPromptSection {
+  id: string
+  title: string
+  source: 'platform' | 'role' | 'profile' | 'context' | 'custom'
+  chars: number
+}
+
 /** 一个会话最后一轮实际使用的系统提示词与工具。 */
 export interface ChatDebugSnapshot {
   conversationId: string
@@ -30,6 +38,10 @@ export interface ChatDebugSnapshot {
   model: string | null
   /** 该轮实际生效的完整系统提示词。 */
   systemPrompt: string
+  /** 提示词注册表版本；旧快照可能没有。 */
+  promptVersion?: string
+  /** 系统提示词的分段来源；旧快照可能没有。 */
+  promptSections?: ChatDebugPromptSection[]
   /** 当前注册的工具；active 标记是否已声明给模型。 */
   tools: DebugToolDefinition[]
 }

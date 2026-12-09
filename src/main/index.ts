@@ -263,6 +263,9 @@ const SYSTEM_ACTION_KINDS = new Set([
   'delete_member',
   'copy_organization',
   'delete_organization',
+  'create_prompt_profile',
+  'update_prompt_profile',
+  'delete_prompt_profile',
   'model_settings'
 ])
 

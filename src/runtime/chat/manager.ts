@@ -32,10 +32,8 @@ import { nowIso, type OrganizationRepository } from '../../persistence'
 import type { AppliedAction, SystemAction, SystemActionService } from '../organization/actions'
 import type { SessionBackend } from './backend'
 import { interruptedTurnNotice } from './interrupted'
-import { buildChiefSystemPrompt, buildTaskSystemPrompt } from './prompts'
+import { buildChiefPrompt, buildMainBotPrompt, buildTaskPrompt } from '../prompts/build'
 import { ConversationService } from './service'
-import { buildMainBotSystemPrompt } from '../main-bot/prompt'
-import { renderMainBotOverview } from '../main-bot/overview'
 import type { TaskToolContext } from '../tasks/context'
 import { taskWorkspaceDir } from '../workspace/paths'
 import { createToolsForRole } from '../computer/toolset'
@@ -492,6 +490,13 @@ export class ConversationManager {
       case 'delete_organization':
         // 团队的 bot 随团队一起消失，没有可重建的会话；
         // 遗留的 Chief / 任务会话由 discardSessionsOfVanishedSubjects 丢弃。
+        return affected
+      case 'create_prompt_profile':
+        // 新模板尚未被任何成员使用。
+        return affected
+      case 'update_prompt_profile':
+      case 'delete_prompt_profile':
+        // 受影响的成员由 applied.affectedBotIds 带入，这里不需要额外推导。
         return affected
       default: {
         const unknownKind = (action as { kind: string }).kind
@@ -1317,11 +1322,6 @@ export class ConversationManager {
       await mkdir(sessionDir, { recursive: true })
       const persisted = this.bindDurableConversation(conversationId, 'main', null)
       const skills = await this.skillsForBot(mainBot.id)
-      // 系统现状随提示词一起注入：省掉一轮「先查再答」，也避免它按旧记忆回答。
-      const overview = renderMainBotOverview({
-        repo: this.repo,
-        modelSettings: this.modelSettings
-      })
       // 系统管家是单体：不派发任务，系统级操作走系统工具。
       const role = agentRoleForBot(mainBot)
       const identity: AgentIdentity = {
@@ -1334,6 +1334,12 @@ export class ConversationManager {
         dispatcherKind: null
       }
       const { tools } = await this.toolsForRole(role, workspaceDir, 'readwrite', identity)
+      const prompt = buildMainBotPrompt({
+        mainBot,
+        skills,
+        profile: null,
+        customInstructions: mainBot.systemPrompt
+      })
       const service = new ConversationService({
         conversationId,
         kind: 'main',
@@ -1341,7 +1347,8 @@ export class ConversationManager {
         subjectTitle: mainBot.title,
         organizationId: null,
         workspaceDir,
-        systemPrompt: buildMainBotSystemPrompt(overview, skills, mainBot.systemPrompt),
+        systemPrompt: prompt.text,
+        promptMeta: { version: prompt.version, sections: prompt.sections },
         backend: this.backend,
         emit: this.emitChat,
         customTools: tools,
@@ -1372,10 +1379,6 @@ export class ConversationManager {
     const chief = organization.bots.find((bot) => bot.isChief)
     if (!chief) throw new Error('该团队没有 Chief，无法建立 Chief 会话。')
 
-    const tasks = this.repo
-      .listTasks()
-      .filter((task) => task.organizationId === organization.id)
-
     const workspaceDir = join(this.workspaceRoot, 'orgs', organization.id, 'chief')
     const sessionDir = join(workspaceDir, 'sessions')
     await mkdir(sessionDir, { recursive: true })
@@ -1392,6 +1395,16 @@ export class ConversationManager {
       dispatcherKind: null
     }
     const { tools } = await this.toolsForRole(role, workspaceDir, 'readonly', identity)
+    const profile = chief.promptProfileId
+      ? this.repo.getPromptProfile(chief.promptProfileId)
+      : null
+    const prompt = buildChiefPrompt({
+      organization,
+      chief,
+      skills,
+      profile,
+      customInstructions: chief.systemPrompt
+    })
     const service = new ConversationService({
       conversationId,
       kind: 'chief',
@@ -1399,7 +1412,8 @@ export class ConversationManager {
       subjectTitle: chief.title,
       organizationId: organization.id,
       workspaceDir,
-      systemPrompt: buildChiefSystemPrompt(organization, chief, tasks, skills),
+      systemPrompt: prompt.text,
+      promptMeta: { version: prompt.version, sections: prompt.sections },
       backend: this.backend,
       emit: this.emitChat,
       customTools: tools,
@@ -1503,15 +1517,17 @@ export class ConversationManager {
       dispatcherKind: task.dispatcherKind
     }
     const { tools } = await this.toolsForRole(role, workspaceDir, 'readwrite', identity)
-    const systemPrompt = buildTaskSystemPrompt({
+    const profile = executor.promptProfileId
+      ? this.repo.getPromptProfile(executor.promptProfileId)
+      : null
+    const prompt = buildTaskPrompt({
       organization,
       executor,
       task,
-      dispatcherKind: task.dispatcherKind,
       dispatcherName: task.dispatcherName,
-      hasReportTool: task.dispatcherKind === 'bot',
-      workspaceDir,
-      skills
+      skills,
+      profile,
+      customInstructions: executor.systemPrompt
     })
 
     const service = new ConversationService({
@@ -1521,7 +1537,8 @@ export class ConversationManager {
       subjectTitle: executor.title,
       organizationId: organization.id,
       workspaceDir,
-      systemPrompt,
+      systemPrompt: prompt.text,
+      promptMeta: { version: prompt.version, sections: prompt.sections },
       backend: this.backend,
       emit: this.emitChat,
       customTools: tools,

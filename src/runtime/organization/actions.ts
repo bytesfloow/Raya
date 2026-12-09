@@ -23,6 +23,11 @@ import type {
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../../shared/organization'
+import type {
+  CreatePromptProfileInput,
+  DeletePromptProfileInput,
+  UpdatePromptProfileInput
+} from '../../shared/prompts'
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { SkillService } from '../skills/service'
@@ -32,7 +37,7 @@ export type { SystemAction } from '../../shared/organization'
 
 export interface AppliedAction {
   affectedOrganizationIds: string[]
-  /** 工具、技能或系统提示词变化后需要重建会话的 bot。 */
+  /** 工具、技能、角色模板或补充指令变化后需要重建会话的 bot。 */
   affectedBotIds?: string[]
   notices: SystemNotice[]
 }
@@ -136,6 +141,15 @@ export class SystemActionService {
       case 'delete_organization':
         this.validateDeleteOrganization(action.input)
         return
+      case 'create_prompt_profile':
+        this.validateCreatePromptProfile(action.input)
+        return
+      case 'update_prompt_profile':
+        this.validateUpdatePromptProfile(action.input)
+        return
+      case 'delete_prompt_profile':
+        this.validateDeletePromptProfile(action.input)
+        return
       case 'model_settings':
         if (!this.modelSettings) throw new Error('模型设置服务尚未初始化。')
         return
@@ -153,6 +167,13 @@ export class SystemActionService {
       throw new Error(`团队内已存在同名 bot：「${name}」。`)
     }
     requireText(input.responsibilities, '职责说明')
+    if (input.promptProfileId) {
+      const profile = this.repo.getPromptProfile(input.promptProfileId)
+      if (!profile) throw new Error('要分配的角色模板不存在。')
+      if (profile.appliesTo !== 'any' && profile.appliesTo !== 'worker') {
+        throw new Error(`角色模板「${profile.name}」不适用于普通成员。`)
+      }
+    }
     await this.validateBotResources('worker', input.toolIds, input.skillIds)
   }
 
@@ -171,6 +192,8 @@ export class SystemActionService {
         : requireText(input.responsibilities, '职责说明')
     const nextSystemPrompt =
       input.systemPrompt === undefined ? bot.systemPrompt : input.systemPrompt.trim()
+    const nextPromptProfileId =
+      input.promptProfileId === undefined ? bot.promptProfileId : input.promptProfileId
 
     let nextOrganizationId = bot.organizationId
     let changed =
@@ -178,6 +201,7 @@ export class SystemActionService {
       nextTitle !== bot.title ||
       nextResponsibilities !== bot.responsibilities ||
       nextSystemPrompt !== bot.systemPrompt ||
+      nextPromptProfileId !== bot.promptProfileId ||
       input.toolIds !== undefined ||
       input.skillIds !== undefined
 
@@ -205,6 +229,16 @@ export class SystemActionService {
     }
 
     if (!changed) throw new Error('没有检测到需要修改的内容。')
+
+    if (input.promptProfileId) {
+      const profile = this.repo.getPromptProfile(input.promptProfileId)
+      if (!profile) throw new Error('要分配的角色模板不存在。')
+      if (profile.appliesTo !== 'any' && profile.appliesTo !== role) {
+        throw new Error(
+          `角色模板「${profile.name}」只适用于 ${profile.appliesTo === 'chief' ? 'Chief' : '成员'}，不能分配给当前角色。`
+        )
+      }
+    }
 
     if (nextOrganizationId && nextName !== bot.name) {
       const target = this.repo.getOrganization(nextOrganizationId)
@@ -428,6 +462,26 @@ export class SystemActionService {
     assertNotSystemTeam(organization, '删除')
   }
 
+  private validateCreatePromptProfile(input: CreatePromptProfileInput): void {
+    requireText(input.name, '角色模板名称')
+    // 内容字段的结构与长度由持久化层统一校验，避免界面 / 系统管家两套规则。
+  }
+
+  private validateUpdatePromptProfile(input: UpdatePromptProfileInput): void {
+    if (!this.repo.getPromptProfile(input.profileId)) throw new Error('要修改的角色模板不存在。')
+    if (input.name !== undefined) requireText(input.name, '角色模板名称')
+  }
+
+  private validateDeletePromptProfile(input: DeletePromptProfileInput): void {
+    if (!this.repo.getPromptProfile(input.profileId)) throw new Error('要删除的角色模板不存在。')
+  }
+
+  private botIdsUsingPromptProfile(profileId: string): string[] {
+    const base = this.repo.getSnapshotBase()
+    const bots = [...base.organizations.flatMap((organization) => organization.bots), ...base.unassignedBots]
+    return bots.filter((bot) => bot.promptProfileId === profileId).map((bot) => bot.id)
+  }
+
   private assertNoUnarchivedTasks(bot: BotRecord, action: string): void {
     const tasks = this.repo.listTasks().filter(
       (task) => task.executorBotId === bot.id && task.status !== 'archived'
@@ -519,6 +573,7 @@ export class SystemActionService {
           action.input.title !== undefined ||
           action.input.responsibilities !== undefined ||
           action.input.systemPrompt !== undefined ||
+          action.input.promptProfileId !== undefined ||
           action.input.organizationId !== undefined
         let bot = before
         if (hasProfileInput) {
@@ -687,6 +742,41 @@ export class SystemActionService {
         return {
           text,
           affectedOrganizationIds: [],
+          notices: this.mainNotice(text)
+        }
+      }
+      case 'create_prompt_profile': {
+        const profile = this.repo.createPromptProfile(action.input)
+        const text = `已创建角色模板「${profile.name}」（适用：${profile.appliesTo === 'any' ? 'Chief 与成员' : profile.appliesTo === 'chief' ? 'Chief' : '成员'}）。`
+        return {
+          text,
+          affectedOrganizationIds: [],
+          notices: this.mainNotice(text)
+        }
+      }
+      case 'update_prompt_profile': {
+        const profile = this.repo.updatePromptProfile(action.input)
+        const affectedBotIds = this.botIdsUsingPromptProfile(profile.id)
+        const text = `已更新角色模板「${profile.name}」${affectedBotIds.length ? `，使用它的 ${affectedBotIds.length} 名成员会重建会话` : ''}。`
+        return {
+          text,
+          affectedOrganizationIds: [],
+          affectedBotIds,
+          notices: this.mainNotice(text)
+        }
+      }
+      case 'delete_prompt_profile': {
+        const profile = this.repo.getPromptProfile(action.input.profileId)
+        if (!profile) throw new Error('要删除的角色模板已不存在。')
+        const affectedBotIds = this.botIdsUsingPromptProfile(profile.id)
+        this.repo.deletePromptProfile(action.input)
+        const text = affectedBotIds.length
+          ? `已删除角色模板「${profile.name}」；${affectedBotIds.length} 名成员已回到无模板状态，并会重建会话。`
+          : `已删除角色模板「${profile.name}」。`
+        return {
+          text,
+          affectedOrganizationIds: [],
+          affectedBotIds,
           notices: this.mainNotice(text)
         }
       }

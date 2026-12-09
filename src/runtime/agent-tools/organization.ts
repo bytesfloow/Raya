@@ -2,7 +2,7 @@
  * 系统管家专用的团队与成员管理工具。
  *
  * 只做创建、编辑和查看，不提供删除；写入仍走 SystemActionService，
- * 与界面 / IPC 共用同一套校验与落库路径。成员级系统提示词、工具和技能
+ * 与界面 / IPC 共用同一套校验与落库路径。成员的角色模板、补充指令、工具和技能
  * 也在这里统一设置，工具只在 system 角色装配。
  */
 import type {
@@ -14,6 +14,7 @@ import type {
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../../shared/organization'
+import type { CreatePromptProfileInput, PromptProfileRecord, UpdatePromptProfileInput } from '../../shared/prompts'
 import type { ToolRole } from '../../shared/tools'
 import type { AgentIdentity, AgentServices } from './support'
 import { LookupError, allBots, resolveOrganization } from './support'
@@ -28,6 +29,7 @@ export interface OrganizationToolOptions {
 
 const TEAM_ACTIONS = ['create', 'update'] as const
 const MEMBER_ACTIONS = ['create', 'update'] as const
+const PROFILE_ACTIONS = ['list', 'create', 'update', 'delete'] as const
 
 /* --------------------------------- 参数读取 --------------------------------- */
 
@@ -38,7 +40,7 @@ function assertSystem(identity: AgentIdentity): void {
   }
 }
 
-/** 允许空字符串：编辑描述、系统提示词时，空值表示清空。 */
+/** 允许空字符串：编辑描述、补充指令时，空值表示清空。 */
 function stringAllowEmpty(params: Record<string, unknown>, key: string): string | undefined {
   const raw = params[key]
   if (raw === undefined || raw === null) return undefined
@@ -77,9 +79,17 @@ function draftFrom(raw: unknown, label: string): NewBotDraft {
   if (!responsibilities) throw new ToolArgumentError(`${label} 缺少 responsibilities。`)
   const title =
     typeof record.title === 'string' && record.title.trim() ? record.title.trim() : undefined
-  const systemPrompt =
-    typeof record.systemPrompt === 'string' ? record.systemPrompt.trim() : undefined
-  return { name, title, responsibilities, systemPrompt }
+  const customInstructions =
+    typeof record.customInstructions === 'string'
+      ? record.customInstructions.trim()
+      : typeof record.systemPrompt === 'string'
+        ? record.systemPrompt.trim()
+        : undefined
+  const promptProfileId =
+    typeof record.promptProfileId === 'string' && record.promptProfileId.trim()
+      ? record.promptProfileId.trim()
+      : undefined
+  return { name, title, responsibilities, systemPrompt: customInstructions, promptProfileId }
 }
 
 function draftParam(params: Record<string, unknown>, key: string): NewBotDraft | undefined {
@@ -160,6 +170,40 @@ function resolveTeamMember(organization: OrganizationView, ref: string): BotReco
   throw new ToolArgumentError(`「${text}」不是团队「${organization.name}」的成员。`)
 }
 
+/** 角色模板按 id 或名称解析；同名模板全局唯一，但仍优先支持 id。 */
+function resolvePromptProfileAny(
+  services: AgentServices,
+  ref: string
+): PromptProfileRecord {
+  const text = ref.trim()
+  const matches = services.repo
+    .listPromptProfiles()
+    .filter((profile) => profile.id === text || profile.name === text)
+  if (matches.length === 0) {
+    throw new ToolArgumentError(`找不到角色模板「${text}」。先用 read_organization 查看可用模板。`)
+  }
+  if (matches.length > 1) {
+    throw new ToolArgumentError(
+      `角色模板「${text}」不唯一，请改用 id：${matches.map((profile) => profile.id).join('、')}。`
+    )
+  }
+  return matches[0]
+}
+
+function resolvePromptProfile(
+  services: AgentServices,
+  ref: string,
+  role: 'chief' | 'worker'
+): PromptProfileRecord {
+  const profile = resolvePromptProfileAny(services, ref)
+  if (profile.appliesTo !== 'any' && profile.appliesTo !== role) {
+    throw new ToolArgumentError(
+      `角色模板「${profile.name}」只适用于 ${profile.appliesTo === 'chief' ? 'Chief' : '成员'}，不能分配给当前角色。`
+    )
+  }
+  return profile
+}
+
 /* --------------------------------- 结果整理 --------------------------------- */
 
 function botRole(bot: BotRecord): ToolRole {
@@ -187,13 +231,36 @@ function skillsForBot(skills: SkillList, botId: string) {
     .map((skill) => ({ id: skill.id, name: skill.name }))
 }
 
+function profileUsage(services: AgentServices, profileId: string) {
+  const snapshot = services.repo.getSnapshotBase()
+  const bots = [...snapshot.organizations.flatMap((org) => org.bots), ...snapshot.unassignedBots]
+  return bots
+    .filter((bot) => bot.promptProfileId === profileId)
+    .map((bot) => ({ botId: bot.id, name: bot.name, organizationId: bot.organizationId }))
+}
+
+function promptProfileView(services: AgentServices, profile: PromptProfileRecord) {
+  return {
+    profileId: profile.id,
+    name: profile.name,
+    description: profile.description,
+    appliesTo: profile.appliesTo,
+    responsibilities: profile.responsibilities,
+    usedBy: profileUsage(services, profile.id)
+  }
+}
+
 function botView(services: AgentServices, bot: BotRecord, skills: SkillList) {
+  const profile = bot.promptProfileId
+    ? services.repo.getPromptProfile(bot.promptProfileId)
+    : null
   return {
     ...botSummary(bot),
     responsibilities: bot.responsibilities,
     organizationId: bot.organizationId,
     isChief: bot.isChief,
-    systemPrompt: bot.systemPrompt,
+    promptProfile: profile ? { profileId: profile.id, name: profile.name } : null,
+    customInstructions: bot.systemPrompt,
     tools: toolsForBot(services, bot),
     skills: skillsForBot(skills, bot.id)
   }
@@ -267,8 +334,8 @@ function readOrganizationTool(options: OrganizationToolOptions): unknown {
     name: 'read_organization',
     label: '查看团队与成员',
     description:
-      '只读。返回所有团队、Chief、成员，以及每个成员的系统提示词、已授权工具和可见技能；' +
-      '同时返回当前角色可配置的工具目录与可用技能目录。创建 / 编辑前先用它确认现状和 id。' +
+      '只读。返回所有团队、Chief、成员，以及每个成员的角色模板 / 补充指令、已授权工具和可见技能；' +
+      '同时返回角色模板库、当前角色可配置的工具目录与可用技能目录。创建 / 编辑前先用它确认现状和 id。' +
       '可传 team（团队 id 或名称）只看一个团队。只有系统管家可以调用。',
     exposure: 'direct',
     annotations: { readOnlyHint: true, idempotentHint: true },
@@ -301,6 +368,9 @@ function readOrganizationTool(options: OrganizationToolOptions): unknown {
               unassignedBots: snapshot.unassignedBots.map((bot) =>
                 botView(services, bot, skillList)
               ),
+              promptProfiles: snapshot.promptProfiles.map((profile) =>
+                promptProfileView(services, profile)
+              ),
               availableTools: {
                 chief: availableTools(services, 'chief'),
                 worker: availableTools(services, 'worker')
@@ -326,7 +396,7 @@ function manageTeamTool(options: OrganizationToolOptions): unknown {
     name: 'manage_team',
     label: '管理团队',
     description:
-      '创建或编辑团队，不删除。action=create：必填 name，必须且只能给 newChief（新建 bot，可带 systemPrompt）或 existingChief（已有未分配 bot）之一；' +
+      '创建或编辑团队，不删除。action=create：必填 name，必须且只能给 newChief（新建 bot，可带 promptProfileId 与 customInstructions）或 existingChief（已有未分配 bot）之一；' +
       '创建后用 manage_member 添加成员，Chief 的工具 / 技能也用 manage_member 设置。action=update：必填 team；可改 name、description、chief（当前团队成员），' +
       '可用 addMembers 把未分配 bot 加入团队，或用 removeMembers 把普通成员移出团队（不能移出 Chief）。' +
       '只有系统管家可以调用。',
@@ -353,9 +423,18 @@ function manageTeamTool(options: OrganizationToolOptions): unknown {
             name: { type: 'string', description: 'Chief 名称。' },
             title: { type: 'string', description: '职位，例如「团队负责人」；可选。' },
             responsibilities: { type: 'string', description: '职责说明。' },
+            promptProfileId: {
+              type: 'string',
+              description:
+                '角色模板 id 或名称；先用 read_organization 查看 promptProfiles，优先复用模板。'
+            },
+            customInstructions: {
+              type: 'string',
+              description: '追加在角色模板与内置提示词后的少量补充指令；可选。'
+            },
             systemPrompt: {
               type: 'string',
-              description: '追加到该 Chief 内置系统提示词后的自定义指令；可选。'
+              description: '兼容旧调用，等同 customInstructions；新调用请用 customInstructions。'
             }
           },
           required: ['name', 'responsibilities'],
@@ -412,7 +491,16 @@ function manageTeamTool(options: OrganizationToolOptions): unknown {
               'Chief'
             ).id
           }
-          if (newChief !== undefined) input.newChief = newChief
+          if (newChief !== undefined) {
+            if (newChief.promptProfileId) {
+              newChief.promptProfileId = resolvePromptProfile(
+                services,
+                newChief.promptProfileId,
+                'chief'
+              ).id
+            }
+            input.newChief = newChief
+          }
 
           const outcome = await services.actions.execute({
             kind: 'create_organization',
@@ -497,11 +585,11 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
     name: 'manage_member',
     label: '管理成员',
     description:
-      '创建或编辑团队成员，不删除。action=create：必填 team、name、responsibilities；可传 title、systemPrompt、tools、skills。' +
-      'action=update：必填 member（bot id 或名称）；可改 name、title、responsibilities、systemPrompt、tools、skills。' +
+      '创建或编辑团队成员，不删除。action=create：必填 team、name、responsibilities；可传 title、promptProfileId、customInstructions、tools、skills。' +
+      'action=update：必填 member（bot id 或名称）；可改 name、title、responsibilities、promptProfileId、customInstructions、tools、skills。' +
       'tools / skills 传数组表示精确替换：传空数组就是全部关闭，省略表示不改。' +
       '工具只能从该成员角色允许的目录里选（先用 read_organization 查看），技能必须是可用且非 manualOnly 的技能。' +
-      'systemPrompt 会追加在内置系统提示词之后。只有系统管家可以调用。',
+      'promptProfileId 是结构化角色模板；customInstructions 只放模板未覆盖的少量补充。只有系统管家可以调用。',
     exposure: 'direct',
     annotations: { readOnlyHint: false, openWorldHint: false },
     parameters: {
@@ -520,9 +608,19 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
           type: 'string',
           description: 'create 必填、update 可选：职责说明。'
         },
+        promptProfileId: {
+          type: 'string',
+          description:
+            '角色模板 id 或名称；先用 read_organization 查看 promptProfiles。update 传空字符串表示清除模板。'
+        },
+        customInstructions: {
+          type: 'string',
+          description:
+            '追加在角色模板与内置提示词后的少量补充指令；update 传空字符串表示清空。'
+        },
         systemPrompt: {
           type: 'string',
-          description: '追加到内置系统提示词后的自定义指令；update 传空字符串表示清空。'
+          description: '兼容旧调用，等同 customInstructions；新调用请用 customInstructions。'
         },
         tools: {
           type: 'array',
@@ -562,8 +660,14 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
           }
           const title = textParam(params, 'title')
           if (title !== undefined) input.title = title
-          const systemPrompt = stringAllowEmpty(params, 'systemPrompt')
-          if (systemPrompt !== undefined) input.systemPrompt = systemPrompt
+          const customInstructions =
+            stringAllowEmpty(params, 'customInstructions') ??
+            stringAllowEmpty(params, 'systemPrompt')
+          if (customInstructions !== undefined) input.systemPrompt = customInstructions
+          const profileRef = stringAllowEmpty(params, 'promptProfileId')
+          if (profileRef) {
+            input.promptProfileId = resolvePromptProfile(services, profileRef, 'worker').id
+          }
           const tools = optionalStringList(params, 'tools', '工具 id')
           if (tools !== undefined) input.toolIds = tools
           const skills = optionalStringList(params, 'skills', '技能 id')
@@ -611,8 +715,16 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
         if (title !== undefined) input.title = title
         const responsibilities = textParam(params, 'responsibilities')
         if (responsibilities !== undefined) input.responsibilities = responsibilities
-        const systemPrompt = stringAllowEmpty(params, 'systemPrompt')
-        if (systemPrompt !== undefined) input.systemPrompt = systemPrompt
+        const customInstructions =
+          stringAllowEmpty(params, 'customInstructions') ??
+          stringAllowEmpty(params, 'systemPrompt')
+        if (customInstructions !== undefined) input.systemPrompt = customInstructions
+        const profileRef = stringAllowEmpty(params, 'promptProfileId')
+        if (profileRef !== undefined) {
+          input.promptProfileId = profileRef
+            ? resolvePromptProfile(services, profileRef, bot.isChief ? 'chief' : 'worker').id
+            : null
+        }
         const tools = optionalStringList(params, 'tools', '工具 id')
         if (tools !== undefined) input.toolIds = tools
         const skills = optionalStringList(params, 'skills', '技能 id')
@@ -640,10 +752,171 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
   }
 }
 
+function managePromptProfileTool(options: OrganizationToolOptions): unknown {
+  const { identity, services } = options
+
+  return {
+    name: 'manage_prompt_profile',
+    label: '管理角色模板',
+    description:
+      '管理可复用的角色模板（简介 + 职责），不删除内置平台规则。action=list 查看模板与使用情况；' +
+      'action=create 必填 name，并至少填写 description / responsibilities 之一；' +
+      'action=update 必填 profile，可改名称、简介、适用角色、职责；action=delete 必填 profile，使用它的成员会回到无模板状态。' +
+      '模板适用于多个成员时优先复用。只有系统管家可以调用。',
+    exposure: 'direct',
+    annotations: { readOnlyHint: false, openWorldHint: false },
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [...PROFILE_ACTIONS],
+          description: 'list 查看、create 新建、update 编辑、delete 删除。'
+        },
+        profile: {
+          type: 'string',
+          description: 'update / delete 必填：模板 id 或名称。'
+        },
+        name: { type: 'string', description: 'create 必填、update 可选：模板名称，全局唯一。' },
+        description: { type: 'string', description: '模板简介：这个岗位适合做什么；可选。' },
+        appliesTo: {
+          type: 'string',
+          enum: ['chief', 'worker', 'any'],
+          description: '适用角色；默认 any。'
+        },
+        responsibilities: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '职责清单；每项一条。'
+        }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    async execute(
+      _toolCallId: string,
+      params: Record<string, unknown>
+    ): Promise<ToolResult> {
+      let target: string | null = textParam(params, 'profile') ?? textParam(params, 'name') ?? null
+      try {
+        assertSystem(identity)
+        const action = actionParam(params, PROFILE_ACTIONS)
+
+        if (action === 'list') {
+          const profiles = services.repo
+            .listPromptProfiles()
+            .map((profile) => promptProfileView(services, profile))
+          return textResult(JSON.stringify({ profiles }, null, 2), {
+            profileCount: profiles.length
+          })
+        }
+
+        if (action === 'create') {
+          const input: CreatePromptProfileInput = {
+            name: requiredText(params, 'name', '角色模板名称')
+          }
+          target = input.name
+          const description = stringAllowEmpty(params, 'description')
+          if (description !== undefined) input.description = description
+          const appliesTo = textParam(params, 'appliesTo')
+          if (appliesTo !== undefined) {
+            if (!['chief', 'worker', 'any'].includes(appliesTo)) {
+              throw new ToolArgumentError('appliesTo 只能是 chief、worker 或 any。')
+            }
+            input.appliesTo = appliesTo as CreatePromptProfileInput['appliesTo']
+          }
+          const responsibilities = optionalStringList(params, 'responsibilities', '职责')
+          if (responsibilities !== undefined) input.responsibilities = responsibilities
+
+          const outcome = await services.actions.execute({
+            kind: 'create_prompt_profile',
+            input
+          })
+          const created = services.repo
+            .listPromptProfiles()
+            .find((profile) => profile.name === input.name) ?? null
+          return textResult(
+            JSON.stringify(
+              {
+                status: outcome.status,
+                message: outcome.message,
+                profile: created ? promptProfileView(services, created) : null
+              },
+              null,
+              2
+            ),
+            created ? { profileId: created.id } : {}
+          )
+        }
+
+        const ref = requiredText(params, 'profile', '角色模板')
+        const current = resolvePromptProfileAny(services, ref)
+        target = current.name
+
+        if (action === 'delete') {
+          const usedBy = profileUsage(services, current.id)
+          const outcome = await services.actions.execute({
+            kind: 'delete_prompt_profile',
+            input: { profileId: current.id }
+          })
+          return textResult(
+            JSON.stringify(
+              {
+                status: outcome.status,
+                message: outcome.message,
+                deleted: { profileId: current.id, name: current.name, usedBy }
+              },
+              null,
+              2
+            ),
+            { profileId: current.id }
+          )
+        }
+
+        const input: UpdatePromptProfileInput = { profileId: current.id }
+        const name = textParam(params, 'name')
+        if (name !== undefined) input.name = name
+        const description = stringAllowEmpty(params, 'description')
+        if (description !== undefined) input.description = description
+        const appliesTo = textParam(params, 'appliesTo')
+        if (appliesTo !== undefined) {
+          if (!['chief', 'worker', 'any'].includes(appliesTo)) {
+            throw new ToolArgumentError('appliesTo 只能是 chief、worker 或 any。')
+          }
+          input.appliesTo = appliesTo as UpdatePromptProfileInput['appliesTo']
+        }
+        const responsibilities = optionalStringList(params, 'responsibilities', '职责')
+        if (responsibilities !== undefined) input.responsibilities = responsibilities
+
+        const outcome = await services.actions.execute({
+          kind: 'update_prompt_profile',
+          input
+        })
+        const updated = services.repo.getPromptProfile(current.id) ?? current
+        return textResult(
+          JSON.stringify(
+            {
+              status: outcome.status,
+              message: outcome.message,
+              profile: promptProfileView(services, updated)
+            },
+            null,
+            2
+          ),
+          { profileId: updated.id }
+        )
+      } catch (error) {
+        return toolFailure('管理角色模板', target, error)
+      }
+    }
+  }
+}
+
 export function createOrganizationTools(options: OrganizationToolOptions): unknown[] {
   return [
     readOrganizationTool(options),
     manageTeamTool(options),
-    manageMemberTool(options)
+    manageMemberTool(options),
+    managePromptProfileTool(options)
   ]
 }

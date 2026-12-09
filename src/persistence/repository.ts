@@ -22,6 +22,12 @@ import type {
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
+import type {
+  CreatePromptProfileInput,
+  DeletePromptProfileInput,
+  PromptProfileRecord,
+  UpdatePromptProfileInput
+} from '../shared/prompts'
 import type { ConversationRecord } from './rows'
 
 export interface CreateTaskRecordInput {
@@ -104,6 +110,8 @@ export interface SnapshotBase {
   mainBot: BotRecord
   organizations: OrganizationView[]
   unassignedBots: BotRecord[]
+  /** 角色模板库；成员只保存引用。 */
+  promptProfiles: PromptProfileRecord[]
   currentOrganizationId: string | null
   revision: number
 }
@@ -138,6 +146,15 @@ export interface OrganizationRepository {
   /** 复制整个团队的编制；对话、任务与工作区不带走。 */
   copyOrganization(input: CopyOrganizationInput): OrganizationView
   deleteOrganization(input: DeleteOrganizationInput): void
+
+  /* ------------------------------- 角色模板 ------------------------------- */
+
+  listPromptProfiles(): PromptProfileRecord[]
+  getPromptProfile(profileId: string): PromptProfileRecord | null
+  createPromptProfile(input: CreatePromptProfileInput): PromptProfileRecord
+  updatePromptProfile(input: UpdatePromptProfileInput): PromptProfileRecord
+  /** 删除模板；引用它的成员会被置为无模板，返回受影响的 bot id。 */
+  deletePromptProfile(input: DeletePromptProfileInput): { affectedBotIds: string[] }
 
   /* --------------------------- 任务 / 消息 / 归档 --------------------------- */
 

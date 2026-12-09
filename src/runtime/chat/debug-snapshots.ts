@@ -5,7 +5,11 @@
  * ChatDebugSnapshot 的 JSON。快照在每轮开始时覆盖，Raya 重启后仍可读取。
  */
 import type { OrganizationRepository } from '../../persistence'
-import type { ChatDebugSnapshot, DebugToolDefinition } from '../../shared/debug'
+import type {
+  ChatDebugPromptSection,
+  ChatDebugSnapshot,
+  DebugToolDefinition
+} from '../../shared/debug'
 
 export const CHAT_DEBUG_SNAPSHOT_PREFIX = 'raya.chat_debug_snapshot.v1:'
 
@@ -24,6 +28,21 @@ function isDebugTool(value: unknown): value is DebugToolDefinition {
   )
 }
 
+function isPromptSection(value: unknown): value is ChatDebugPromptSection {
+  if (!value || typeof value !== 'object') return false
+  const section = value as Partial<ChatDebugPromptSection>
+  return (
+    typeof section.id === 'string' &&
+    typeof section.title === 'string' &&
+    typeof section.chars === 'number' &&
+    (section.source === 'platform' ||
+      section.source === 'role' ||
+      section.source === 'profile' ||
+      section.source === 'context' ||
+      section.source === 'custom')
+  )
+}
+
 function parseSnapshot(raw: string | null, conversationId: string): ChatDebugSnapshot | null {
   if (!raw) return null
   try {
@@ -36,11 +55,18 @@ function parseSnapshot(raw: string | null, conversationId: string): ChatDebugSna
     ) {
       return null
     }
+    const promptSections = Array.isArray(value.promptSections)
+      ? value.promptSections.filter(isPromptSection)
+      : undefined
     return {
       conversationId,
       capturedAt: value.capturedAt,
       model: typeof value.model === 'string' ? value.model : null,
       systemPrompt: value.systemPrompt,
+      ...(typeof value.promptVersion === 'string'
+        ? { promptVersion: value.promptVersion }
+        : {}),
+      ...(promptSections && promptSections.length > 0 ? { promptSections } : {}),
       tools: value.tools.filter(isDebugTool)
     }
   } catch {

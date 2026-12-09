@@ -155,7 +155,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   {
     id: 'read_organization',
     label: '查看团队与成员',
-    summary: '查看团队、成员、系统提示词、工具与技能配置。仅系统管家可用。',
+    summary: '查看团队、成员、角色模板、工具与技能配置。仅系统管家可用。',
     category: 'system',
     exposure: 'direct',
     defaultRoles: SYSTEM_ONLY,
@@ -173,7 +173,16 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   {
     id: 'manage_member',
     label: '管理成员',
-    summary: '创建或编辑团队成员，可设置系统提示词、工具与技能；不包含删除。仅系统管家可用。',
+    summary: '创建或编辑团队成员，可设置角色模板、补充指令、工具与技能；不包含删除。仅系统管家可用。',
+    category: 'system',
+    exposure: 'direct',
+    defaultRoles: SYSTEM_ONLY,
+    allowedRoles: SYSTEM_ONLY
+  },
+  {
+    id: 'manage_prompt_profile',
+    label: '管理角色模板',
+    summary: '创建、编辑或删除结构化角色模板；不删除内置平台规则。仅系统管家可用。',
     category: 'system',
     exposure: 'direct',
     defaultRoles: SYSTEM_ONLY,
