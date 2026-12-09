@@ -7,7 +7,7 @@ import {
 } from './shared'
 
 export const taskPromptSpec: PromptSpec<TaskPromptContext> = {
-  version: 'task@2',
+  version: 'task@3',
   sections: [
     {
       id: 'identity',

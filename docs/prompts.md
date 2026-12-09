@@ -46,7 +46,7 @@ Worker 不注入系统说明、保险库规则、工具清单或汇报规则；�
 
 ## 5. 版本与验收
 
-- 提示词版本：`system@2` / `chief@2` / `task@2`。
+- 提示词版本：`system@3` / `chief@3` / `task@3`。
 - 调试快照记录最终提示词、版本和每个 section 的来源与字数。
 - 验收脚本：
   - `scripts/verify-prompt-profiles.ts`

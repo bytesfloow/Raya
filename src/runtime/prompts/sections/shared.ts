@@ -9,6 +9,13 @@ import type { PromptProfileRecord } from '../../../shared/prompts'
 import type { SkillPromptEntry } from '../../../shared/skills'
 import { renderSkillCatalog } from '../../skills/catalog'
 
+/**
+ * README 里的产品定义，外加三种角色的分工。
+ * 只放进系统管家和 Chief；团队成员的身份句不提产品名。
+ */
+export const RAYA_PRODUCT_INTRO =
+  'Raya 是一个多角色智能体协作桌面应用。系统管家负责系统事务，Chief 把工作派给团队成员，成员完成后向派发者汇报。'
+
 export function renderRoleIdentity(input: {
   organization: OrganizationView
   bot: BotRecord
@@ -16,7 +23,11 @@ export function renderRoleIdentity(input: {
   roleLabel: '团队 Chief' | '成员'
 }): string {
   const { organization, bot, profile, roleLabel } = input
-  const lines = [`你是 Raya 中「${organization.name}」的${roleLabel}「${bot.name}」。`]
+  const lines = [
+    roleLabel === '成员'
+      ? `你是「${organization.name}」的成员「${bot.name}」。`
+      : `你是 Raya 中「${organization.name}」的${roleLabel}「${bot.name}」。`
+  ]
   lines.push(`岗位：${bot.title}`)
 
   const responsibilities =
