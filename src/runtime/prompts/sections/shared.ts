@@ -10,10 +10,11 @@ import type { SkillPromptEntry } from '../../../shared/skills'
 import { renderSkillCatalog } from '../../skills/catalog'
 
 /**
- * 三种角色的定位。只放进系统管家和 Chief；团队成员的身份句不提产品名。
+ * 先分系统管家和团队，再展开团队里的 Chief 与成员。
+ * 只放进系统管家和 Chief；团队成员的身份句不提产品名。
  */
 export const RAYA_PRODUCT_INTRO =
-  'Raya 里有系统管家、团队 Chief 和团队成员。用户可以和系统管家、Chief 对话，把工作交给 Chief。成员的任务会话只能只读查看。只有 Chief 派发任务，成员向直接派发者汇报，由派发者决定是否归档。系统管家不属于任何团队，管理模型提供商、预选模型、默认与覆盖，也可以创建和编辑团队、成员、角色模板。'
+  'Raya 分成系统管家和团队。系统管家不属于任何团队，管理模型提供商、预选模型、默认与覆盖，也可以创建和编辑团队、成员、角色模板。团队里有 Chief 和成员。用户可以和系统管家、Chief 对话，把工作交给 Chief；成员的任务会话只能只读查看。只有 Chief 派发任务，成员向直接派发者汇报，由派发者决定是否归档。'
 
 export function renderRoleIdentity(input: {
   organization: OrganizationView
