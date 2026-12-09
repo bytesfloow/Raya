@@ -13,11 +13,10 @@ export const taskPromptSpec: PromptSpec<TaskPromptContext> = {
       id: 'identity',
       title: '身份',
       source: 'role',
-      render: ({ organization, executor, profile }) =>
+      render: ({ organization, executor }) =>
         renderRoleIdentity({
           organization,
           bot: executor,
-          profile,
           roleLabel: '成员'
         })
     },

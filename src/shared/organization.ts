@@ -8,12 +8,6 @@
  * - 团队之间不能互相派发；只有 Chief 可向本团队任意成员派发。
  */
 import type { ModelSettingsInput } from './model-settings'
-import type {
-  CreatePromptProfileInput,
-  DeletePromptProfileInput,
-  PromptProfileRecord,
-  UpdatePromptProfileInput
-} from './prompts'
 
 export interface BotRecord {
   id: string
@@ -22,10 +16,8 @@ export interface BotRecord {
   initials: string
   title: string
   responsibilities: string
-  /** 成员级补充指令；追加在角色模板与内置提示词之后，空字符串表示没有。 */
+  /** 成员级补充指令；追加在内置提示词之后，空字符串表示没有。 */
   systemPrompt: string
-  /** 选用的角色模板；null 表示没有额外模板。 */
-  promptProfileId: string | null
   /** 所属团队；系统管家与未分配 bot 为 null。 */
   organizationId: string | null
   isChief: boolean
@@ -63,9 +55,6 @@ export type SystemActionKind =
   | 'delete_member'
   | 'copy_organization'
   | 'delete_organization'
-  | 'create_prompt_profile'
-  | 'update_prompt_profile'
-  | 'delete_prompt_profile'
   | 'model_settings'
 
 export type SystemAction =
@@ -79,9 +68,6 @@ export type SystemAction =
   | { kind: 'delete_member'; input: DeleteMemberInput }
   | { kind: 'copy_organization'; input: CopyOrganizationInput }
   | { kind: 'delete_organization'; input: DeleteOrganizationInput }
-  | { kind: 'create_prompt_profile'; input: CreatePromptProfileInput }
-  | { kind: 'update_prompt_profile'; input: UpdatePromptProfileInput }
-  | { kind: 'delete_prompt_profile'; input: DeletePromptProfileInput }
   | { kind: 'model_settings'; input: ModelSettingsInput }
 
 export interface StorageInfo {
@@ -103,8 +89,6 @@ export interface OrganizationSnapshot {
   taskEvents: TaskEventView[]
   /** 归档索引；正文是 Markdown 文件。 */
   archives: ArchiveView[]
-  /** 角色模板库；成员通过 promptProfileId 引用。 */
-  promptProfiles: PromptProfileRecord[]
   /**
    * 上次活动会话（只存服务端可验证的 id）：团队 Chief 为 `chief:<orgId>`。
    * 目标已删除时回落到当前团队 Chief；没有业务团队时为 null。
@@ -198,8 +182,6 @@ export interface NewBotDraft {
   responsibilities: string
   /** 用户追加的补充指令；省略表示空。 */
   systemPrompt?: string
-  /** 选用的角色模板；省略表示不设置。 */
-  promptProfileId?: string | null
 }
 
 export interface CreateBotInput {
@@ -207,8 +189,6 @@ export interface CreateBotInput {
   title?: string
   responsibilities: string
   systemPrompt?: string
-  /** 选用的角色模板；省略表示不设置。 */
-  promptProfileId?: string | null
   /** 仅系统管家创建接口使用：设置该成员最终可用的工具集合。 */
   toolIds?: string[]
   /** 仅系统管家创建接口使用：设置该成员可见的技能集合。 */
@@ -223,8 +203,6 @@ export interface UpdateBotInput {
   title?: string
   responsibilities?: string
   systemPrompt?: string
-  /** 选用的角色模板；null 表示清除，省略表示不改。 */
-  promptProfileId?: string | null
   /** 仅系统管家编辑接口使用：设置该成员最终可用的工具集合。 */
   toolIds?: string[]
   /** 仅系统管家编辑接口使用：设置该成员可见的技能集合。 */

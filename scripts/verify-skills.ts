@@ -233,7 +233,6 @@ async function main(): Promise<void> {
     title: '总指挥',
     responsibilities: '协调',
     systemPrompt: '',
-    promptProfileId: null,
     organizationId: 'org-check',
     isChief: true,
     isMain: false,

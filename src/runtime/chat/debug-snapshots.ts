@@ -37,7 +37,6 @@ function isPromptSection(value: unknown): value is ChatDebugPromptSection {
     typeof section.chars === 'number' &&
     (section.source === 'platform' ||
       section.source === 'role' ||
-      section.source === 'profile' ||
       section.source === 'context' ||
       section.source === 'custom')
   )

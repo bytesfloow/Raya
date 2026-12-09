@@ -113,13 +113,13 @@ export class SdkSessionBackend implements SessionBackend {
     const loader = new sdk.DefaultResourceLoader({
       cwd: options.cwd,
       agentDir,
-      // 只加载 Raya 自己提供的系统提示词和工具；内置扩展里只启用 tool_search。
+      // 只加载 Raya 自己提供的系统提示词和工具；除明确禁用的会话外，只启用 tool_search。
       noExtensions: true,
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
       noContextFiles: true,
-      extensionFactories: [sdk.createToolSearchExtension()],
+      extensionFactories: options.disableToolSearch ? [] : [sdk.createToolSearchExtension()],
       systemPromptOverride: () => options.systemPrompt,
       appendSystemPromptOverride: () => []
     })
@@ -148,7 +148,9 @@ export class SdkSessionBackend implements SessionBackend {
     // transcript 恢复 loadout。这里只把 tool_search 放进默认工具集，direct 自定义工具
     // 按注册自动激活，deferred 工具保持不激活，等 tool_search 命中后再加载。
     const settingsManager = sdk.SettingsManager.create(options.cwd, agentDir)
-    settingsManager.applyOverrides({ defaultTools: ['tool_search'] })
+    settingsManager.applyOverrides({
+      defaultTools: options.disableToolSearch ? [] : ['tool_search']
+    })
 
     const createOptions: Parameters<typeof sdk.createAgentSession>[0] = {
       cwd: options.cwd,
@@ -167,9 +169,22 @@ export class SdkSessionBackend implements SessionBackend {
     }
 
     const { session } = await sdk.createAgentSession(createOptions)
-    // tool_search 是延迟工具的唯一入口；恢复旧 transcript 时如果没记录它，补回来。
     const activeTools = session.getActiveToolNames()
-    if (!activeTools.includes('tool_search')) {
+    if (options.disableToolSearch) {
+      // 禁用搜索时不能保留旧 transcript 恢复出的 tool_search；已授权的自定义工具直接常驻。
+      const customToolNames = (options.customTools ?? []).flatMap((tool) => {
+        if (!tool || typeof tool !== 'object') return []
+        const name = (tool as { name?: unknown }).name
+        return typeof name === 'string' && name.length > 0 ? [name] : []
+      })
+      session.setActiveToolsByName([
+        ...new Set([
+          ...activeTools.filter((name) => name !== 'tool_search'),
+          ...customToolNames
+        ])
+      ])
+    } else if (!activeTools.includes('tool_search')) {
+      // tool_search 是延迟工具的唯一入口；恢复旧 transcript 时如果没记录它，补回来。
       session.setActiveToolsByName([...activeTools, 'tool_search'])
     }
     console.log(

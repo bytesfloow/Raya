@@ -15,7 +15,6 @@ import type {
   UpdateOrganizationInput
 } from '../shared/organization'
 import { initialsForName, nowIso, optionalText, requireText, transaction } from './db'
-import { getPromptProfile, resolvePromptProfileForRole } from './prompt-profile-store'
 import { rowToBot, rowToOrganization } from './rows'
 import type { BotRow, OrganizationRow } from './rows'
 
@@ -121,7 +120,6 @@ function insertBot(
     title: string
     responsibilities: string
     systemPrompt?: string
-    promptProfileId?: string | null
     organizationId: string | null
     isChief: boolean
     now: string
@@ -130,9 +128,9 @@ function insertBot(
   // 新插入的 bot 都是普通成员：不属于系统管家，也不带任何内置身份。
   db.prepare(
     `INSERT INTO bots
-      (id, name, initials, title, responsibilities, system_prompt, prompt_profile_id,
+      (id, name, initials, title, responsibilities, system_prompt,
        organization_id, is_chief, is_main, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
   ).run(
     input.id,
     input.name,
@@ -140,7 +138,6 @@ function insertBot(
     input.title,
     input.responsibilities,
     input.systemPrompt ?? '',
-    input.promptProfileId ?? null,
     input.organizationId,
     input.isChief ? 1 : 0,
     input.now,
@@ -202,25 +199,6 @@ function ensureNoUnarchivedTasks(pending: number, action: string): void {
   }
 }
 
-/**
- * 角色变化（成员 ↔ Chief）时，成员当前引用的角色模板必须仍适用。
- * 不做自动清空：自动丢失用户配置比报错更难发现。
- */
-function ensurePromptProfileFitsRole(
-  db: DatabaseSync,
-  bot: BotRecord,
-  role: 'chief' | 'worker'
-): void {
-  if (!bot.promptProfileId) return
-  const profile = getPromptProfile(db, bot.promptProfileId)
-  if (!profile) return
-  if (profile.appliesTo === 'any' || profile.appliesTo === role) return
-  const target = role === 'chief' ? 'Chief' : '成员'
-  throw new Error(
-    `「${bot.name}」使用的角色模板「${profile.name}」只适用于${profile.appliesTo === 'chief' ? 'Chief' : '成员'}，不能直接改为${target}。请先在「设置 → 角色模板」里更换或清除该成员的模板。`
-  )
-}
-
 export function createBotRecord(
   db: DatabaseSync,
   input: CreateBotInput,
@@ -230,7 +208,6 @@ export function createBotRecord(
   const title = optionalText(input.title, '职位', 80) || '成员'
   const responsibilities = requireText(input.responsibilities, '职责说明', 1200)
   const systemPrompt = optionalText(input.systemPrompt, '系统提示词', 8000)
-  const promptProfile = resolvePromptProfileForRole(db, input.promptProfileId, 'worker')
 
   let organizationId: string | null
   if (input.organizationId === undefined) {
@@ -252,7 +229,6 @@ export function createBotRecord(
     title,
     responsibilities,
     systemPrompt,
-    promptProfileId: promptProfile?.id ?? null,
     organizationId,
     isChief: false,
     now: nowIso()
@@ -275,16 +251,6 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
     input.systemPrompt === undefined
       ? current.systemPrompt
       : optionalText(input.systemPrompt, '系统提示词', 8000)
-  const nextPromptProfile =
-    input.promptProfileId === undefined
-      ? current.promptProfileId
-      : input.promptProfileId === null
-        ? null
-        : resolvePromptProfileForRole(
-            db,
-            input.promptProfileId,
-            current.isChief ? 'chief' : 'worker'
-          )?.id ?? null
 
   let nextOrganizationId = current.organizationId
   if (input.organizationId !== undefined && input.organizationId !== current.organizationId) {
@@ -309,7 +275,6 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
     nextTitle === current.title &&
     nextResponsibilities === current.responsibilities &&
     nextSystemPrompt === current.systemPrompt &&
-    nextPromptProfile === current.promptProfileId &&
     nextOrganizationId === current.organizationId
   ) {
     throw new Error('没有检测到需要修改的内容。')
@@ -319,7 +284,7 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
   db.prepare(
     `UPDATE bots
      SET name = ?, initials = ?, title = ?, responsibilities = ?, system_prompt = ?,
-         prompt_profile_id = ?, organization_id = ?, updated_at = ?
+         organization_id = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     nextName,
@@ -327,7 +292,6 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
     nextTitle,
     nextResponsibilities,
     nextSystemPrompt,
-    nextPromptProfile,
     nextOrganizationId,
     nowIso(),
     current.id
@@ -368,16 +332,12 @@ export function createOrganizationRecord(
     throw new Error('创建团队时必须且只能指定一种 Chief：已有 bot 或新建 bot。')
   }
 
-  const newMembers = (input.newMembers ?? []).map((draft) => {
-    const promptProfile = resolvePromptProfileForRole(db, draft.promptProfileId, 'worker')
-    return {
-      name: requireText(draft.name, '成员名称', 40),
-      title: optionalText(draft.title, '成员职位', 80) || '成员',
-      responsibilities: requireText(draft.responsibilities, '成员职责说明', 1200),
-      systemPrompt: optionalText(draft.systemPrompt, '成员系统提示词', 8000),
-      promptProfileId: promptProfile?.id ?? null
-    }
-  })
+  const newMembers = (input.newMembers ?? []).map((draft) => ({
+    name: requireText(draft.name, '成员名称', 40),
+    title: optionalText(draft.title, '成员职位', 80) || '成员',
+    responsibilities: requireText(draft.responsibilities, '成员职责说明', 1200),
+    systemPrompt: optionalText(draft.systemPrompt, '成员系统提示词', 8000)
+  }))
   const existingMemberIds = Array.from(new Set(input.existingMemberBotIds ?? []))
 
   const organizationId = `org-${randomUUID()}`
@@ -399,7 +359,6 @@ export function createOrganizationRecord(
         `「${chief.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
       )
     }
-    ensurePromptProfileFitsRole(db, chief, 'chief')
     db.prepare(
       'UPDATE bots SET organization_id = ?, is_chief = 1, updated_at = ? WHERE id = ?'
     ).run(organizationId, now, chief.id)
@@ -411,7 +370,6 @@ export function createOrganizationRecord(
     const chiefTitle = optionalText(draft.title, 'Chief 职位', 80) || '总指挥'
     const responsibilities = requireText(draft.responsibilities, 'Chief 职责说明', 1200)
     const systemPrompt = optionalText(draft.systemPrompt, 'Chief 系统提示词', 8000)
-    const promptProfile = resolvePromptProfileForRole(db, draft.promptProfileId, 'chief')
     chiefId = `bot-${randomUUID()}`
     insertBot(db, {
       id: chiefId,
@@ -419,7 +377,6 @@ export function createOrganizationRecord(
       title: chiefTitle,
       responsibilities,
       systemPrompt,
-      promptProfileId: promptProfile?.id ?? null,
       organizationId,
       isChief: true,
       now
@@ -438,7 +395,6 @@ export function createOrganizationRecord(
       title: draft.title,
       responsibilities: draft.responsibilities,
       systemPrompt: draft.systemPrompt,
-      promptProfileId: draft.promptProfileId,
       organizationId,
       isChief: false,
       now
@@ -454,7 +410,6 @@ export function createOrganizationRecord(
         `「${member.name}」已属于其他团队。本阶段不支持跨团队移动 bot，请先把它从原团队移除。`
       )
     }
-    ensurePromptProfileFitsRole(db, member, 'worker')
     if (memberNames.has(member.name)) {
       throw new Error(`团队内 bot 名称重复：「${member.name}」。`)
     }
@@ -503,8 +458,6 @@ export function updateOrganizationRecord(
       throw new Error('新的 Chief 必须是当前团队的成员。')
     }
     ensureNotSystemBuiltin(candidate, '作为团队 Chief')
-    ensurePromptProfileFitsRole(db, candidate, 'chief')
-    ensurePromptProfileFitsRole(db, currentChief, 'worker')
     nextChief = candidate
   }
 
@@ -519,7 +472,6 @@ export function updateOrganizationRecord(
       throw new Error(`「${bot.name}」已属于其他团队，本阶段不支持从其他团队移入。`)
     }
     if (bot.isChief) throw new Error(`「${bot.name}」已经是其他团队的 Chief。`)
-    ensurePromptProfileFitsRole(db, bot, 'worker')
     return bot
   })
 
@@ -634,7 +586,6 @@ export function copyMemberRecord(db: DatabaseSync, input: CopyMemberInput): BotR
     title: source.title,
     responsibilities: source.responsibilities,
     systemPrompt: source.systemPrompt,
-    promptProfileId: source.promptProfileId,
     organizationId: target.id,
     isChief: false,
     now: nowIso()
@@ -681,7 +632,6 @@ export function copyOrganizationRecord(
       title: bot.title,
       responsibilities: bot.responsibilities,
       systemPrompt: bot.systemPrompt,
-      promptProfileId: bot.promptProfileId,
       organizationId,
       isChief: bot.isChief,
       now

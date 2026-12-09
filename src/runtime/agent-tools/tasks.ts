@@ -323,7 +323,7 @@ function archiveTaskTool(
     label: '归档任务',
     description:
       '归档由你派发的任务：任务转为只读，归档正文写入 Markdown，SQLite 只留索引。' +
-      '只有该任务的派发者（Chief）可以归档；一个任务归档后不能再追加或汇报。' +
+      '只有该任务的派发者（Chief）可以归档；归档会结束该 Worker 的任务会话。同一执行者接新任务时会开启全新的干净会话；已归档任务不能再追加或汇报。' +
       '返回 archiveId 与 filePath，之后用 read_archives 的 view 读回正文。' +
       '收到汇报只是提醒，是否归档、何时归档由你判断。',
     annotations: { destructiveHint: true },

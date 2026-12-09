@@ -3733,6 +3733,16 @@ button.system-task-line:hover {
   font-size: inherit;
 }
 
+/* 系统提示词原文：保留每个换行，与复制到的文本一致；不按 Markdown 折行合并。 */
+.debug-prompt-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
 .debug-tools {
   display: flex;
   flex-direction: column;
@@ -4418,172 +4428,6 @@ button.system-task-line:hover {
     -webkit-text-fill-color: currentColor;
     color: inherit;
     animation: none;
-  }
-}
-
-/* ------------------------------- 角色模板 ------------------------------- */
-
-.prompt-inner {
-  max-width: 980px;
-}
-
-.prompt-layout {
-  display: grid;
-  grid-template-columns: 230px minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-  margin-bottom: 30px;
-}
-
-.prompt-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  position: sticky;
-  top: 0;
-}
-
-.prompt-new {
-  width: 100%;
-  justify-content: center;
-}
-
-.prompt-card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--bg-elev);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.prompt-card:hover {
-  background: var(--bg-hover);
-}
-
-.prompt-card.active {
-  border-color: var(--line-strong);
-  background: var(--bg-active);
-}
-
-.prompt-card-name {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.prompt-card-desc {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-2);
-}
-
-.prompt-editor {
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--bg-elev);
-}
-
-.prompt-editor-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.prompt-editor-head h3 {
-  margin: 0;
-}
-
-.prompt-form-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
-}
-
-.set-field textarea {
-  width: 100%;
-  min-height: 64px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--bg-elev);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.55;
-  outline: none;
-  resize: vertical;
-}
-
-.set-field textarea:focus {
-  border-color: var(--line-strong);
-}
-
-.prompt-editor-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
-
-.prompt-preview-block {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
-.prompt-preview-block h4 {
-  margin-bottom: 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.prompt-preview {
-  margin-top: 8px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--bg-app);
-  color: var(--text-2);
-  font-family: var(--font);
-  font-size: 12px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 320px;
-  overflow: auto;
-}
-
-.prompt-bot-section {
-  padding-top: 22px;
-  border-top: 1px solid var(--line);
-}
-
-.prompt-bot-section h3 {
-  margin-bottom: 6px;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-@media (max-width: 820px) {
-  .prompt-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .prompt-list {
-    position: static;
-  }
-
-  .prompt-form-grid {
-    grid-template-columns: 1fr;
   }
 }
 

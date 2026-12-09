@@ -6,10 +6,9 @@
  * 与快照测试定位问题。
  */
 import type { BotRecord, OrganizationView, TaskRecord } from '../../shared/organization'
-import type { PromptProfileRecord } from '../../shared/prompts'
 import type { SkillPromptEntry } from '../../shared/skills'
 
-export type PromptSectionSource = 'platform' | 'role' | 'profile' | 'context' | 'custom'
+export type PromptSectionSource = 'platform' | 'role' | 'context' | 'custom'
 
 export interface PromptSectionInfo {
   id: string
@@ -38,7 +37,6 @@ export interface PromptSpec<Context> {
 
 export interface BasePromptContext {
   skills: SkillPromptEntry[]
-  profile: PromptProfileRecord | null
   customInstructions: string
 }
 

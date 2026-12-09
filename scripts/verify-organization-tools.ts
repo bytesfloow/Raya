@@ -121,13 +121,13 @@ async function main(): Promise<void> {
   const readOrganization = toolNamed(systemTools, 'read_organization')
   const manageTeam = toolNamed(systemTools, 'manage_team')
   const manageMember = toolNamed(systemTools, 'manage_member')
-  const managePromptProfile = toolNamed(systemTools, 'manage_prompt_profile')
   ok(
     'system-tools-present',
-    Boolean(readOrganization && manageTeam && manageMember && managePromptProfile),
+    Boolean(readOrganization && manageTeam && manageMember) &&
+      !systemTools.some((tool) => toolNameOf(tool) === 'manage_prompt_profile'),
     systemTools.map((tool) => toolNameOf(tool)).join(', ')
   )
-  assert.ok(readOrganization && manageTeam && manageMember && managePromptProfile)
+  assert.ok(readOrganization && manageTeam && manageMember)
 
   const initialRead = await readOrganization.execute('read-1', {})
   ok(
@@ -138,26 +138,6 @@ async function main(): Promise<void> {
       textOf(initialRead).includes('read_file'),
     textOf(initialRead).slice(0, 180)
   )
-
-  const createdProfile = await managePromptProfile.execute('profile-create', {
-    action: 'create',
-    name: '分析师模板',
-    description: '负责数据清洗、分析与报告',
-    appliesTo: 'worker',
-    mission: '把原始数据变成可执行的结论',
-    responsibilities: ['清洗与校验数据', '输出分析结论'],
-    methods: ['先确认口径'],
-    outputContract: '结论 + 图表 + 数据来源',
-    boundaries: ['不擅自扩大任务范围'],
-    style: '先给结论，表格优先'
-  })
-  const profile = repo.listPromptProfiles().find((item) => item.name === '分析师模板')
-  ok(
-    'create-prompt-profile-applied',
-    createdProfile.isError !== true && Boolean(profile) && profile?.appliesTo === 'worker',
-    textOf(createdProfile)
-  )
-  assert.ok(profile)
 
   const createdTeam = await manageTeam.execute('team-create', {
     action: 'create',
@@ -185,7 +165,6 @@ async function main(): Promise<void> {
     name: '小周',
     title: '分析师',
     responsibilities: '数据分析',
-    promptProfileId: '分析师模板',
     customInstructions: '只输出表格。',
     tools: ['read_file', 'write_file'],
     skills: [analysisSkill.id]
@@ -198,7 +177,6 @@ async function main(): Promise<void> {
     'create-member-applied-with-resources',
     createdMember.isError !== true &&
       member?.systemPrompt === '只输出表格。' &&
-      member?.promptProfileId === profile.id &&
       toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').size === 2 &&
       toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').has('read_file') &&
       toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').has('write_file') &&
@@ -214,20 +192,16 @@ async function main(): Promise<void> {
     organizations: Array<{
       members: Array<{
         name: string
-        promptProfile: { name: string } | null
         tools: Array<{ id: string }>
         skills: Array<{ id: string }>
       }>
     }>
-    promptProfiles: Array<{ name: string }>
   }
   const readMember = readTeamView.organizations[0]?.members.find((item) => item.name === '小周')
   ok(
-    'read-team-shows-profile-prompt-tools-skills',
+    'read-team-shows-prompt-tools-skills',
     readTeam.isError !== true &&
       textOf(readTeam).includes('只输出表格。') &&
-      readMember?.promptProfile?.name === '分析师模板' &&
-      readTeamView.promptProfiles.some((item) => item.name === '分析师模板') &&
       readMember?.tools.map((tool) => tool.id).join(',') === 'read_file,write_file' &&
       readMember?.skills.some((skill) => skill.id === analysisSkill.id) === true,
     readMember ? JSON.stringify(readMember) : textOf(readTeam).slice(0, 220)
@@ -237,7 +211,6 @@ async function main(): Promise<void> {
     action: 'update',
     member: '小周',
     customInstructions: '',
-    promptProfileId: '',
     tools: ['read_file'],
     skills: []
   })
@@ -247,7 +220,6 @@ async function main(): Promise<void> {
     'update-member-applied-with-resources',
     updatedMember.isError !== true &&
       memberAfter?.systemPrompt === '' &&
-      memberAfter?.promptProfileId === null &&
       toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').size === 1 &&
       toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').has('read_file') &&
       skillAfter.skills
@@ -333,39 +305,19 @@ async function main(): Promise<void> {
   const chief = organization.bots.find((bot) => bot.isChief)
   assert.ok(chief)
 
-  const createdChiefProfile = await managePromptProfile.execute('profile-create-chief', {
-    action: 'create',
-    name: '管理模板',
-    appliesTo: 'chief',
-    description: '统筹团队交付',
-    responsibilities: ['确认目标与验收标准']
-  })
-  const assignedChiefProfile = await manageMember.execute('chief-profile-assign', {
-    action: 'update',
-    member: chief.name,
-    promptProfileId: '管理模板'
-  })
-  const chiefWithProfile = repo.getBot(chief.id)
-  assert.ok(chiefWithProfile)
-  const chiefProfile = chiefWithProfile.promptProfileId
-    ? repo.getPromptProfile(chiefWithProfile.promptProfileId)
-    : null
   const chiefPrompt = buildChiefPrompt({
     organization,
-    chief: chiefWithProfile,
+    chief,
     skills: [],
-    profile: chiefProfile,
-    customInstructions: chiefWithProfile.systemPrompt
+    customInstructions: chief.systemPrompt
   })
   ok(
-    'chief-prompt-renders-profile-and-rules',
-    createdChiefProfile.isError !== true &&
-      assignedChiefProfile.isError !== true &&
+    'chief-prompt-renders-own-duties-and-rules',
+    chiefPrompt.text.includes('职责：') &&
+      chiefPrompt.text.includes('统筹数据工作') &&
       chiefPrompt.text.includes('回答时先给结论。') &&
-      chiefPrompt.text.includes('简介：统筹团队交付') &&
-      chiefPrompt.text.includes('确认目标与验收标准') &&
       chiefPrompt.text.includes('团队组织规则'),
-    'chief prompt contains profile, rules and custom instructions'
+    'chief prompt contains own responsibilities, rules and custom instructions'
   )
 
   const chiefIdentity: AgentIdentity = {
@@ -387,8 +339,7 @@ async function main(): Promise<void> {
     'chief-does-not-get-organization-tools',
     !chiefTools.some((tool) => toolNameOf(tool) === 'read_organization') &&
       !chiefTools.some((tool) => toolNameOf(tool) === 'manage_team') &&
-      !chiefTools.some((tool) => toolNameOf(tool) === 'manage_member') &&
-      !chiefTools.some((tool) => toolNameOf(tool) === 'manage_prompt_profile'),
+      !chiefTools.some((tool) => toolNameOf(tool) === 'manage_member'),
     chiefTools.map((tool) => toolNameOf(tool)).join(', ')
   )
 

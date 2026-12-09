@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState, type JSX } from 'react'
 import type { ChatDebugSnapshot, DebugToolDefinition } from '@shared/debug'
 import { formatStamp } from '../lib/format'
 import { humanizeIpcError } from '../lib/ipc-error'
-import { MarkdownBody } from '../lib/markdown'
 
 interface SessionDebugDialogProps {
   conversationId: string
@@ -310,7 +309,10 @@ export function SessionDebugDialog({
                     </details>
                   ) : null}
                   {snapshot.systemPrompt.trim() ? (
-                    <MarkdownBody text={snapshot.systemPrompt} />
+                    // 原样展示：弹窗渲染必须与「复制提示词」拿到的一字不差，不能走 Markdown 合并单换行。
+                    <pre className="debug-prompt-text" data-debug-prompt-text>
+                      {snapshot.systemPrompt}
+                    </pre>
                   ) : (
                     <div className="debug-empty">这一轮没有系统提示词。</div>
                   )}

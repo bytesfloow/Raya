@@ -491,13 +491,6 @@ export class ConversationManager {
         // 团队的 bot 随团队一起消失，没有可重建的会话；
         // 遗留的 Chief / 任务会话由 discardSessionsOfVanishedSubjects 丢弃。
         return affected
-      case 'create_prompt_profile':
-        // 新模板尚未被任何成员使用。
-        return affected
-      case 'update_prompt_profile':
-      case 'delete_prompt_profile':
-        // 受影响的成员由 applied.affectedBotIds 带入，这里不需要额外推导。
-        return affected
       default: {
         const unknownKind = (action as { kind: string }).kind
         console.warn(
@@ -986,8 +979,25 @@ export class ConversationManager {
       context.conversationId,
       `任务「${result.task.title}」已归档（archiveId=${result.archive.id}）。归档正文：${result.archive.filePath}`
     )
-    const taskService = this.services.get(task.conversationId)
-    if (taskService) taskService.updateTaskState(result.task)
+    let taskService = this.services.get(task.conversationId)
+    if (!taskService) {
+      const creating = this.creating.get(task.conversationId)
+      if (creating) {
+        taskService = await creating.catch(() => undefined)
+      }
+    }
+    if (taskService) {
+      taskService.updateTaskState(result.task)
+      this.services.delete(task.conversationId)
+      this.deferredRebuilds.delete(task.conversationId)
+      // 先取消正在进行的生成再关闭，避免归档后 Worker 还在往已归档会话写内容。
+      await taskService.cancel().catch((error: unknown) => {
+        console.error('[raya:tasks] cancel worker session for archive failed', error)
+      })
+      await taskService.close().catch((error: unknown) => {
+        console.error('[raya:tasks] close worker session for archive failed', error)
+      })
+    }
     return result
   }
 
@@ -1337,7 +1347,6 @@ export class ConversationManager {
       const prompt = buildMainBotPrompt({
         mainBot,
         skills,
-        profile: null,
         customInstructions: mainBot.systemPrompt
       })
       const service = new ConversationService({
@@ -1394,15 +1403,11 @@ export class ConversationManager {
       taskId: null,
       dispatcherKind: null
     }
-    const { tools } = await this.toolsForRole(role, workspaceDir, 'readonly', identity)
-    const profile = chief.promptProfileId
-      ? this.repo.getPromptProfile(chief.promptProfileId)
-      : null
+    const { tools } = await this.toolsForRole(role, workspaceDir, 'readwrite', identity)
     const prompt = buildChiefPrompt({
       organization,
       chief,
       skills,
-      profile,
       customInstructions: chief.systemPrompt
     })
     const service = new ConversationService({
@@ -1419,6 +1424,7 @@ export class ConversationManager {
       customTools: tools,
       sessionDir,
       persistSession: true,
+      disableToolSearch: true,
       ...persisted,
       ...this.modelOptionsFor(chief.id),
       initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
@@ -1517,16 +1523,12 @@ export class ConversationManager {
       dispatcherKind: task.dispatcherKind
     }
     const { tools } = await this.toolsForRole(role, workspaceDir, 'readwrite', identity)
-    const profile = executor.promptProfileId
-      ? this.repo.getPromptProfile(executor.promptProfileId)
-      : null
     const prompt = buildTaskPrompt({
       organization,
       executor,
       task,
       dispatcherName: task.dispatcherName,
       skills,
-      profile,
       customInstructions: executor.systemPrompt
     })
 

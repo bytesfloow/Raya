@@ -5,7 +5,6 @@
  * 工具用法由工具定义说明，工作方法由模型自己判断。
  */
 import type { BotRecord, OrganizationView } from '../../../shared/organization'
-import type { PromptProfileRecord } from '../../../shared/prompts'
 import type { SkillPromptEntry } from '../../../shared/skills'
 import { renderSkillCatalog } from '../../skills/catalog'
 
@@ -23,29 +22,20 @@ Chief 是团队核心，主要负责跟用户对话，理解用户交付的任�
 export function renderRoleIdentity(input: {
   organization: OrganizationView
   bot: BotRecord
-  profile: PromptProfileRecord | null
   roleLabel: '团队 Chief' | '成员'
 }): string {
-  const { organization, bot, profile, roleLabel } = input
+  const { organization, bot, roleLabel } = input
   const lines = [
     roleLabel === '成员'
       ? `你是「${organization.name}」的成员「${bot.name}」。`
       : `你是 Raya 中「${organization.name}」的${roleLabel}「${bot.name}」。`
   ]
-  lines.push(`岗位：${bot.title}`)
+  // 空行分段：身份句、岗位、职责各自独立成段，调试弹窗按原文展示时不粘连。
+  lines.push('', `岗位：${bot.title}`)
 
-  const responsibilities =
-    profile && profile.responsibilities.length > 0
-      ? profile.responsibilities
-      : [bot.responsibilities].filter(Boolean)
+  const responsibilities = [bot.responsibilities].filter(Boolean)
   if (responsibilities.length > 0) {
-    lines.push('职责：', ...responsibilities.map((item) => `- ${item}`))
-  }
-  if (profile?.description) {
-    lines.push(`简介：${profile.description}`)
-  } else if (profile?.mission) {
-    // 兼容旧模板：早期版本用 mission 存岗位定位。
-    lines.push(`简介：${profile.mission}`)
+    lines.push('', '职责：', ...responsibilities.map((item) => `- ${item}`))
   }
   return lines.join('\n')
 }
@@ -67,7 +57,7 @@ export function renderSkills(skills: SkillPromptEntry[]): string {
   return renderSkillCatalog(skills)
 }
 
-/** 成员级补充说明：只写模板未覆盖的临时要求。 */
+/** 成员级补充说明：只写身份段未覆盖的临时要求。 */
 export function renderCustomInstructions(text: string): string {
   const trimmed = text.trim()
   return trimmed ? `补充：${trimmed}` : ''

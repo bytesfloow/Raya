@@ -8,7 +8,6 @@ import type {
   TaskRecord,
   TaskStatus
 } from '../shared/organization'
-import type { PromptProfileRecord, PromptProfileRole } from '../shared/prompts'
 
 export interface BotRow {
   id: string
@@ -17,7 +16,6 @@ export interface BotRow {
   title: string
   responsibilities: string
   system_prompt: string
-  prompt_profile_id: string | null
   organization_id: string | null
   is_chief: number
   is_main: number
@@ -93,21 +91,6 @@ export interface ArchiveRow {
   created_at: string
 }
 
-export interface PromptProfileRow {
-  id: string
-  name: string
-  description: string
-  applies_to: PromptProfileRole
-  mission: string
-  responsibilities_json: string
-  methods_json: string
-  output_contract: string
-  boundaries_json: string
-  style: string
-  created_at: string
-  updated_at: string
-}
-
 export interface ConversationRow {
   id: string
   kind: ChatKind
@@ -134,7 +117,6 @@ export function rowToBot(row: BotRow): BotRecord {
     title: row.title,
     responsibilities: row.responsibilities,
     systemPrompt: row.system_prompt,
-    promptProfileId: row.prompt_profile_id,
     organizationId: row.organization_id,
     isChief: row.is_chief === 1,
     isMain: row.is_main === 1,
@@ -150,33 +132,6 @@ export function rowToOrganization(row: OrganizationRow): OrganizationRecord {
     description: row.description,
     isSystem: row.is_system === 1,
     isDefault: row.is_default === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
-  }
-}
-
-function parseStringArray(raw: string): string[] {
-  try {
-    const value = JSON.parse(raw) as unknown
-    if (!Array.isArray(value)) return []
-    return value.filter((item): item is string => typeof item === 'string' && item.length > 0)
-  } catch {
-    return []
-  }
-}
-
-export function rowToPromptProfile(row: PromptProfileRow): PromptProfileRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    appliesTo: row.applies_to,
-    mission: row.mission,
-    responsibilities: parseStringArray(row.responsibilities_json),
-    methods: parseStringArray(row.methods_json),
-    outputContract: row.output_contract,
-    boundaries: parseStringArray(row.boundaries_json),
-    style: row.style,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }

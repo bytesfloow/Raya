@@ -91,6 +91,8 @@ export interface ConversationServiceOptions {
   sessionDir?: string | null
   /** 是否为任务会话创建持久化 JSONL。 */
   persistSession?: boolean
+  /** 是否禁用 PI tool_search 扩展；仅 Chief 会话传入。 */
+  disableToolSearch?: boolean
   /** PI 会话文件生成后的回调，用于写回任务索引。 */
   onSessionFile?: (sessionFile: string | null) => void
   /** 消息落库回调；流式增量不触发，只在消息边界触发。 */
@@ -195,6 +197,7 @@ export class ConversationService {
   private sessionFile: string | null | undefined
   private readonly sessionDir?: string | null
   private readonly persistSession: boolean
+  private readonly disableToolSearch: boolean
   private readonly onSessionFile?: (sessionFile: string | null) => void
   private readonly onMessage?: (message: ChatMessage) => void
   private readonly onRunSettled?: (result: {
@@ -241,6 +244,7 @@ export class ConversationService {
     this.sessionFile = options.sessionFile
     this.sessionDir = options.sessionDir
     this.persistSession = options.persistSession ?? false
+    this.disableToolSearch = options.disableToolSearch ?? false
     this.onSessionFile = options.onSessionFile
     this.onMessage = options.onMessage
     this.onRunSettled = options.onRunSettled
@@ -400,6 +404,7 @@ export class ConversationService {
           sessionFile: this.sessionFile,
           sessionDir: this.sessionDir,
           persistSession: this.persistSession,
+          disableToolSearch: this.disableToolSearch,
           model: this.model,
           modelRuntime: this.modelRuntime
         })

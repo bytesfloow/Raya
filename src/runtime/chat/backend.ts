@@ -35,6 +35,8 @@ export interface SessionCreateOptions {
   sessionDir?: string | null
   /** 是否为该会话创建持久化 JSONL（仅任务会话使用）。 */
   persistSession?: boolean
+  /** 是否禁用 PI tool_search 扩展；Chief 不提供搜索能力，已授权工具直接常驻。 */
+  disableToolSearch?: boolean
   /** Raya 模型设置解析出的 PI Model；不传则完全沿用本机 PI 默认选择。 */
   model?: unknown
   /** 复用本机 PI 凭据、叠加 Raya 密钥的模型运行时。 */

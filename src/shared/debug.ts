@@ -25,7 +25,7 @@ export interface DebugToolDefinition {
 export interface ChatDebugPromptSection {
   id: string
   title: string
-  source: 'platform' | 'role' | 'profile' | 'context' | 'custom'
+  source: 'platform' | 'role' | 'context' | 'custom'
   chars: number
 }
 

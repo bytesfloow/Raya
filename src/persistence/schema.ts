@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -34,6 +34,10 @@ function migrate(db: DatabaseSync, databasePath: string): void {
   db.exec('DROP TABLE IF EXISTS proposals;')
   db.exec('DROP TABLE IF EXISTS app_registrations;')
   db.exec('DROP TABLE IF EXISTS apps;')
+  // 角色模板已下线：模板表与 bot 引用列一并删除（bot 职责自带，不回填）。
+  db.exec('DROP INDEX IF EXISTS ix_bots_prompt_profile;')
+  dropColumnIfExists(db, 'bots', 'prompt_profile_id')
+  db.exec('DROP TABLE IF EXISTS prompt_profiles;')
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
   console.log(`[raya:db] schema upgraded ${version} -> ${SCHEMA_VERSION} (${databasePath})`)
 }
@@ -44,44 +48,12 @@ function applyAdditiveMigrations(db: DatabaseSync): void {
   addColumnIfMissing(db, 'conversation_messages', 'tools_json', 'tools_json TEXT')
   // 有序输出块：保留正文与工具的相对顺序（思考段不落库）。
   addColumnIfMissing(db, 'conversation_messages', 'parts_json', 'parts_json TEXT')
-  // 成员级补充指令：追加在角色模板与内置角色提示词之后。
+  // 成员级补充指令：追加在内置角色提示词之后。
   addColumnIfMissing(db, 'bots', 'system_prompt', "system_prompt TEXT NOT NULL DEFAULT ''")
-  // 角色模板：可复用的结构化岗位提示词。
-  createPromptProfilesTable(db)
-  addColumnIfMissing(
-    db,
-    'bots',
-    'prompt_profile_id',
-    'prompt_profile_id TEXT REFERENCES prompt_profiles(id) ON DELETE SET NULL'
-  )
-  db.exec(
-    'CREATE INDEX IF NOT EXISTS ix_bots_prompt_profile ON bots(prompt_profile_id);'
-  )
   // 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。
   createSkillGrantsTable(db)
   // 工具授权覆盖：只存与角色默认不同的项。
   createToolGrantsTable(db)
-}
-
-function createPromptProfilesTable(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS prompt_profiles (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      description TEXT NOT NULL DEFAULT '',
-      applies_to TEXT NOT NULL DEFAULT 'any' CHECK (applies_to IN ('chief', 'worker', 'any')),
-      mission TEXT NOT NULL DEFAULT '',
-      responsibilities_json TEXT NOT NULL DEFAULT '[]',
-      methods_json TEXT NOT NULL DEFAULT '[]',
-      output_contract TEXT NOT NULL DEFAULT '',
-      boundaries_json TEXT NOT NULL DEFAULT '[]',
-      style TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_prompt_profiles_name ON prompt_profiles(name);
-  `)
 }
 
 function createSkillGrantsTable(db: DatabaseSync): void {
@@ -110,6 +82,13 @@ function createToolGrantsTable(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS ix_tool_grants_bot ON tool_grants(bot_id);
   `)
+}
+
+/** SQLite 不支持删除不存在的列；重复执行迁移时先查列是否存在。 */
+function dropColumnIfExists(db: DatabaseSync, table: string, column: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+  if (!columns.some((item) => item.name === column)) return
+  db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`)
 }
 
 function addColumnIfMissing(
@@ -154,24 +133,6 @@ function createSchema(db: DatabaseSync): void {
       CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_single_system
         ON organizations(is_system) WHERE is_system = 1;
 
-      -- 角色模板：可复用的结构化岗位提示词；内置平台 / 角色规则仍在代码里。
-      CREATE TABLE IF NOT EXISTS prompt_profiles (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        description TEXT NOT NULL DEFAULT '',
-        applies_to TEXT NOT NULL DEFAULT 'any' CHECK (applies_to IN ('chief', 'worker', 'any')),
-        mission TEXT NOT NULL DEFAULT '',
-        responsibilities_json TEXT NOT NULL DEFAULT '[]',
-        methods_json TEXT NOT NULL DEFAULT '[]',
-        output_contract TEXT NOT NULL DEFAULT '',
-        boundaries_json TEXT NOT NULL DEFAULT '[]',
-        style TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE UNIQUE INDEX IF NOT EXISTS ux_prompt_profiles_name ON prompt_profiles(name);
-
       CREATE TABLE IF NOT EXISTS bots (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -179,7 +140,6 @@ function createSchema(db: DatabaseSync): void {
         title TEXT NOT NULL DEFAULT '',
         responsibilities TEXT NOT NULL DEFAULT '',
         system_prompt TEXT NOT NULL DEFAULT '',
-        prompt_profile_id TEXT REFERENCES prompt_profiles(id) ON DELETE SET NULL,
         organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
         is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
         is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),
@@ -195,8 +155,6 @@ function createSchema(db: DatabaseSync): void {
 
       CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_one_chief_per_org
         ON bots(organization_id) WHERE is_chief = 1;
-
-      CREATE INDEX IF NOT EXISTS ix_bots_prompt_profile ON bots(prompt_profile_id);
 
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
