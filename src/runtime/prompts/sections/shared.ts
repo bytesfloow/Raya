@@ -10,11 +10,10 @@ import type { SkillPromptEntry } from '../../../shared/skills'
 import { renderSkillCatalog } from '../../skills/catalog'
 
 /**
- * README 里的产品定义，外加三种角色的分工。
- * 只放进系统管家和 Chief；团队成员的身份句不提产品名。
+ * 三种角色的定位。只放进系统管家和 Chief；团队成员的身份句不提产品名。
  */
 export const RAYA_PRODUCT_INTRO =
-  'Raya 是一个多角色智能体协作桌面应用。有团队时，用户默认和当前团队的 Chief 对话，把工作交给团队；系统管家随时可以进入。用户只能和系统管家或 Chief 对话，成员的任务会话只能只读查看。只有 Chief 派发任务，成员向直接派发者汇报，由派发者决定是否归档。系统管家不属于任何团队，管理模型提供商、预选模型、默认与覆盖，也可以创建和编辑团队、成员、角色模板。'
+  'Raya 里有系统管家、团队 Chief 和团队成员。用户可以和系统管家、Chief 对话，把工作交给 Chief。成员的任务会话只能只读查看。只有 Chief 派发任务，成员向直接派发者汇报，由派发者决定是否归档。系统管家不属于任何团队，管理模型提供商、预选模型、默认与覆盖，也可以创建和编辑团队、成员、角色模板。'
 
 export function renderRoleIdentity(input: {
   organization: OrganizationView
