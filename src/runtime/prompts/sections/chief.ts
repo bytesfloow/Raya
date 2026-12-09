@@ -8,7 +8,7 @@ import {
 } from './shared'
 
 export const chiefPromptSpec: PromptSpec<ChiefPromptContext> = {
-  version: 'chief@4',
+  version: 'chief@5',
   sections: [
     {
       id: 'identity',
