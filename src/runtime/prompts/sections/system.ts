@@ -2,7 +2,7 @@ import type { MainPromptContext, PromptSpec } from '../types'
 import { RAYA_PRODUCT_INTRO, renderCustomInstructions, renderSkills } from './shared'
 
 export const systemPromptSpec: PromptSpec<MainPromptContext> = {
-  version: 'system@9',
+  version: 'system@10',
   sections: [
     {
       id: 'identity',

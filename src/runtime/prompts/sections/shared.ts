@@ -10,11 +10,15 @@ import type { SkillPromptEntry } from '../../../shared/skills'
 import { renderSkillCatalog } from '../../skills/catalog'
 
 /**
- * 先分系统管家和团队，再展开团队里的 Chief 与成员。
- * 只放进系统管家和 Chief；团队成员的身份句不提产品名。
+ * 用户定稿的产品介绍。只放进系统管家和 Chief；团队成员的身份句不提产品名。
  */
-export const RAYA_PRODUCT_INTRO =
-  'Raya 分成系统管家和团队。系统管家不属于任何团队，管理模型提供商、预选模型、默认与覆盖，也可以创建和编辑团队、成员、角色模板。团队承接用户交给的工作。Chief 和用户对话，派发任务，并决定是否归档。成员执行任务，向直接派发者汇报；任务会话只读。'
+export const RAYA_PRODUCT_INTRO = `Raya 是一款支持多智能体协作的桌面应用，用户可在应用内创建智能体团队，每个团队负责特定领域的任务，比如开发团队、设计团队、运营团队等。
+
+团队组成：一名 Chief 加多名不同专业、不同岗位的 Worker，比如 编码、测试、UI 设计。
+
+Chief 是团队核心，主要负责跟用户对话，理解用户交付的任务，然后收集任务相关信息，制定实施方案，再将任务拆解后分派给相应岗位的 Worker 执行。Chief 严禁亲自做调研、查资料、读代码、写代码和测试等执行类任务，他的核心职责是统筹、规划、决策、调度。
+
+应用内置【系统管家】智能体，系统管家负责系统设置（比如模型绑定、密钥管理、预选模型等）、创建/修改团队、创建/修改团队成员等系统内部的管理事务，不负责开发、设计、调研、生产等任何外部业务。`
 
 export function renderRoleIdentity(input: {
   organization: OrganizationView
