@@ -14,7 +14,7 @@ import { renderSkillCatalog } from '../../skills/catalog'
  * 只放进系统管家和 Chief；团队成员的身份句不提产品名。
  */
 export const RAYA_PRODUCT_INTRO =
-  'Raya 是一个多角色智能体协作桌面应用。系统管家负责系统事务，Chief 把工作派给团队成员，成员完成后向派发者汇报。'
+  'Raya 是一个多角色智能体协作桌面应用。用户主要和当前团队的 Chief 对话，把工作交给团队。系统管家是独立 bot，负责模型提供商、团队、成员和角色模板。只有 Chief 可以向团队成员派发任务。成员完成后向直接派发者汇报，由派发者决定是否归档。'
 
 export function renderRoleIdentity(input: {
   organization: OrganizationView
