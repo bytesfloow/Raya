@@ -425,6 +425,14 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   broker.attachHost(manager)
   keyBroker.attachHost(manager)
   startAcceptFixtures(actions)
+
+  // 上一轮没结算的成员会话不会自己恢复：启动时补中断提示，并把结论折进幕僚长窗口。
+  // 只写可见通知、不触发生成，避免刚启动时幕僚长自行派活。
+  setTimeout(() => {
+    void manager?.reconcileAbortedSessions().catch((error: unknown) => {
+      console.error('[raya:sessions] reconcile aborted sessions failed', error)
+    })
+  }, 300)
 }
 
 /** 第一次 ping/pong 之后预热 Main bot 会话，避免 SDK 首次加载影响启动健康检查。 */

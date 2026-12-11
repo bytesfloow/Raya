@@ -34,7 +34,7 @@ export function SessionList({
   if (sessions.length === 0) {
     return (
       <div className="session-empty" data-session-empty>
-        这个团队还没有会话。
+        没有进行中的会话。
       </div>
     )
   }

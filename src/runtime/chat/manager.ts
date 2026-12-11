@@ -11,8 +11,8 @@
  * 本文件同时实现 SessionGateway：会话工具的四个动作最终都落到这里的
  * ConversationManager 与 SessionStoreService，写入路径只有一条。
  */
-import { mkdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type {
   ChatEvent,
   ChatKind,
@@ -46,6 +46,11 @@ import type { SessionBackend } from './backend'
 import { interruptedTurnNotice } from './interrupted'
 import { buildChiefPrompt, buildMainBotPrompt, buildSessionPrompt } from '../prompts/build'
 import { ConversationService, readOnlyReasonFor } from './service'
+import {
+  abortedNoticeFor,
+  probeSessionRun,
+  sessionRunState
+} from '../sessions/run-state'
 import type { SessionToolContext } from '../sessions/context'
 import type { CloseActor, SessionStoreService } from '../sessions/store'
 import { createToolsForRole } from '../computer/toolset'
@@ -131,6 +136,25 @@ function normalizePendingVaultCards(messages: ChatMessage[]): ChatMessage[] {
     }
   })
   return changed ? next : messages
+}
+
+/**
+ * 成员回复的界面摘要：压成一行、去掉代码块与标题 / 列表 / 加粗这些排版符号。
+ *
+ * 完整回复只进模型上下文（<member_reply>），界面上一行就够——
+ * 把整段铺进对话会把幕僚长自己的判断挤没，要看全文去成员会话。
+ */
+function summarizeReply(text: string): string {
+  const flat = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s{0,3}[-*+]\s+/gm, '')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return truncate(flat || '（无正文，产物可能已落盘）', 40)
 }
 
 /** 最近一条助手消息调用过的工具名；取 tools 汇总与 parts 里的工具段。 */
@@ -397,7 +421,7 @@ export class ConversationManager implements SessionGateway {
         '模型设置已变更，系统现状概览需要刷新。'
       )
       for (const notice of applied.notices) {
-        this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
+        await this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
       }
       return
     }
@@ -421,7 +445,7 @@ export class ConversationManager implements SessionGateway {
     )
 
     for (const notice of applied.notices) {
-      this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
+      await this.appendNotice(notice.conversationId, encodeSystemNotice(notice.text))
     }
   }
 
@@ -733,18 +757,32 @@ export class ConversationManager implements SessionGateway {
         (session) => session.memberBotId === member.id && session.status !== 'closed'
       )
     const items: MemberSessionStatusItem[] = sessions.map((session) => {
-      const state = this.services.get(session.conversationId)?.getState()
+      const service = this.services.get(session.conversationId)
+      const state = service?.getState()
       const messages = state?.messages ?? this.store.listMessages(session.id)
+      const probe = probeSessionRun(messages)
+      const status = sessionRunState({
+        phase: state?.phase,
+        sessionStatus: session.status,
+        probe
+      })
+      // 没有活着的过程、这一轮又没结算：这是重启 / 退出留下的断面。
+      // 顺手补一条可见提示，免得用户和幕僚长都以为它还在跑。
+      if (!service && probe.orphaned) this.ensureAbortedNotice(session)
       const latest = [...messages]
         .reverse()
         .find((message) => message.role === 'assistant' && message.text.trim())
+      const newest = messages[messages.length - 1]
       return {
         sessionId: session.id,
         title: session.title,
+        status,
         rounds: session.rounds,
-        busy: isBusyPhase(state?.phase),
+        busy: status === 'running',
+        runStartedAt: probe.startedAt,
+        lastActiveAt: newest?.createdAt ?? session.updatedAt,
         latestReply: truncate(latest?.text ?? '', 100),
-        tools: toolNamesOfLatestAssistant(messages)
+        lastReplyTools: toolNamesOfLatestAssistant(messages)
       }
     })
 
@@ -756,11 +794,39 @@ export class ConversationManager implements SessionGateway {
     }
   }
 
+  /**
+   * 启动对账：上一轮没有结算的成员会话不会自己恢复。
+   *
+   * 应用重启、崩溃或被强杀之后，成员那一轮既没有回复、也没有轮次推进，
+   * 幕僚长会以为它还在跑。这里给每条断面补一条中断提示，并把结论折进
+   * 幕僚长窗口——只写可见通知、不触发生成：刚启动时用户还不在，
+   * 不让幕僚长自行派活。
+   */
+  async reconcileAbortedSessions(): Promise<number> {
+    let recovered = 0
+    for (const session of this.store.listSessionViews()) {
+      if (session.status !== 'open') continue
+      // 还存在活动服务的会话说明回合要么在跑、要么由它自己收口，不在这里插手。
+      if (this.services.has(session.conversationId)) continue
+      const notice = this.ensureAbortedNotice(session)
+      if (!notice) continue
+      const text = [
+        `系统通知：成员「${session.memberName}」的会话「${session.title}」（会话 ID：${session.id}）上一轮没有结算。`,
+        '原因：Raya 重启或进程退出，这一轮没有产出回话（产物可能已经落盘）。',
+        `已完成轮次仍为 ${session.rounds} 轮。请先核实产物，再决定用 send_message 重新下发要求，或直接 close_session 关闭会话。`
+      ].join('\n')
+      await this.appendNotice(this.store.chiefConversationIdFor(session), text)
+      recovered += 1
+      console.log(`[raya:sessions] reconciled aborted session=${session.id}`)
+    }
+    return recovered
+  }
+
   /** 开启一条全新上下文的会话，并立即返回会话记录。 */
   async openSession(
     context: SessionToolContext,
-    input: { member: string; title: string; instructions: string }
-  ): Promise<SessionRecord> {
+    input: { member: string; title: string; instructions: string; inputs?: string[] }
+  ): Promise<{ session: SessionRecord; inputs: string[] }> {
     const organization = this.repo.getOrganization(context.organizationId)
     if (!organization) throw new Error('团队不存在。')
     const caller = this.repo.getBot(context.botId)
@@ -772,7 +838,8 @@ export class ConversationManager implements SessionGateway {
 
     const instructions = input.instructions.trim()
     if (!instructions) throw new Error('任务说明不能为空。')
-    const title = input.title.trim() || defaultTitle(instructions)
+    const prepared = await this.withInputs(instructions, input.inputs)
+    const title = input.title.trim() || defaultTitle(prepared.text)
 
     const session = this.store.createSession({
       organizationId: organization.id,
@@ -781,7 +848,7 @@ export class ConversationManager implements SessionGateway {
       memberBotId: member.id,
       memberName: member.name,
       title,
-      instructions
+      instructions: prepared.text
     })
     this.store.recordEvent(
       session,
@@ -790,23 +857,29 @@ export class ConversationManager implements SessionGateway {
     )
 
     // 立即返回会话记录：成员在后台跑这一轮，跑完自动通知幕僚长。
-    void this.launchMemberSession(session, instructions).catch((error: unknown) => {
+    void this.launchMemberSession(session, prepared.text).catch((error: unknown) => {
       console.error(`[raya:sessions] launch session failed id=${session.id}`, error)
     })
-    return session
+    return { session, inputs: prepared.inputs }
   }
 
   /** 向已开启的会话发送消息；成员正在生成时排队。 */
   async sendMessage(
     context: SessionToolContext,
-    input: { sessionId: string; message: string; interrupt?: boolean }
-  ): Promise<{ session: SessionRecord; queued: boolean; interrupted: boolean }> {
+    input: { sessionId: string; message: string; interrupt?: boolean; inputs?: string[] }
+  ): Promise<{
+    session: SessionRecord
+    queued: boolean
+    interrupted: boolean
+    inputs: string[]
+  }> {
     const session = this.requireOpenSession(context, input.sessionId)
     const message = input.message.trim()
     if (!message) throw new Error('消息不能为空。')
+    const prepared = await this.withInputs(message, input.inputs)
 
     const service = await this.getService(session.conversationId)
-    const result = await service.sendUserMessage(message, {
+    const result = await service.sendUserMessage(prepared.text, {
       allowQueue: true,
       interrupt: input.interrupt === true
     })
@@ -814,14 +887,15 @@ export class ConversationManager implements SessionGateway {
       session,
       'message',
       `幕僚长「${session.chiefName}」${result.interrupted ? '插话' : '向'}「${session.memberName}」${result.interrupted ? '' : '发送'}消息：${truncate(
-        message,
+        prepared.text,
         500
       )}`
     )
     return {
       session: this.store.getSession(session.id) ?? session,
       queued: result.queued,
-      interrupted: result.interrupted
+      interrupted: result.interrupted,
+      inputs: prepared.inputs
     }
   }
 
@@ -866,6 +940,67 @@ export class ConversationManager implements SessionGateway {
       .find((item) => item.id === closed.archive.id)
     if (!archive) throw new Error('归档索引不完整。')
     return { session: closed.session, archive }
+  }
+
+  /**
+   * 给「这一轮没结算」的会话补一条固定 id 的中断提示，并记一条事件。
+   *
+   * 提示的 id 从被中断的那一轮推导，所以重启后不会重复补；返回 null 表示
+   * 这一轮已经补过。只有第一次补才需要通知幕僚长，避免每次启动都重复说。
+   */
+  private ensureAbortedNotice(session: SessionRecord): ChatMessage | null {
+    // 只有进行中的会话会被"断面"卡住；已关闭 / 已失败的会话已经收过口。
+    if (session.status !== 'open') return null
+    const messages = this.store.listMessages(session.id)
+    const probe = probeSessionRun(messages)
+    const notice = abortedNoticeFor(probe)
+    if (!notice) return null
+    this.store.addMessage(session.id, notice)
+    this.store.recordEvent(
+      session,
+      'failed',
+      `会话「${session.title}」上一轮没有结算（应用重启或进程退出），已补一条中断提示。`
+    )
+    console.log(`[raya:sessions] aborted notice written session=${session.id}`)
+    return notice
+  }
+
+  /**
+   * 把结构化输入挂到任务说明 / 追加要求后面：校验路径、规范成绝对路径，
+   * 拼成成员能直接照读的【必读输入】块。缺文件立刻报错，把「路径手打错」
+   * 挡在派活那一刻，而不是等成员读不到再来回一轮。
+   */
+  private async withInputs(
+    text: string,
+    inputs?: string[]
+  ): Promise<{ text: string; inputs: string[] }> {
+    const requested = (inputs ?? []).map((item) => item.trim()).filter(Boolean)
+    if (requested.length === 0) return { text, inputs: [] }
+
+    const resolved: string[] = []
+    const missing: string[] = []
+    for (const item of requested) {
+      const absolute = isAbsolute(item) ? item : resolve(this.workingDirectory, item)
+      try {
+        await stat(absolute)
+      } catch {
+        missing.push(item)
+        continue
+      }
+      if (!resolved.includes(absolute)) resolved.push(absolute)
+    }
+    if (missing.length > 0) {
+      throw new Error(
+        `这些输入不存在：${missing.join('、')}。相对路径按当前工作目录 ${this.workingDirectory} 解析，请确认路径后重试。`
+      )
+    }
+
+    const block = [
+      '【必读输入】',
+      ...resolved.map((item, index) => `${index + 1}. ${item}`),
+      '先逐个读完这些输入，再开始任务。'
+    ].join('\n')
+    return { text: `${text}\n\n${block}`, inputs: resolved }
   }
 
   /** 停掉成员会话的后端并把它从活动服务里摘掉。 */
@@ -929,20 +1064,19 @@ export class ConversationManager implements SessionGateway {
     }
   }
 
-  /** 把成员这一轮的回复折进幕僚长窗口，并触发幕僚长的一次生成。 */
+  /**
+   * 把成员这一轮的回复折进幕僚长窗口，并触发幕僚长的一次生成。
+   *
+   * 两个通道分开：模型拿到全文（下面 <member_reply> 里的原话）；
+   * 界面只显示一行摘要，会话标题与会话 ID 在幕僚长的提示词和会话入口里，不占气泡。
+   */
   private async notifyChiefOfRound(
     session: SessionRecord,
     finalText: string,
     eventId: string
   ): Promise<void> {
     const text = finalText.trim() || '（成员没有给出回复内容）'
-    const label = [
-      `成员「${session.memberName}」完成了会话「${session.title}」的第 ${session.rounds} 轮回复。`,
-      `会话 ID：${session.id}`,
-      '',
-      '成员本轮回复全文：',
-      text
-    ].join('\n')
+    const label = `成员「${session.memberName}」完成第 ${session.rounds} 轮：${summarizeReply(text)}`
     const prompt = [
       `系统通知：成员「${session.memberName}」在会话「${session.title}」（会话 ID：${session.id}）完成了第 ${session.rounds} 轮回复。`,
       '',
@@ -1398,6 +1532,10 @@ export class ConversationManager implements SessionGateway {
       customInstructions: member.systemPrompt
     })
 
+    // 重启后第一次打开这条会话：先把「上一轮没结算」补进消息，再读快照，
+    // 这样成员上下文和用户看到的记录里都有这条断面。
+    this.ensureAbortedNotice(session)
+
     const service = new ConversationService({
       conversationId,
       kind: 'session',
@@ -1494,21 +1632,13 @@ export class ConversationManager implements SessionGateway {
     }
   }
 
-  private appendNotice(conversationId: string, text: string): void {
-    const service = this.services.get(conversationId)
-    if (service) {
+  /** 追加一条不触发生成的系统回执；先落库再返回，避免重启对账时读到半截。 */
+  private async appendNotice(conversationId: string, text: string): Promise<void> {
+    try {
+      const service = await this.getService(conversationId)
       service.appendAgentNotice(text)
-      return
+    } catch (error) {
+      console.error(`[raya:chat] append notice failed conversation=${conversationId}`, error)
     }
-    void this.getService(conversationId)
-      .then((created) => created.appendAgentNotice(text))
-      .catch((error: unknown) => {
-        console.error(`[raya:chat] append notice failed conversation=${conversationId}`, error)
-      })
   }
-}
-
-/** 会话此刻是否还在忙：正在生成、正在取消或还没建好。 */
-function isBusyPhase(phase: ChatSessionState['phase'] | undefined): boolean {
-  return phase === 'streaming' || phase === 'cancelling' || phase === 'starting'
 }

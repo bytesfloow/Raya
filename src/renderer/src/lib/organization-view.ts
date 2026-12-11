@@ -129,8 +129,8 @@ export function chatSubject(
   }
 }
 
-/** 某个团队下的全部成员会话；界面按更新时间倒序展示。 */
-export function visibleSessions(
+/** 某个团队下的成员会话；界面按更新时间倒序展示。 */
+function teamSessions(
   snapshot: OrganizationSnapshot | null,
   organization: OrganizationView | null
 ): SessionView[] {
@@ -139,4 +139,23 @@ export function visibleSessions(
     .filter((session) => session.organizationId === organization.id)
     .slice()
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+}
+
+/**
+ * 侧栏默认只列进行中 / 失败的会话。已关闭的会话已经归档，
+ * 不该和正在推进的任务抢位置；用户要翻的时候用 archivedSessions 单独展开。
+ */
+export function visibleSessions(
+  snapshot: OrganizationSnapshot | null,
+  organization: OrganizationView | null
+): SessionView[] {
+  return teamSessions(snapshot, organization).filter((session) => session.status !== 'closed')
+}
+
+/** 已关闭（已归档）的成员会话；只在用户主动展开归档时显示。 */
+export function archivedSessions(
+  snapshot: OrganizationSnapshot | null,
+  organization: OrganizationView | null
+): SessionView[] {
+  return teamSessions(snapshot, organization).filter((session) => session.status === 'closed')
 }

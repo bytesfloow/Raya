@@ -552,6 +552,25 @@ input:focus-visible {
   padding-top: 10px;
 }
 
+/* 会话区表头：左边标题、右边归档开关。 */
+.session-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.session-archive-toggle {
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.session-archive-toggle:hover {
+  color: var(--text-2);
+  text-decoration: underline;
+}
+
 .session-search {
   display: block;
   margin: 0 4px 8px;

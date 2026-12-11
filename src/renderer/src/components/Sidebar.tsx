@@ -6,7 +6,11 @@ import type {
   SessionView
 } from '@shared/organization'
 import type { ActiveView } from '../App'
-import { businessOrganizations, visibleSessions } from '../lib/organization-view'
+import {
+  archivedSessions,
+  businessOrganizations,
+  visibleSessions
+} from '../lib/organization-view'
 import { MAIN_CONVERSATION_ID, chiefConversationId } from '@shared/chat'
 import { SessionList } from './SessionList'
 
@@ -83,6 +87,8 @@ export function Sidebar({
   onOpenSettings
 }: SidebarProps): JSX.Element {
   const [itemMenu, setItemMenu] = useState<ItemMenu | null>(null)
+  /** 已归档会话默认收起：侧栏只展示还在推进的任务。 */
+  const [showArchived, setShowArchived] = useState(false)
   const rootRef = useRef<HTMLElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -102,6 +108,13 @@ export function Sidebar({
     }
     return currentOrganization
   })()
+
+  /** 侧栏会话区：默认只列进行中 / 失败；已归档按需展开。 */
+  const liveSessions = visibleSessions(snapshot, displayedOrganization)
+  const archivedTeamSessions = archivedSessions(snapshot, displayedOrganization)
+  const listedSessions = showArchived
+    ? [...liveSessions, ...archivedTeamSessions]
+    : liveSessions
 
   const mainActive = !settingsOpen && activeView?.kind === 'main'
   const mainWaiting = pendingVaultConversations.has(MAIN_CONVERSATION_ID)
@@ -320,9 +333,25 @@ export function Sidebar({
 
       {displayedOrganization ? (
         <div className="session-block" data-session-block>
-          <div className="nav-label">会话</div>
+          <div className="nav-label session-head">
+            <span>会话</span>
+            {archivedTeamSessions.length > 0 ? (
+              <button
+                type="button"
+                className="session-archive-toggle"
+                data-session-archive-toggle
+                aria-pressed={showArchived}
+                title={
+                  showArchived ? '收起已归档会话' : '查看已归档会话与归档正文'
+                }
+                onClick={() => setShowArchived((value) => !value)}
+              >
+                {showArchived ? '收起归档' : `已归档 ${archivedTeamSessions.length}`}
+              </button>
+            ) : null}
+          </div>
           <SessionList
-            sessions={visibleSessions(snapshot, displayedOrganization)}
+            sessions={listedSessions}
             onOpenSession={onOpenSession}
             onCloseSession={onCloseSession}
             closingSessionId={closingSessionId}

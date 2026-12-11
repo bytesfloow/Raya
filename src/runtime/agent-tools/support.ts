@@ -16,6 +16,7 @@ import type { ModelSettingsService } from '../settings/model-settings'
 import type { SystemActionService } from '../organization/actions'
 import type { SkillService } from '../skills/service'
 import type { ToolAuthorizationService } from '../tools/authorization'
+import type { SessionRunState } from '../sessions/run-state'
 import type { SessionToolContext } from '../sessions/context'
 import type { VaultRequestBroker } from '../vault/request-broker'
 import type { ProviderKeyRequestBroker } from '../provider-keys/request-broker'
@@ -52,14 +53,26 @@ export interface MemberSessionStatusItem {
   sessionId: string
   /** 任务标题。 */
   title: string
+  /**
+   * 这条会话此刻的运行态：
+   * - running 正在生成；
+   * - done 最近一轮已结算，等幕僚长验收；
+   * - aborted 最近一轮没有结算（应用重启、进程退出、生成失败），产物可能已落盘；
+   * - idle 会话已开启但成员还没开始跑。
+   */
+  status: SessionRunState
   /** 已完成的轮次：幕僚长发一条消息、成员完成一次回复算一轮。 */
   rounds: number
-  /** 这条会话此刻是否正在生成。 */
+  /** 等价于 status === 'running'，保留给旧调用方。 */
   busy: boolean
+  /** 最近一轮开始的时间（最近一条幕僚长消息的时间）；没有则为 null。 */
+  runStartedAt: string | null
+  /** 这条会话最近一次产生活动的时间（最新一条消息的时间）。 */
+  lastActiveAt: string | null
   /** 最新回复摘要（100 字以内，超出用省略号）。 */
   latestReply: string
-  /** 这条会话最近一轮调用过的工具名。 */
-  tools: string[]
+  /** 最近一条成员回复里调用过的工具名；本轮没有回复时为空数组。 */
+  lastReplyTools: string[]
 }
 
 export interface MemberStatusResult {
@@ -76,12 +89,17 @@ export interface SessionGateway {
   memberStatus(context: SessionToolContext, input: { member: string }): Promise<MemberStatusResult>
   openSession(
     context: SessionToolContext,
-    input: { member: string; title: string; instructions: string }
-  ): Promise<SessionRecord>
+    input: { member: string; title: string; instructions: string; inputs?: string[] }
+  ): Promise<{ session: SessionRecord; inputs: string[] }>
   sendMessage(
     context: SessionToolContext,
-    input: { sessionId: string; message: string; interrupt?: boolean }
-  ): Promise<{ session: SessionRecord; queued: boolean; interrupted: boolean }>
+    input: { sessionId: string; message: string; interrupt?: boolean; inputs?: string[] }
+  ): Promise<{
+    session: SessionRecord
+    queued: boolean
+    interrupted: boolean
+    inputs: string[]
+  }>
   closeSession(
     context: SessionToolContext,
     input: { sessionId: string; note?: string }
