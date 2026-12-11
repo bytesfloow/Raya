@@ -16,7 +16,11 @@ import {
   createToolsForRole,
   filterAuthorizedTools
 } from '../src/runtime/computer/toolset.ts'
-import type { AgentIdentity, AgentServices } from '../src/runtime/agent-tools/support.ts'
+import type {
+  AgentIdentity,
+  AgentServices,
+  SessionGateway
+} from '../src/runtime/agent-tools/support.ts'
 import type { ToolCatalogEntry } from '../src/shared/tools.ts'
 import { ToolAuthorizationService } from '../src/runtime/tools/authorization.ts'
 import {
@@ -28,6 +32,9 @@ import {
 const BASE = resolve(process.cwd(), 'tmp/verify-tool-authorization/run')
 const DB_PATH = join(BASE, 'raya.db')
 const WORKSPACE = join(BASE, 'workspace')
+
+/** 幕僚长专属的会话工具；成员与系统管家都不该有。 */
+const SESSION_TOOL_IDS = ['member_status', 'open_session', 'send_message', 'close_session']
 
 let passed = 0
 let failed = 0
@@ -89,7 +96,7 @@ const initial = authorization.getView()
 
 ok(
   'catalog-covers-all-builtins',
-  TOOL_CATALOG.length === 28,
+  TOOL_CATALOG.length === 26,
   `${TOOL_CATALOG.length} entries`
 )
 ok(
@@ -110,16 +117,18 @@ ok(
 )
 ok(
   'chief-defaults',
-  chiefGrants.filter((grant) => grant.granted).length === 13 &&
-    grantOf(initial, chief.id, 'dispatch_task')?.granted === true &&
-    grantOf(initial, chief.id, 'report_task') === undefined,
+  chiefGrants.filter((grant) => grant.granted).length === 11 &&
+    SESSION_TOOL_IDS.every((id) => grantOf(initial, chief.id, id)?.granted === true) &&
+    grantOf(initial, chief.id, 'vault_list')?.granted === true &&
+    grantOf(initial, chief.id, 'vault_request') === undefined,
   `chief=${chiefGrants.filter((grant) => grant.granted).length}`
 )
 ok(
   'worker-defaults',
-  workerGrants.filter((grant) => grant.granted).length === 9 &&
-    grantOf(initial, worker.id, 'report_task')?.granted === true &&
-    grantOf(initial, worker.id, 'dispatch_task') === undefined,
+  workerGrants.filter((grant) => grant.granted).length === 6 &&
+    SESSION_TOOL_IDS.every((id) => grantOf(initial, worker.id, id) === undefined) &&
+    grantOf(initial, worker.id, 'vault_list') === undefined &&
+    grantOf(initial, worker.id, 'vault_request') === undefined,
   `worker=${workerGrants.filter((grant) => grant.granted).length}`
 )
 ok(
@@ -193,7 +202,7 @@ await expectRejects(
 
 const unregistered = { name: 'mystery_tool' }
 const computerTools = createComputerTools({
-  workspaceDir: WORKSPACE,
+  workingDir: WORKSPACE,
   access: 'readwrite'
 })
 ok(
@@ -232,11 +241,25 @@ ok(
   'defaultRoles=[]'
 )
 
+// 幕僚长装配会话工具需要注入会话网关；本脚本只验证工具装配，不真正开会话。
+const sessionsGateway = {
+  memberStatus: async () => ({ memberId: '', memberName: '', busy: false, sessions: [] }),
+  openSession: async () => {
+    throw new Error('verify-tool-authorization 不调用会话服务。')
+  },
+  sendMessage: async () => {
+    throw new Error('verify-tool-authorization 不调用会话服务。')
+  },
+  closeSession: async () => {
+    throw new Error('verify-tool-authorization 不调用会话服务。')
+  }
+} satisfies SessionGateway
+
 const services = {
   repo,
   actions: {} as never,
   modelSettings: {} as never,
-  tasks: {} as never,
+  sessions: sessionsGateway,
   vaultRequests: {} as never,
   providerKeys: {} as never
 } satisfies AgentServices
@@ -248,26 +271,23 @@ const identities: Record<'system' | 'chief' | 'worker', AgentIdentity> = {
     role: 'system',
     organizationId: null,
     conversationId: 'main',
-    taskId: null,
-    dispatcherKind: null
+    sessionId: null
   },
   chief: {
     botId: chief.id,
     botName: chief.name,
     role: 'chief',
     organizationId: organization.id,
-    conversationId: 'chief',
-    taskId: null,
-    dispatcherKind: null
+    conversationId: `chief:${organization.id}`,
+    sessionId: null
   },
   worker: {
     botId: worker.id,
     botName: worker.name,
     role: 'worker',
     organizationId: organization.id,
-    conversationId: 'worker',
-    taskId: null,
-    dispatcherKind: null
+    conversationId: 'session:session-1',
+    sessionId: 'session-1'
   }
 }
 
@@ -276,7 +296,7 @@ const exposureMismatches: string[] = []
 for (const role of ['system', 'chief', 'worker'] as const) {
   const tools = await createToolsForRole({
     role,
-    workspaceDir: WORKSPACE,
+    workingDir: WORKSPACE,
     access: role === 'chief' ? 'readonly' : 'readwrite',
     services,
     identity: identities[role]
@@ -297,7 +317,7 @@ const catalogIds = new Set(TOOL_CATALOG.map((tool) => tool.id))
 const assembledIds = new Set(Object.values(assembled).flat())
 ok(
   'assembled-counts-match-defaults',
-  assembled.system.length === 22 && assembled.chief.length === 13 && assembled.worker.length === 9,
+  assembled.system.length === 22 && assembled.chief.length === 11 && assembled.worker.length === 6,
   `system=${assembled.system.length} chief=${assembled.chief.length} worker=${assembled.worker.length}`
 )
 ok(
@@ -323,22 +343,21 @@ ok(
   exposureMismatches.join(', ') || 'direct/deferred 一致'
 )
 
+// 授权集合里带了成员角色不允许的工具：vault_list 与 open_session 必须被丢掉。
 const filteredWorker = await createToolsForRole({
   role: 'worker',
-  workspaceDir: WORKSPACE,
+  workingDir: WORKSPACE,
   access: 'readwrite',
   services,
   identity: identities.worker,
-  grantedToolIds: new Set(['shell', 'read_tasks', 'report_task', 'vault_list'])
+  grantedToolIds: new Set(['shell', 'read_file', 'edit_file', 'vault_list', 'open_session'])
 })
+const filteredWorkerNames = filteredWorker.map((tool) => toolNameOf(tool))
 ok(
   'create-tools-honors-grant-set',
-  filteredWorker.length === 4 &&
-    filteredWorker.every((tool) => {
-      const name = toolNameOf(tool)
-      return name === 'shell' || name === 'read_tasks' || name === 'report_task' || name === 'vault_list'
-    }),
-  filteredWorker.map((tool) => toolNameOf(tool)).join(', ')
+  filteredWorker.length === 3 &&
+    filteredWorkerNames.every((name) => name === 'shell' || name === 'read_file' || name === 'edit_file'),
+  filteredWorkerNames.join(', ')
 )
 
 // 非常用工具：默认不授权，手动开启后生效，恢复默认后删除覆盖。

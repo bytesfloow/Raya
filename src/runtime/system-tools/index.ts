@@ -3,7 +3,7 @@
  *
  * 这些能力原来由 `raya` / `vault` CLI 通过命名管道 RPC 提供。现在直接调用运行时服务：
  * - 供应商 / 模型工具只装配给系统管家；
- * - `vault_list` 所有角色可用，`vault_request` 只给系统管家 / Chief；
+ * - `vault_list` 给系统管家与幕僚长，`vault_request` 只给系统管家；团队成员没有保险库工具；
  * - 只读、高频工具常驻；写操作与填写卡片按需由 `tool_search` 加载。
  *
  * 身份由当前会话注入，模型只能传业务参数，不能冒充其他 bot。
@@ -83,7 +83,7 @@ function toolFromCapability(
  * 按角色装配系统 / 保险库工具。
  *
  * `raya_provider_list/show/models` 与 `vault_list` 常驻，其余延迟。
- * worker 只拿 `vault_list`；Chief 多一个 `vault_request`；系统管家拿全部。
+ * 幕僚长只拿 `vault_list`；团队成员不装配任何系统 / 保险库工具；系统管家拿全部。
  */
 export function createSystemTools(options: SystemToolsOptions): RayaToolDefinition[] {
   const { identity, services } = options
@@ -102,8 +102,6 @@ export function createSystemTools(options: SystemToolsOptions): RayaToolDefiniti
     }
     names.push('vault_list', 'vault_request')
   } else if (identity.role === 'chief') {
-    names.push('vault_list', 'vault_request')
-  } else {
     names.push('vault_list')
   }
 

@@ -491,25 +491,16 @@ input:focus-visible {
   white-space: nowrap;
 }
 
-.nav-item:hover,
-.session-item:hover {
+.nav-item:hover {
   background: var(--bg-hover);
 }
 
-/* 孤儿会话（成员已删除）：可见但不可进入。 */
-.session-item.is-orphaned {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.nav-item.active,
-.session-item.active {
+.nav-item.active {
   background: var(--bg-active);
   font-weight: 500;
 }
 
-.nav-item .avatar,
-.session-item .avatar {
+.nav-item .avatar {
   width: 22px;
   height: 22px;
   border-radius: 6px;
@@ -524,8 +515,7 @@ input:focus-visible {
   color: var(--text-2);
 }
 
-.nav-item.active .avatar,
-.session-item.active .avatar {
+.nav-item.active .avatar {
   background: var(--ink);
   color: var(--on-ink);
 }
@@ -587,93 +577,6 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 1px;
-}
-
-.session-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
-  text-align: left;
-  color: var(--text);
-  padding: 8px 4px 8px 8px;
-  font-weight: 400;
-  cursor: pointer;
-}
-
-.session-item .text {
-  flex: 1;
-  min-width: 0;
-}
-
-.session-item .row1 {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.session-item .title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.session-item.active .title {
-  font-weight: 500;
-}
-
-.session-item .time {
-  font-size: 11px;
-  color: var(--text-3);
-  flex: none;
-  font-weight: 400;
-}
-
-.session-item .preview {
-  /* span 默认是行内盒，overflow/text-overflow 不生效；改成块盒才能出省略号。 */
-  display: block;
-  font-size: 12px;
-  color: var(--text-3);
-  line-height: 1.4;
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 400;
-}
-
-/* 预览还没到时占位：与 .side-skeleton 同一种骨架线，避免先闪一下「还没有消息」。 */
-.session-item .preview .sk-line {
-  display: block;
-  height: 8px;
-  width: 64%;
-  margin-top: 3px;
-  border-radius: 4px;
-  background: var(--line);
-  opacity: 0.6;
-}
-
-.session-item .more {
-  width: 24px;
-  height: 24px;
-  flex: none;
-  border-radius: 4px;
-  color: var(--text-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  letter-spacing: 0;
-  line-height: 1;
-}
-
-.session-item .more:hover {
-  background: var(--bg-active);
-  color: var(--text);
 }
 
 .session-empty {
@@ -1102,7 +1005,8 @@ input:focus-visible {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--on-ink);
-  text-align: right;
+  /* 气泡仍在右侧，但正文一律左对齐：长指令右对齐会很难读。 */
+  text-align: left;
 }
 
 .msg .bubble p + p {
@@ -1808,8 +1712,8 @@ input:focus-visible {
   margin-left: 0;
 }
 
-/* Task progress system messages: centered, quiet, clickable when there is a session */
-.system-task-line {
+/* Session progress system messages: centered, quiet, clickable when there is a session */
+.system-session-line {
   display: block;
   width: 100%;
   max-width: 720px;
@@ -1823,13 +1727,13 @@ input:focus-visible {
   white-space: normal;
 }
 
-button.system-task-line:hover {
+button.system-session-line:hover {
   background: var(--bg-hover);
   color: var(--text);
   text-decoration: underline;
 }
 
-.system-task-line.is-static {
+.system-session-line.is-static {
   cursor: default;
 }
 
@@ -2145,66 +2049,6 @@ button.system-task-line:hover {
 
 .msg-skeleton .sk-line.is-mid {
   width: 48%;
-}
-
-/* Task drawer */
-.drawer {
-  width: 280px;
-  flex: none;
-  border-left: 1px solid var(--line);
-  background: var(--bg-app);
-  display: flex;
-  flex-direction: column;
-  padding: 16px 16px 20px;
-  min-height: 0;
-}
-
-.drawer h2 {
-  font-size: 13px;
-  font-weight: 600;
-  margin-bottom: 12px;
-}
-
-.drawer-list {
-  flex: 1;
-  overflow: auto;
-  min-height: 0;
-}
-
-.task-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.task-item:last-child {
-  border-bottom: 0;
-}
-
-.task-item .t-title {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.task-item .t-meta {
-  font-size: 12px;
-  color: var(--text-3);
-  margin-top: 3px;
-}
-
-.drawer .open-arch {
-  margin-top: auto;
-  padding-top: 12px;
-  font-size: 13px;
-  color: var(--text-2);
-  text-align: left;
-}
-
-.drawer .open-arch:hover {
-  color: var(--text);
-  text-decoration: underline;
 }
 
 /* Archive reading */
@@ -2601,7 +2445,7 @@ button.system-task-line:hover {
   font-weight: 600;
 }
 
-/* New task compose */
+/* Compose sheets */
 .compose-backdrop {
   position: fixed;
   inset: 0;
@@ -2692,7 +2536,7 @@ button.system-task-line:hover {
   margin-top: 8px;
 }
 
-/* Read-only task conversation opened from a Chief system message */
+/* Read-only session conversation opened from a Chief system message */
 .conversation-backdrop {
   position: fixed;
   inset: 0;
@@ -2843,109 +2687,102 @@ button.system-task-line:hover {
   text-decoration: underline;
 }
 
-/* Chief task workspace (inside the existing drawer) */
-.task-block.is-selected .task-item {
-  background: transparent;
-}
-
-.task-block.is-selected {
-  background: var(--bg-elev);
-  border: 1px solid var(--line);
+/* 成员会话列表：标题、成员、幕僚长、状态、轮次与时间。 */
+.session-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 6px 7px 8px;
   border-radius: var(--r-sm);
-  margin: 4px 0 8px;
-  padding: 0 10px 10px;
 }
 
-.task-block.is-selected .task-item {
-  border-bottom: 1px solid var(--line);
+.session-row:hover {
+  background: var(--bg-hover);
 }
 
-.task-workspace {
-  padding-top: 8px;
+.session-row .text {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: var(--text);
 }
 
-.task-workspace .ws-head {
+.session-row .row1 {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-2);
+  gap: 6px;
 }
 
-.task-workspace .ws-up {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-2);
+.session-row .title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.task-workspace .ws-up:hover {
-  color: var(--text);
-  text-decoration: underline;
-}
-
-.task-workspace .ws-path {
+.session-row .row2,
+.session-row .row3 {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: 2px;
   font-size: 11px;
   color: var(--text-3);
-  margin: 4px 0 8px;
-  word-break: break-all;
+  line-height: 1.4;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.task-workspace .ws-status {
-  font-size: 12px;
+.session-row .sep {
+  opacity: 0.6;
+}
+
+/* 会话状态：开启 / 已关闭 / 失败。 */
+.session-state {
+  flex: none;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: var(--info-bg);
   color: var(--text-3);
+  white-space: nowrap;
 }
 
-.task-workspace .ws-status.is-error {
+.session-state.is-open {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.session-state.is-failed {
+  background: var(--warn-bg);
   color: var(--danger);
 }
 
-.task-workspace .ws-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.session-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
-.task-workspace .ws-entry {
-  display: block;
-  width: 100%;
-  text-align: left;
-  font-size: 12px;
-  padding: 3px 0;
+.session-actions .ghost-btn {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.session-actions .ghost-btn:hover {
   color: var(--text);
-  word-break: break-all;
-}
-
-.task-workspace .ws-entry:hover {
-  color: var(--mark);
-  text-decoration: underline;
-}
-
-.task-workspace .ws-archive {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.task-workspace .ws-archive:hover {
-  color: var(--text);
-  text-decoration: underline;
-}
-
-.workspace-file-pre {
-  margin: 0;
-  padding: 14px 16px;
-  overflow: auto;
-  background: var(--bg-elev);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text);
-  font-family: "Source Han Mono", "Noto Sans Mono CJK SC", "Cascadia Mono", "Consolas", ui-monospace, monospace;
-  white-space: pre-wrap;
-  word-break: break-word;
+  background: var(--bg-active);
 }
 
 /* 成员 / 团队管理：线性图标、暖纸底、细线。 */

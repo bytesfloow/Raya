@@ -9,12 +9,14 @@ export interface GeneralSettingsState {
   busy: boolean
   error: string | null
   setDebugMode: (enabled: boolean) => Promise<boolean>
+  /** 修改所有智能体共用的工作目录。 */
+  setWorkingDirectory: (directory: string) => Promise<boolean>
   reload: () => Promise<void>
 }
 
 /**
  * 通用设置在 Raya 启动时读取一次，不依赖设置页是否打开。
- * ChatPanel / 只读任务会话需要根据调试开关决定是否显示按钮。
+ * ChatPanel / 只读会话弹窗需要根据调试开关决定是否显示按钮。
  */
 export function useGeneralSettings(): GeneralSettingsState {
   const [general, setGeneral] = useState<GeneralSettingsView | null>(null)
@@ -82,12 +84,37 @@ export function useGeneralSettings(): GeneralSettingsState {
     [busy]
   )
 
+  const setWorkingDirectory = useCallback(
+    async (directory: string): Promise<boolean> => {
+      if (busy) return false
+      const api = window.raya?.settings
+      if (!api) {
+        setError('未检测到通用设置桥接，无法保存工作目录。')
+        return false
+      }
+      setBusy(true)
+      setError(null)
+      try {
+        const next = await api.setWorkingDirectory(directory)
+        setGeneral(next)
+        return true
+      } catch (failure) {
+        setError(`保存工作目录失败：${humanizeIpcError(failure)}`)
+        return false
+      } finally {
+        setBusy(false)
+      }
+    },
+    [busy]
+  )
+
   return {
     general,
     debugMode: general?.debugMode ?? false,
     busy,
     error,
     setDebugMode,
+    setWorkingDirectory,
     reload
   }
 }

@@ -32,7 +32,7 @@ import {
   type ChatProviderKeyRequestPart
 } from '../../shared/chat'
 
-import type { TaskRecord } from '../../shared/organization'
+import type { SessionRecord, SessionStatus } from '../../shared/organization'
 import type {
   ChatDebugPromptSection,
   ChatDebugSnapshot,
@@ -74,22 +74,23 @@ export interface ConversationServiceOptions {
   subjectName: string
   subjectTitle: string
   organizationId: string | null
-  workspaceDir: string
+  /** 全局工作目录：PI 会话的 cwd，也是文件工具与 shell 的基准目录。 */
+  workingDir: string
   systemPrompt: string
   /** 提示词注册表版本与分段；只用于调试快照，不参与生成。 */
   promptMeta?: { version: string; sections: ChatDebugPromptSection[] }
   backend: SessionBackend
   emit: (event: ChatEvent) => void
   customTools?: unknown[]
-  /** 任务会话的初始消息（从 SQLite 恢复）。 */
+  /** 会话的初始消息（从 SQLite 恢复）。 */
   initialMessages?: ChatMessage[]
-  /** 任务会话对应的任务记录。 */
-  task?: TaskRecord | null
-  /** 已有任务会话的 JSONL 文件；用于重启后恢复上下文。 */
+  /** 成员会话对应的会话记录；Main / Chief 会话为 null。 */
+  session?: SessionRecord | null
+  /** 已有会话的 JSONL 文件；用于重启后恢复上下文。 */
   sessionFile?: string | null
-  /** 任务会话 JSONL 目录。 */
+  /** 会话 JSONL 目录。 */
   sessionDir?: string | null
-  /** 是否为任务会话创建持久化 JSONL。 */
+  /** 是否为该会话创建持久化 JSONL。 */
   persistSession?: boolean
   /** 是否禁用 PI tool_search 扩展；仅 Chief 会话传入。 */
   disableToolSearch?: boolean
@@ -138,6 +139,21 @@ function completionTimestamp(placeholder: string): string {
   const placeholderMs = new Date(placeholder).getTime()
   const floor = Number.isFinite(placeholderMs) ? placeholderMs + 1 : now
   return new Date(Math.max(now, floor)).toISOString()
+}
+
+/**
+ * 成员会话在非 open 状态下禁止继续发送消息，这里给出面向用户的中文原因。
+ */
+export function readOnlyReasonFor(status: SessionStatus | null): string | null {
+  switch (status) {
+    case 'closed':
+      return '会话已关闭，不能再继续发送消息。'
+    case 'failed':
+      return '会话已失败，不能再继续发送消息。'
+    case 'open':
+    case null:
+      return null
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -189,11 +205,11 @@ export class ConversationService {
   private readonly subjectName: string
   private readonly subjectTitle: string
   private readonly organizationId: string | null
-  private readonly workspaceDir: string
+  private readonly workingDir: string
   private readonly backend: SessionBackend
   private readonly emit: (event: ChatEvent) => void
   private readonly customTools?: unknown[]
-  private readonly task: TaskRecord | null
+  private readonly memberSession: SessionRecord | null
   private sessionFile: string | null | undefined
   private readonly sessionDir?: string | null
   private readonly persistSession: boolean
@@ -212,6 +228,8 @@ export class ConversationService {
   private readonly onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
   private readonly promptMeta?: { version: string; sections: ChatDebugPromptSection[] }
   private readonly internalQueue: string[] = []
+  /** 排队中的用户消息：成员正在生成时，幕僚长发来的消息先排队再送达。 */
+  private readonly userQueue: ChatMessage[] = []
   private draining = false
   private initialMessages: ChatMessage[]
 
@@ -235,12 +253,12 @@ export class ConversationService {
     this.subjectName = options.subjectName
     this.subjectTitle = options.subjectTitle
     this.organizationId = options.organizationId
-    this.workspaceDir = options.workspaceDir
+    this.workingDir = options.workingDir
     this.systemPrompt = options.systemPrompt
     this.backend = options.backend
     this.emit = options.emit
     this.customTools = options.customTools
-    this.task = options.task ?? null
+    this.memberSession = options.session ?? null
     this.sessionFile = options.sessionFile
     this.sessionDir = options.sessionDir
     this.persistSession = options.persistSession ?? false
@@ -264,13 +282,10 @@ export class ConversationService {
       subjectName: this.subjectName,
       subjectTitle: this.subjectTitle,
       organizationId: this.organizationId,
-      taskId: this.task?.id ?? null,
-      dispatcherLabel: this.task?.dispatcherName ?? null,
-      dispatcherIsUser:
-        this.task === null ? null : this.task.dispatcherKind === 'user',
-      taskStatus: this.task?.status ?? null,
-      readOnlyReason:
-        this.task?.status === 'archived' ? '任务已归档，不能再继续发送消息。' : null,
+      sessionId: this.memberSession?.id ?? null,
+      sessionTitle: this.memberSession?.title ?? null,
+      sessionStatus: this.memberSession?.status ?? null,
+      readOnlyReason: readOnlyReasonFor(this.memberSession?.status ?? null),
       statusText: `${this.subjectName} 会话尚未开始`,
       debugSnapshotAt: options.initialDebugSnapshotAt ?? null,
       historyClearedAt: this.historyClearedAt,
@@ -397,7 +412,7 @@ export class ConversationService {
     const creating = (async (): Promise<void> => {
       try {
         const handle = await this.backend.create({
-          cwd: this.workspaceDir,
+          cwd: this.workingDir,
           systemPrompt: this.systemPrompt,
           onEvent: (event) => this.handleBackendEvent(event),
           customTools: this.customTools,
@@ -424,7 +439,7 @@ export class ConversationService {
           this.onSessionFile?.(handle.sessionFile)
         }
         this.patchState({
-          sessionId: handle.id,
+          piSessionId: handle.id,
           phase: 'ready',
           statusText: `${this.subjectName} 会话已就绪`,
           model: handle.modelLabel,
@@ -516,6 +531,66 @@ export class ConversationService {
     }
   }
 
+  /**
+   * 送一条用户消息进会话。
+   *
+   * 成员正在生成时：
+   * - 默认（allowQueue）排队：消息立刻可见，等这一轮结束后再送达模型；
+   * - interrupt 为真则插话：这条消息排到队列最前面，并打断当前这一轮，
+   *   立刻作为新的一轮发出去。被打断的那一轮不计入轮次，已生成的部分保留；
+   * - 两者都没有时按原来的方式报错（界面上的用户输入保持这个行为）。
+   */
+  async sendUserMessage(
+    text: string,
+    options: { allowQueue?: boolean; interrupt?: boolean } = {}
+  ): Promise<{ queued: boolean; interrupted: boolean }> {
+    const trimmed = text.trim()
+    if (!trimmed) throw new Error('消息不能为空。')
+    if (this.closed) throw new Error(`${this.subjectName} 会话已关闭，请开启新对话。`)
+    if (this.state.readOnlyReason) throw new Error(this.state.readOnlyReason)
+    if (this.pendingRun) {
+      if (options.interrupt === true) {
+        // 先把插话消息放到队列最前面，再打断当前这一轮：回合结束后排空队列时，
+        // 插话消息优先于此前排队的消息。
+        this.enqueueUserMessage(trimmed, true)
+        await this.cancel()
+        await this.drainQueues()
+        return { queued: false, interrupted: true }
+      }
+      if (!options.allowQueue) {
+        throw new Error(`${this.subjectName} 正在生成回复，请先等待或点击“停止生成”。`)
+      }
+      this.enqueueUserMessage(trimmed)
+      return { queued: true, interrupted: false }
+    }
+    await this.startSend(trimmed)
+    return { queued: false, interrupted: false }
+  }
+
+  /**
+   * 排队中的用户消息：先落库并显示，等这一轮结束后再送进模型。
+   * 消息本体留在队列里，轮到它时不再重复插入一次。
+   */
+  private enqueueUserMessage(text: string, front = false): void {
+    const message: ChatMessage = {
+      id: `user-${randomUUID()}`,
+      role: 'user',
+      text,
+      status: 'complete',
+      createdAt: new Date().toISOString()
+    }
+    if (front) this.userQueue.unshift(message)
+    else this.userQueue.push(message)
+    this.state = {
+      ...this.state,
+      messages: [...this.state.messages, message],
+      updatedAt: new Date().toISOString()
+    }
+    this.flushStreamDeltas()
+    this.emit({ type: 'state', state: this.getState() })
+    this.onMessage?.(message)
+  }
+
   /** 启动一次生成，立即返回（真正的生成在后台进行，结果通过事件推送）。 */
   async startSend(text: string): Promise<void> {
     const trimmed = text.trim()
@@ -532,16 +607,30 @@ export class ConversationService {
       throw new Error(`${this.subjectName} 正在生成回复，请先等待或点击“停止生成”。`)
     }
 
-    const debugSnapshot = this.captureDebugSnapshot()
-    const assistantId = `assistant-${randomUUID()}`
-    const now = new Date().toISOString()
     const userMessage: ChatMessage = {
       id: `user-${randomUUID()}`,
       role: 'user',
       text: trimmed,
       status: 'complete',
-      createdAt: now
+      createdAt: new Date().toISOString()
     }
+    await this.beginRun(userMessage, trimmed, true)
+  }
+
+  /**
+   * 真正起一轮：插入助手占位并后台生成。
+   *
+   * showUserMessage 为 false 时，用户消息已经显示并落库过（例如排队中的消息），
+   * 这里只补助手占位，绝不重复插入同一条用户消息。
+   */
+  private async beginRun(
+    userMessage: ChatMessage,
+    text: string,
+    showUserMessage: boolean
+  ): Promise<void> {
+    const debugSnapshot = this.captureDebugSnapshot()
+    const assistantId = `assistant-${randomUUID()}`
+    const now = userMessage.createdAt
     const assistantMessage: ChatMessage = {
       id: assistantId,
       role: 'assistant',
@@ -565,12 +654,16 @@ export class ConversationService {
       statusText: `${this.subjectName} 正在生成回复…`,
       error: null,
       debugSnapshotAt: debugSnapshot?.capturedAt ?? this.state.debugSnapshotAt,
-      messages: [...this.state.messages, userMessage, assistantMessage]
+      messages: showUserMessage
+        ? [...this.state.messages, userMessage, assistantMessage]
+        : [...this.state.messages, assistantMessage]
     })
-    this.onMessage?.(userMessage)
+    if (showUserMessage) {
+      this.onMessage?.(userMessage)
+    }
 
-    console.log(`[raya:chat] conversation=${this.conversationId} user: ${trimmed}`)
-    void this.runPrompt(trimmed)
+    console.log(`[raya:chat] conversation=${this.conversationId} user: ${text}`)
+    void this.runPrompt(text)
   }
 
   /** 取消当前生成，并等待底层会话回到空闲。 */
@@ -620,6 +713,7 @@ export class ConversationService {
     if (this.pendingRun) this.markRunInterrupted()
     this.pendingRun = null
     this.internalQueue.length = 0
+    this.userQueue.length = 0
 
     const creating = this.creating
     if (creating) {
@@ -655,6 +749,7 @@ export class ConversationService {
 
     this.pendingRun = null
     this.internalQueue.length = 0
+    this.userQueue.length = 0
     const current = this.session
     this.session = null
     if (current) {
@@ -688,6 +783,10 @@ export class ConversationService {
       subjectName: this.subjectName,
       subjectTitle: this.subjectTitle,
       organizationId: this.organizationId,
+      sessionId: this.memberSession?.id ?? null,
+      sessionTitle: this.memberSession?.title ?? null,
+      sessionStatus: this.memberSession?.status ?? null,
+      readOnlyReason: readOnlyReasonFor(this.memberSession?.status ?? null),
       historyClearedAt: this.historyClearedAt,
       updatedAt: new Date().toISOString(),
       statusText,
@@ -766,17 +865,16 @@ export class ConversationService {
     this.onMessage?.(notice)
   }
 
-  /** 同步任务状态到会话状态；归档后禁止继续发送。状态没变时不广播，避免预览刷新形成回环。 */
-  updateTaskState(task: TaskRecord): void {
-    const readOnlyReason =
-      task.status === 'archived' ? '任务已归档，不能再继续发送消息。' : null
+  /** 同步会话状态到会话状态；关闭或失败后禁止继续发送。状态没变时不广播，避免预览刷新形成回环。 */
+  updateSessionState(session: SessionRecord): void {
+    const readOnlyReason = readOnlyReasonFor(session.status)
     if (
-      this.state.taskStatus === task.status &&
+      this.state.sessionStatus === session.status &&
       this.state.readOnlyReason === readOnlyReason
     ) {
       return
     }
-    this.patchState({ taskStatus: task.status, readOnlyReason })
+    this.patchState({ sessionStatus: session.status, readOnlyReason })
   }
 
   private startInternalRun(text: string): void {
@@ -816,14 +914,45 @@ export class ConversationService {
     void this.runPrompt(text)
   }
 
-  private drainInternalQueue(): void {
+  /**
+   * 回合结束后把排队的东西送出去。
+   *
+   * 用户消息优先：它是幕僚长真正发来的指令；系统通知其次。
+   * 整个过程串行：一次只起一轮，避免两个队列抢同一个 pendingRun。
+   */
+  private async drainQueues(): Promise<void> {
     if (this.draining) return
     this.draining = true
     try {
-      while (!this.closed && !this.pendingRun && this.internalQueue.length > 0) {
-        const next = this.internalQueue.shift()
-        if (!next) break
-        this.startInternalRun(next)
+      for (;;) {
+        if (this.closed || this.pendingRun) return
+        if (this.userQueue.length > 0) {
+          // 会话已经关闭 / 失败：排队里的消息不再送达。
+          if (this.state.readOnlyReason) {
+            this.userQueue.length = 0
+            return
+          }
+          const queued = this.userQueue.shift()
+          if (!queued) break
+          try {
+            await this.ensureSession()
+            if (!this.session) throw new Error(`${this.subjectName} 会话不可用，请重试。`)
+            await this.beginRun(queued, queued.text, false)
+          } catch (error) {
+            console.error(
+              `[raya:chat] queued message failed conversation=${this.conversationId}`,
+              error
+            )
+          }
+          continue
+        }
+        if (this.internalQueue.length > 0) {
+          const next = this.internalQueue.shift()
+          if (!next) break
+          this.startInternalRun(next)
+          continue
+        }
+        return
       }
     } finally {
       this.draining = false
@@ -1227,7 +1356,7 @@ export class ConversationService {
     if (text) {
       console.log(`[raya:chat] assistant: ${text}`)
     }
-    this.drainInternalQueue()
+    void this.drainQueues()
   }
 
   private failRun(message: string, code: ChatErrorCode = 'unknown'): void {
@@ -1270,7 +1399,7 @@ export class ConversationService {
     if (systemMessage && systemMessage.role === 'system') this.onMessage?.(systemMessage)
     this.onRunSettled?.({ status: 'error', finalText: message })
     console.error(`[raya:chat] generation failed conversation=${this.conversationId}: ${message}`)
-    this.drainInternalQueue()
+    void this.drainQueues()
   }
 
   private appendSystemMessage(text: string): void {

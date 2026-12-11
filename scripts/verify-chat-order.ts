@@ -2,10 +2,10 @@
  * 聊天消息顺序回归验收：
  * - 模拟一轮完整对话（用户发送 → 助手回复完成），断言落库后 user 在前、assistant 在后；
  * - 断言两条消息的 created_at 不相等且 assistant 更晚（占位时间在完成时被更新）；
- * - 断言渲染层 timeline 排序：同一时间戳的消息 / 任务事件保持推入顺序。
+ * - 断言渲染层 timeline 排序：同一时间戳的消息 / 会话事件保持推入顺序。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
- * 使用项目内 tmp/verify-chat-order/runtime-tmp 下的隔离 SQLite 与 workspace。
+ * 使用项目内 tmp/verify-chat-order/runtime-tmp 下的隔离 SQLite、数据目录与工作目录。
  *
  * 运行：
  *   npx esbuild scripts/verify-chat-order.ts --bundle --platform=node --format=esm \
@@ -16,7 +16,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
-import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
+import { createSessionStoreService } from '../src/runtime/sessions/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { MAIN_CONVERSATION_ID } from '../src/shared/chat.ts'
 import { sortTimeline } from '../src/renderer/src/lib/timeline-order.ts'
@@ -25,7 +25,10 @@ import type { SessionBackend } from '../src/runtime/chat/backend.ts'
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-chat-order')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
-const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+/** 应用数据目录：会话文件与归档都写在这里。 */
+const DATA_DIR = join(WORK_DIR, 'data')
+/** 全局工作目录：文件工具与 shell 的基准目录。 */
+const WORKING_DIR = join(WORK_DIR, 'working')
 
 interface Check {
   name: string
@@ -44,15 +47,16 @@ function record(name: string, ok: boolean, detail: string, extra?: unknown): voi
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
-  await mkdir(WORKSPACE_ROOT, { recursive: true })
+  await mkdir(DATA_DIR, { recursive: true })
+  await mkdir(WORKING_DIR, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
   const actions = new SystemActionService(repo, () => undefined, () => undefined, undefined)
-  const tasks = createTaskStoreService({
+  const sessions = createSessionStoreService({
     repo,
-    workspaceRoot: WORKSPACE_ROOT,
+    dataDir: DATA_DIR,
     onChanged: () => undefined
   })
   // 只回一条固定文本；send 内同步推一个增量，模拟真实后端的事件时序。
@@ -74,9 +78,10 @@ async function main(): Promise<void> {
   const manager = new ConversationManager({
     repo,
     actions,
-    tasks,
     backend,
-    workspaceRoot: WORKSPACE_ROOT,
+    sessions,
+    dataDir: DATA_DIR,
+    workingDirectory: WORKING_DIR,
     emitChat: () => undefined,
   })
 
@@ -124,12 +129,12 @@ async function main(): Promise<void> {
     )
 
     // 渲染层：同一时间戳下按推入顺序稳定排列。
-    type Entry = { key: string; at: string; kind: 'message' | 'task' }
+    type Entry = { key: string; at: string; kind: 'message' | 'session' }
     const sameAt = '2026-12-01T12:31:33.114Z'
     const pushed: Entry[] = [
       { key: 'msg:user-1', at: sameAt, kind: 'message' },
       { key: 'msg:assistant-1', at: sameAt, kind: 'message' },
-      { key: 'task-event:1', at: sameAt, kind: 'task' },
+      { key: 'session-event:1', at: sameAt, kind: 'session' },
       { key: 'msg:user-2', at: '2026-12-01T12:31:34.114Z', kind: 'message' }
     ]
     const ordered = sortTimeline(pushed)
@@ -153,7 +158,7 @@ async function main(): Promise<void> {
           generatedAt: new Date().toISOString(),
           checks,
           evidence,
-          isolation: { databasePath: DB_PATH, workspaceRoot: WORKSPACE_ROOT }
+          isolation: { databasePath: DB_PATH, dataDir: DATA_DIR, workingDirectory: WORKING_DIR }
         },
         null,
         2

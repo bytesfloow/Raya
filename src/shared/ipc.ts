@@ -2,7 +2,12 @@
  * 主进程 <-> 界面层 的 IPC 协议。
  * 只放可序列化的 DTO 和频道常量，避免把 Electron / Node 类型泄漏进 renderer。
  */
-import type { ChatEvent, ChatSessionPreview, ChatSessionState, TaskConversationView } from './chat'
+import type {
+  ChatEvent,
+  ChatSessionPreview,
+  ChatSessionState,
+  SessionConversationView
+} from './chat'
 import type { ChatDebugSnapshot } from './debug'
 import type { GeneralSettingsView } from './general-settings'
 import type {
@@ -10,12 +15,6 @@ import type {
   OrganizationSnapshot,
   SystemAction
 } from './organization'
-import type {
-  ListWorkspaceInput,
-  ReadWorkspaceFileInput,
-  WorkspaceFileResult,
-  WorkspaceListResult
-} from './workspace'
 import type {
   ModelBlockInfo,
   ModelCatalogView,
@@ -66,12 +65,12 @@ export const IPC_CHANNELS = {
   orgSetCurrent: 'org:set-current',
   orgApply: 'org:apply',
   orgSnapshot: 'org:snapshot',
-  taskGetArchive: 'task:get-archive',
-  taskListWorkspace: 'task:list-workspace',
-  taskReadWorkspaceFile: 'task:read-workspace-file',
-  taskGetConversation: 'task:get-conversation',
+  sessionGetArchive: 'session:get-archive',
+  sessionGetConversation: 'session:get-conversation',
+  sessionClose: 'session:close',
   settingsGetGeneral: 'settings:get-general',
   settingsSetDebugMode: 'settings:set-debug-mode',
+  settingsSetWorkingDirectory: 'settings:set-working-directory',
   settingsGetCatalog: 'settings:get-catalog',
   settingsGetModel: 'settings:get-model',
   settingsApplyOperation: 'settings:apply-operation',
@@ -154,24 +153,24 @@ export interface RayaApi {
     apply: (action: SystemAction) => Promise<OrganizationSnapshot>
     onSnapshot: (listener: (snapshot: OrganizationSnapshot) => void) => () => void
   }
-  tasks: {
+  sessions: {
     /** 读取归档 Markdown 正文。 */
     getArchive: (archiveId: string) => Promise<ArchiveDetail>
-    /** Chief 窗口只读列出可见任务工作区目录。 */
-    listWorkspace: (input: ListWorkspaceInput) => Promise<WorkspaceListResult>
-    /** Chief 窗口只读读取可见任务工作区文件。 */
-    readWorkspaceFile: (input: ReadWorkspaceFileInput) => Promise<WorkspaceFileResult>
-    /** 只读读取可见任务的完整会话，供 Chief 系统消息弹窗使用。 */
+    /** 只读读取某条成员会话的完整对话，供幕僚长窗口的系统消息弹窗使用。 */
     getConversation: (
       organizationId: string,
-      taskId: string
-    ) => Promise<TaskConversationView>
-  }
+      sessionId: string
+    ) => Promise<SessionConversationView>
+    /** 用户在界面上手动关闭会话（幕僚长忘记关闭时的兜底）；关闭即归档。 */
+    close: (organizationId: string, sessionId: string) => Promise<void>
+  },
   settings: {
     /** 通用设置（目前只有调试模式），不依赖模型目录。 */
     getGeneral: () => Promise<GeneralSettingsView>
     /** 打开 / 关闭调试模式；立即持久化。 */
     setDebugMode: (enabled: boolean) => Promise<GeneralSettingsView>
+    /** 修改所有智能体共用的工作目录；立即持久化并对新建会话生效。 */
+    setWorkingDirectory: (directory: string) => Promise<GeneralSettingsView>
     /** 本机 PI 支持的提供商 / 模型目录，只读。 */
     getCatalog: () => Promise<ModelCatalogView>
     /** 当前模型设置、已绑定供应商与候选，绝不含密钥。 */

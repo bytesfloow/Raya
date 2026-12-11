@@ -4,12 +4,19 @@
  * 只保留：读文件、写文件、编辑文件、文件搜索、读图片。
  * 执行命令由 shell 工具承担。
  *
- * 路径不再限制在会话工作区：相对路径按工作区解析，绝对路径按原样访问。
- * 只有受保护路径（数据库、密钥 / 保险库文件）一律拒绝。
+ * 全局只有一个工作目录：相对路径按工作目录解析，绝对路径原样使用。
+ * 仍然拒绝的是受保护路径（数据库、密钥 / 保险库文件），以及写入技能目录。
  */
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { expandEnvVars, isPathInsideWorkspace, stripQuotes } from '../workspace/paths'
+import {
+  expandEnvVars,
+  isPathInside,
+  isPathProtected,
+  isPathReadOnly,
+  resolveWorkingPath,
+  stripQuotes
+} from './paths'
 import {
   ToolArgumentError,
   failureResult,
@@ -38,7 +45,8 @@ interface ToolError extends Error {
 }
 
 export interface ComputerToolOptions {
-  workspaceDir: string
+  /** 全局工作目录：相对路径的基准。 */
+  workingDir: string
   access: 'readwrite' | 'readonly'
   /** 一律拒绝访问的路径（数据库、密钥 / 保险库文件）。 */
   protectedPaths?: string[]
@@ -60,11 +68,11 @@ function errorResult(prefix: string, error: unknown): ToolResult {
 }
 
 /**
- * 解析要操作的路径：相对路径按工作区解析，绝对路径原样使用。
+ * 解析要操作的路径：相对路径按工作目录解析，绝对路径原样使用。
  * 受保护路径按「词法路径」和「已存在祖先的真实路径」双重拦截，避免符号链接绕过。
  */
 async function resolvePath(
-  workspaceDir: string,
+  workingDir: string,
   protectedPaths: string[],
   inputPath: string | undefined,
   options: { allowRoot?: boolean } = {}
@@ -75,17 +83,17 @@ async function resolvePath(
   if (inputPath.includes('\0')) throw new ToolArgumentError('路径无效。')
 
   const raw = expandEnvVars(stripQuotes(inputPath.trim()))
-  const resolved = path.resolve(workspaceDir, raw)
+  const resolved = resolveWorkingPath(workingDir, raw)
   const real = await realpathOfNearestAncestor(resolved)
 
-  for (const guard of protectedPaths) {
-    if (isPathInsideWorkspace(guard, resolved) || isPathInsideWorkspace(guard, real)) {
-      throw new ToolArgumentError(`拒绝访问受保护的路径：${inputPath}。数据未被修改。`)
-    }
+  if (isPathProtected(protectedPaths, resolved) || isPathProtected(protectedPaths, real)) {
+    throw new ToolArgumentError(
+      `拒绝访问受保护的路径：${inputPath}。该路径受保护，不可访问，数据未被修改。`
+    )
   }
 
-  if (options.allowRoot === false && resolved === path.resolve(workspaceDir)) {
-    throw new ToolArgumentError('不能把工作区根目录当作普通文件操作。数据未修改。')
+  if (options.allowRoot === false && resolved === path.resolve(workingDir)) {
+    throw new ToolArgumentError('不能把工作目录本身当作普通文件操作。数据未被修改。')
   }
   return resolved
 }
@@ -113,19 +121,17 @@ async function assertWritablePath(
 ): Promise<void> {
   if (readOnlyPaths.length === 0) return
   const real = await realpathOfNearestAncestor(resolved)
-  for (const guard of readOnlyPaths) {
-    if (isPathInsideWorkspace(guard, resolved) || isPathInsideWorkspace(guard, real)) {
-      throw new ToolArgumentError(
-        `拒绝写入只读路径：${inputPath}。技能目录由用户在设置页维护，数据未被修改。`
-      )
-    }
+  if (isPathReadOnly(readOnlyPaths, resolved) || isPathReadOnly(readOnlyPaths, real)) {
+    throw new ToolArgumentError(
+      `拒绝写入只读路径：${inputPath}。技能目录由用户在设置页维护，数据未被修改。`
+    )
   }
 }
 
-/** 展示用路径：工作区内给相对路径，工作区外给绝对路径。 */
-function displayPath(workspaceDir: string, absolutePath: string): string {
-  if (!isPathInsideWorkspace(workspaceDir, absolutePath)) return absolutePath
-  const relative = path.relative(workspaceDir, absolutePath)
+/** 展示用路径：工作目录内给相对路径，工作目录外给绝对路径。 */
+function displayPath(workingDir: string, absolutePath: string): string {
+  if (!isPathInside(workingDir, absolutePath)) return absolutePath
+  const relative = path.relative(workingDir, absolutePath)
   return (relative || '.').replace(/\\/g, '/')
 }
 
@@ -170,7 +176,7 @@ function globToRegExp(pattern: string): RegExp {
 }
 
 async function collectFiles(
-  workspaceDir: string,
+  workingDir: string,
   searchRoot: string,
   current: string,
   matcher: RegExp,
@@ -195,7 +201,7 @@ async function collectFiles(
     const absolute = path.join(current, entry.name)
     if (entry.isSymbolicLink()) continue
     if (entry.isDirectory()) {
-      await collectFiles(workspaceDir, searchRoot, absolute, matcher, results, state, depth + 1)
+      await collectFiles(workingDir, searchRoot, absolute, matcher, results, state, depth + 1)
       continue
     }
     if (!entry.isFile()) continue
@@ -203,7 +209,7 @@ async function collectFiles(
     if (!matcher.test(forMatch)) continue
     try {
       const info = await stat(absolute)
-      results.push({ path: displayPath(workspaceDir, absolute), size: info.size })
+      results.push({ path: displayPath(workingDir, absolute), size: info.size })
     } catch {
       // 读取过程中消失的文件直接跳过。
     }
@@ -212,7 +218,7 @@ async function collectFiles(
 }
 
 export function createComputerTools(options: ComputerToolOptions): unknown[] {
-  const workspaceDir = path.resolve(options.workspaceDir)
+  const workingDir = path.resolve(options.workingDir)
   const protectedPaths = (options.protectedPaths ?? []).map((item) => path.resolve(item))
   const readOnlyPaths = (options.readOnlyPaths ?? []).map((item) => path.resolve(item))
   const readonly = options.access === 'readonly'
@@ -222,13 +228,13 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     name: 'read_file',
     label: '读取文件',
     description:
-      '读取文本文件。相对路径按当前工作区解析，也可以直接给绝对路径；' +
+      '读取文本文件。相对路径以工作目录为基准，也可以直接给绝对路径；' +
       '数据库与密钥文件拒绝访问，技能目录可读。图片请使用 read_image。',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: '文件路径：相对工作区或绝对路径。' },
+        path: { type: 'string', description: '文件路径：相对路径以工作目录为基准，也接受绝对路径。' },
         offset: { type: 'integer', description: '可选。从第几行开始读取，从 1 起算。' },
         limit: { type: 'integer', description: '可选。最多读取多少行。' }
       },
@@ -238,7 +244,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       try {
         const resolved = await resolvePath(
-          workspaceDir,
+          workingDir,
           protectedPaths,
           requiredText(params, 'path', '文件路径'),
           { allowRoot: false }
@@ -246,7 +252,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         const info = await stat(resolved)
         if (info.isDirectory()) {
           return failureResult('这是一个目录，请用 find_files 搜索目录中的文件。', 'is_directory', {
-            path: displayPath(workspaceDir, resolved)
+            path: displayPath(workingDir, resolved)
           })
         }
         if (info.size > MAX_READ_BYTES) {
@@ -259,7 +265,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         const buffer = await readFile(resolved)
         if (looksBinary(buffer)) {
           return failureResult('这是二进制文件，无法按文本读取；图片请使用 read_image。', 'binary', {
-            path: displayPath(workspaceDir, resolved),
+            path: displayPath(workingDir, resolved),
             size: info.size
           })
         }
@@ -272,11 +278,11 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         const body = selected.join('\n')
         const header =
           limit || offset > 1
-            ? `文件：${displayPath(workspaceDir, resolved)}（第 ${offset}–${offset + selected.length - 1} 行，共 ${lines.length} 行）\n\n`
-            : `文件：${displayPath(workspaceDir, resolved)}（${lines.length} 行，${formatSize(info.size)}）\n\n`
+            ? `文件：${displayPath(workingDir, resolved)}（第 ${offset}–${offset + selected.length - 1} 行，共 ${lines.length} 行）\n\n`
+            : `文件：${displayPath(workingDir, resolved)}（${lines.length} 行，${formatSize(info.size)}）\n\n`
         return textResult(header + body, {
           ok: true,
-          path: displayPath(workspaceDir, resolved),
+          path: displayPath(workingDir, resolved),
           bytes: info.size,
           lineCount: lines.length,
           offset,
@@ -292,13 +298,13 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     name: 'write_file',
     label: '写入文件',
     description:
-      '把文本写入文件；父目录不存在时自动创建。相对路径按当前工作区解析，也可以直接给绝对路径。' +
+      '把文本写入文件；父目录不存在时自动创建。相对路径以工作目录为基准，也可以直接给绝对路径。' +
       '会覆盖已有文件；数据库与密钥文件拒绝访问，技能目录只读。',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: '文件路径：相对工作区或绝对路径。' },
+        path: { type: 'string', description: '文件路径：相对路径以工作目录为基准，也接受绝对路径。' },
         content: { type: 'string', description: '要写入的 UTF-8 文本。' }
       },
       required: ['path', 'content'],
@@ -311,7 +317,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
       try {
         const inputPath = requiredText(params, 'path', '文件路径')
         const resolved = await resolvePath(
-          workspaceDir,
+          workingDir,
           protectedPaths,
           inputPath,
           { allowRoot: false }
@@ -328,9 +334,9 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         }
         await mkdir(path.dirname(resolved), { recursive: true })
         await writeFile(resolved, content, 'utf8')
-        return textResult(`已写入文件：${displayPath(workspaceDir, resolved)}（${formatSize(bytes)}）。`, {
+        return textResult(`已写入文件：${displayPath(workingDir, resolved)}（${formatSize(bytes)}）。`, {
           ok: true,
-          path: displayPath(workspaceDir, resolved),
+          path: displayPath(workingDir, resolved),
           bytes
         })
       } catch (error) {
@@ -344,12 +350,12 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     label: '编辑文件',
     description:
       '对文本文件做精确文本替换。每个 oldText 必须在原文件中唯一出现。可以一次传多个 edits；' +
-      '相对路径按当前工作区解析，也可以直接给绝对路径。',
+      '相对路径以工作目录为基准，也可以直接给绝对路径。',
     annotations: { destructiveHint: true },
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: '文件路径：相对工作区或绝对路径。' },
+        path: { type: 'string', description: '文件路径：相对路径以工作目录为基准，也接受绝对路径。' },
         edits: {
           type: 'array',
           minItems: 1,
@@ -375,7 +381,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
       try {
         const inputPath = requiredText(params, 'path', '文件路径')
         const resolved = await resolvePath(
-          workspaceDir,
+          workingDir,
           protectedPaths,
           inputPath,
           { allowRoot: false }
@@ -419,8 +425,8 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         }
         await writeFile(resolved, next, 'utf8')
         return textResult(
-          `已编辑文件：${displayPath(workspaceDir, resolved)}（${applied} 处替换，${formatSize(bytes)}）。`,
-          { ok: true, path: displayPath(workspaceDir, resolved), applied, bytes }
+          `已编辑文件：${displayPath(workingDir, resolved)}（${applied} 处替换，${formatSize(bytes)}）。`,
+          { ok: true, path: displayPath(workingDir, resolved), applied, bytes }
         )
       } catch (error) {
         return errorResult('编辑文件失败', error)
@@ -432,7 +438,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     name: 'find_files',
     label: '搜索文件',
     description:
-      '按 glob 模式搜索文件，例如 *.md、src/**/*.ts。起点默认是当前工作区，也可以给绝对路径。' +
+      '按 glob 模式搜索文件，例如 *.md、src/**/*.ts。起点默认是当前工作目录，也可以给绝对路径。' +
       '不跟随符号链接，最多访问 5000 个条目。',
     annotations: { readOnlyHint: true, idempotentHint: true },
     parameters: {
@@ -442,7 +448,10 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
           type: 'string',
           description: 'glob 模式；省略时默认为 **/*，列出目录下所有文件。'
         },
-        path: { type: 'string', description: '可选。搜索起始目录：相对工作区或绝对路径。' },
+        path: {
+          type: 'string',
+          description: '可选。搜索起始目录：相对路径以工作目录为基准，也接受绝对路径。'
+        },
         maxResults: {
           type: 'integer',
           description: `可选。最多返回多少条，默认 ${MAX_SEARCH_RESULTS}。`
@@ -452,7 +461,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     },
     async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       try {
-        const start = await resolvePath(workspaceDir, protectedPaths, textParam(params, 'path') ?? '.', {
+        const start = await resolvePath(workingDir, protectedPaths, textParam(params, 'path') ?? '.', {
           allowRoot: true
         })
         const info = await stat(start)
@@ -463,7 +472,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
         const matcher = globToRegExp(pattern)
         const results: Array<{ path: string; size: number }> = []
         const state = { visited: 0, truncated: false }
-        await collectFiles(workspaceDir, start, start, matcher, results, state, 0)
+        await collectFiles(workingDir, start, start, matcher, results, state, 0)
         const limit = Math.min(
           MAX_SEARCH_RESULTS,
           numberParam(params, 'maxResults', POSITIVE_INT) ?? MAX_SEARCH_RESULTS
@@ -495,12 +504,12 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     label: '读取图片',
     description:
       '读取一张图片（png / jpeg / gif / webp），把图片内容返回给模型。' +
-      '相对路径按当前工作区解析，也可以直接给绝对路径。',
+      '相对路径以工作目录为基准，也可以直接给绝对路径。',
     annotations: { readOnlyHint: true },
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: '图片路径：相对工作区或绝对路径。' }
+        path: { type: 'string', description: '图片路径：相对路径以工作目录为基准，也接受绝对路径。' }
       },
       required: ['path'],
       additionalProperties: false
@@ -508,7 +517,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
     async execute(_toolCallId: string, params: Record<string, unknown>): Promise<ToolResult> {
       try {
         const resolved = await resolvePath(
-          workspaceDir,
+          workingDir,
           protectedPaths,
           requiredText(params, 'path', '图片路径'),
           { allowRoot: false }
@@ -529,7 +538,7 @@ export function createComputerTools(options: ComputerToolOptions): unknown[] {
           return failureResult('不支持的图片格式；只支持 png / jpeg / gif / webp。', 'unsupported_type')
         }
         const buffer = await readFile(resolved)
-        const shown = displayPath(workspaceDir, resolved)
+        const shown = displayPath(workingDir, resolved)
         return {
           content: [
             { type: 'text', text: `图片：${shown}（${formatSize(info.size)}，${mimeType}）` },

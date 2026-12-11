@@ -18,10 +18,8 @@ export const ACTIVE_CONVERSATION_KEY = 'raya.active_conversation.v1'
 
 export interface ActiveConversationRecord {
   conversationId: string
-  /** 团队 id；任务会话为其所属团队。 */
+  /** 团队 id；系统管家会话为 null。 */
   organizationId: string | null
-  /** 任务 id；团队 Chief 会话为 null。 */
-  taskId: string | null
   updatedAt: string
 }
 
@@ -34,7 +32,6 @@ function parseRecord(raw: string | null): ActiveConversationRecord | null {
       conversationId: value.conversationId,
       organizationId:
         typeof value.organizationId === 'string' ? value.organizationId : null,
-      taskId: typeof value.taskId === 'string' ? value.taskId : null,
       updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : new Date(0).toISOString()
     }
   } catch {
@@ -63,7 +60,7 @@ function persist(repo: OrganizationRepository, record: ActiveConversationRecord)
 
 /**
  * 记录用户当前所在的会话。返回是否真的写入了状态（用于决定是否广播快照）。
- * 无法验证的 id（任务会话）一律忽略，绝不写入脏 id。
+ * 无法验证的 id（成员会话）一律忽略，绝不写入脏 id。
  */
 export function recordActiveConversation(
   repo: OrganizationRepository,
@@ -75,7 +72,6 @@ export function recordActiveConversation(
   persist(repo, {
     conversationId,
     organizationId: organizationIdFromConversation(conversationId),
-    taskId: null,
     updatedAt: new Date().toISOString()
   })
   return true
@@ -96,15 +92,13 @@ export function resolveActiveConversation(repo: OrganizationRepository): string 
     persist(repo, {
       conversationId: fallback,
       organizationId: currentOrganizationId,
-      taskId: null,
       updatedAt: new Date().toISOString()
     })
   } else if (stored) {
     repo.setAppStateValue(ACTIVE_CONVERSATION_KEY, JSON.stringify({
       conversationId: '',
       organizationId: null,
-      taskId: null,
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date(0).toISOString()
     }))
   }
   return fallback

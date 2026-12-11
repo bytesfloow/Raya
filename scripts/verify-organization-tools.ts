@@ -3,6 +3,7 @@
  *
  * 覆盖：
  * - read_organization / manage_team / manage_member 只装配给 system；
+ * - 幕僚长拿到四个会话工具，团队成员拿不到任何会话工具；
  * - 创建团队、创建成员、编辑团队、编辑成员；
  * - 成员系统提示词追加、工具精确替换、技能可见性；
  * - 非角色允许的工具、无效技能、非系统身份调用会被拒绝。
@@ -23,7 +24,11 @@ import { buildChiefPrompt } from '../src/runtime/prompts/build.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
 import { SkillService } from '../src/runtime/skills/service.ts'
 import { ToolAuthorizationService } from '../src/runtime/tools/authorization.ts'
-import type { AgentIdentity, AgentServices } from '../src/runtime/agent-tools/support.ts'
+import type {
+  AgentIdentity,
+  AgentServices,
+  SessionGateway
+} from '../src/runtime/agent-tools/support.ts'
 import { toolNameOf } from '../src/runtime/tools/catalog.ts'
 
 const BASE = resolve(process.cwd(), 'tmp/verify-organization-tools/run')
@@ -94,10 +99,23 @@ async function main(): Promise<void> {
     toolAuthorization,
     skills
   })
+  // 幕僚长装配会话工具需要会话网关；本脚本只验证工具装配，不真正开会话。
+  const sessionsGateway = {
+    memberStatus: async () => ({ memberId: '', memberName: '', busy: false, sessions: [] }),
+    openSession: async () => {
+      throw new Error('verify-organization-tools 不调用会话服务。')
+    },
+    sendMessage: async () => {
+      throw new Error('verify-organization-tools 不调用会话服务。')
+    },
+    closeSession: async () => {
+      throw new Error('verify-organization-tools 不调用会话服务。')
+    }
+  } satisfies SessionGateway
   const services: AgentServices = {
     repo,
     actions,
-    tasks: {} as never,
+    sessions: sessionsGateway,
     toolAuthorization,
     skills
   }
@@ -108,12 +126,11 @@ async function main(): Promise<void> {
     role: 'system',
     organizationId: null,
     conversationId: 'main',
-    taskId: null,
-    dispatcherKind: null
+    sessionId: null
   }
   const systemTools = await createToolsForRole({
     role: 'system',
-    workspaceDir: WORKSPACE,
+    workingDir: WORKSPACE,
     access: 'readwrite',
     services,
     identity: systemIdentity
@@ -279,7 +296,7 @@ async function main(): Promise<void> {
     team: '数据平台组',
     name: '越权成员',
     responsibilities: '不应创建',
-    tools: ['dispatch_task']
+    tools: ['open_session']
   })
   ok(
     'role-forbidden-tool-rejected',
@@ -330,7 +347,7 @@ async function main(): Promise<void> {
   }
   const chiefTools = await createToolsForRole({
     role: 'chief',
-    workspaceDir: WORKSPACE,
+    workingDir: WORKSPACE,
     access: 'readwrite',
     services,
     identity: chiefIdentity
@@ -341,6 +358,38 @@ async function main(): Promise<void> {
       !chiefTools.some((tool) => toolNameOf(tool) === 'manage_team') &&
       !chiefTools.some((tool) => toolNameOf(tool) === 'manage_member'),
     chiefTools.map((tool) => toolNameOf(tool)).join(', ')
+  )
+  const chiefToolNames = chiefTools.map((tool) => toolNameOf(tool))
+  ok(
+    'chief-gets-session-tools',
+    ['member_status', 'open_session', 'send_message', 'close_session'].every((name) =>
+      chiefToolNames.includes(name)
+    ),
+    chiefToolNames.join(', ')
+  )
+
+  // 团队成员只干活：文件五件套 + shell，没有会话工具。
+  const workerIdentity: AgentIdentity = {
+    ...chiefIdentity,
+    botId: member.id,
+    botName: member.name,
+    role: 'worker',
+    conversationId: 'session:worker-check',
+    sessionId: 'session-worker-check'
+  }
+  const workerTools = await createToolsForRole({
+    role: 'worker',
+    workingDir: WORKSPACE,
+    access: 'readwrite',
+    services,
+    identity: workerIdentity
+  })
+  const workerToolNames = workerTools.map((tool) => toolNameOf(tool))
+  ok(
+    'worker-only-gets-file-tools-and-shell',
+    workerToolNames.join(',') ===
+      'read_file,write_file,edit_file,find_files,read_image,shell',
+    workerToolNames.join(', ')
   )
 
   const directAttempt = await createOrganizationTools({

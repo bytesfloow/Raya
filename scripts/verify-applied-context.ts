@@ -20,7 +20,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
-import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
+import { createSessionStoreService } from '../src/runtime/sessions/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { MAIN_CONVERSATION_ID } from '../src/shared/chat.ts'
 import type { SessionBackend, SessionCreateOptions } from '../src/runtime/chat/backend.ts'
@@ -28,7 +28,10 @@ import type { SessionBackend, SessionCreateOptions } from '../src/runtime/chat/b
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-applied-context')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
-const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+/** 应用数据目录：会话文件与归档都写在这里。 */
+const DATA_DIR = join(WORK_DIR, 'data')
+/** 全局工作目录：文件工具与 shell 的基准目录。 */
+const WORKING_DIR = join(WORK_DIR, 'working')
 
 interface Check {
   name: string
@@ -57,7 +60,8 @@ async function waitFor<T>(read: () => T | null | undefined, timeoutMs = 3000): P
 
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
-  await mkdir(WORKSPACE_ROOT, { recursive: true })
+  await mkdir(DATA_DIR, { recursive: true })
+  await mkdir(WORKING_DIR, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
 
   const repo = createOrganizationRepository(DB_PATH)
@@ -94,13 +98,14 @@ async function main(): Promise<void> {
   manager = new ConversationManager({
     repo,
     actions,
-    tasks: createTaskStoreService({
+    backend,
+    sessions: createSessionStoreService({
       repo,
-      workspaceRoot: WORKSPACE_ROOT,
+      dataDir: DATA_DIR,
       onChanged: () => undefined
     }),
-    backend,
-    workspaceRoot: WORKSPACE_ROOT,
+    dataDir: DATA_DIR,
+    workingDirectory: WORKING_DIR,
     emitChat: () => undefined,
   })
 

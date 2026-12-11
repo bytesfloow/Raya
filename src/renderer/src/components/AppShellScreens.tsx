@@ -23,6 +23,8 @@ interface SettingsShellProps {
   generalBusy: boolean
   generalError: string | null
   onSetDebugMode: (enabled: boolean) => Promise<boolean>
+  /** 修改所有智能体共用的工作目录。 */
+  onSetWorkingDirectory: (directory: string) => Promise<boolean>
   onKeyDraftChange: (providerId: string, text: string | null) => void
   onApplyOperation: (operation: ModelSettingsOperation) => Promise<boolean>
   onCheckBlock: (
@@ -47,6 +49,7 @@ export function SettingsShell({
   generalBusy,
   generalError,
   onSetDebugMode,
+  onSetWorkingDirectory,
   onKeyDraftChange,
   onApplyOperation,
   onCheckBlock,
@@ -84,6 +87,7 @@ export function SettingsShell({
         generalBusy={generalBusy}
         generalError={generalError}
         onSetDebugMode={onSetDebugMode}
+        onSetWorkingDirectory={onSetWorkingDirectory}
         onKeyDraftChange={onKeyDraftChange}
         onApplyOperation={onApplyOperation}
         onCheckBlock={onCheckBlock}
@@ -108,7 +112,7 @@ export function WorkspaceLoading({
       <div className="workspace-loading">
         <h1>{snapshotError ? '团队数据加载失败' : '正在读取 Raya 数据…'}</h1>
         <p>
-          {snapshotError ?? '正在连接后台运行时，加载团队、bot 与任务状态。'}
+          {snapshotError ?? '正在连接后台运行时，加载团队、bot 与会话状态。'}
         </p>
         {snapshotError ? (
           <button className="btn btn-primary" type="button" onClick={onReload}>

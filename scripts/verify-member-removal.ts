@@ -1,11 +1,11 @@
 /**
  * 删除成员的回归验收（BUG-ORG-3）：
- * - 系统命令与 UI 删除成员共用「未归档任务」守卫：有任务时失败且原因可读；
- * - 删除成功后：任务不再有主（executor_bot_id 为空），直达会话 canOpen=false、orphaned=true，
- *   再发消息被拒绝且文案指向「成员已被删除」。
+ * - 系统命令与 UI 删除成员共用「未关闭会话」守卫：还有未关闭会话时失败且原因可读；
+ * - 会话关闭即归档；删除成功后：会话不再有主（member_bot_id 为空），会话记录仍留档，
+ *   再往成员会话发消息被拒绝且文案指向「成员会话只能只读查看」。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
- * 使用项目内 tmp/verify-member-removal/runtime-tmp 下的隔离 SQLite 与 workspace。
+ * 使用项目内 tmp/verify-member-removal/runtime-tmp 下的隔离 SQLite、数据目录与工作目录。
  *
  * 运行：
  *   npx esbuild scripts/verify-member-removal.ts --bundle --platform=node --format=esm \
@@ -16,14 +16,18 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
-import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
+import { createSessionStoreService } from '../src/runtime/sessions/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import type { SessionBackend } from '../src/runtime/chat/backend.ts'
+import type { ChatMessage } from '../src/shared/chat.ts'
 
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-member-removal')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
-const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+/** 应用数据目录：归档 Markdown 写在 <dataDir>/archives/<团队 id>/ 下。 */
+const DATA_DIR = join(WORK_DIR, 'data')
+/** 全局工作目录：文件工具与 shell 的基准目录。 */
+const WORKING_DIR = join(WORK_DIR, 'working')
 
 interface Check {
   name: string
@@ -41,10 +45,27 @@ function record(name: string, ok: boolean, detail: string, extra?: unknown): voi
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** 轮询等待某条通知落库；通知是异步写的（appendNotice 要先建服务）。 */
+async function waitForNotice(
+  read: () => ChatMessage[],
+  needle: string,
+  timeoutMs = 3000
+): Promise<ChatMessage[]> {
+  const deadline = Date.now() + timeoutMs
+  let found: ChatMessage[] = []
+  while (Date.now() < deadline) {
+    found = read().filter((message) => message.text.includes(needle))
+    if (found.length > 0) return found
+    await sleep(10)
+  }
+  return found
+}
+
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
-  await mkdir(WORKSPACE_ROOT, { recursive: true })
+  await mkdir(DATA_DIR, { recursive: true })
+  await mkdir(WORKING_DIR, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
 
   const repo = createOrganizationRepository(DB_PATH)
@@ -58,9 +79,9 @@ async function main(): Promise<void> {
     },
     undefined,
   )
-  const tasks = createTaskStoreService({
+  const sessions = createSessionStoreService({
     repo,
-    workspaceRoot: WORKSPACE_ROOT,
+    dataDir: DATA_DIR,
     onChanged: () => undefined
   })
   const backend: SessionBackend = {
@@ -80,9 +101,10 @@ async function main(): Promise<void> {
   const chatManager = new ConversationManager({
     repo,
     actions,
-    tasks,
     backend,
-    workspaceRoot: WORKSPACE_ROOT,
+    sessions,
+    dataDir: DATA_DIR,
+    workingDirectory: WORKING_DIR,
     emitChat: () => undefined,
   })
   manager = chatManager
@@ -94,24 +116,21 @@ async function main(): Promise<void> {
       newChief: { name: '验收首席', title: '总指挥', responsibilities: '协调' },
       newMembers: [{ name: '被删执行', title: '执行', responsibilities: '执行任务' }]
     })
+    const chief = team.bots.find((bot) => bot.isChief)!
     const member = team.bots.find((bot) => !bot.isChief)!
-    const started = {
-      task: tasks.createTask({
-        organizationId: team.id,
-        parentTaskId: null,
-        dispatcherKind: 'user',
-        dispatcherBotId: null,
-        dispatcherName: '用户',
-        executorBotId: member.id,
-        executorName: member.name,
-        title: '未归档任务',
-        instructions: ''
-      })
-    }
-    tasks.markStatus(started.task.id, 'reported')
-    const conversationId = started.task.conversationId
+    // 幕僚长与成员之间的一条未关闭会话：删除成员前必须先把它关掉。
+    const session = sessions.createSession({
+      organizationId: team.id,
+      chiefBotId: chief.id,
+      chiefName: chief.name,
+      memberBotId: member.id,
+      memberName: member.name,
+      title: '未关闭会话',
+      instructions: '回归用：一条还没关闭的成员会话。'
+    })
+    const conversationId = session.conversationId
 
-    /* -------- 1. 有未归档任务时，删除必须被拒绝 -------- */
+    /* -------- 1. 有未关闭会话时，删除必须被拒绝 -------- */
     let blockedError: string | null = null
     try {
       await actions.execute({ kind: 'delete_bot', input: { botId: member.id } })
@@ -119,56 +138,66 @@ async function main(): Promise<void> {
       blockedError = error instanceof Error ? error.message : String(error)
     }
     record(
-      'delete-member-blocked-by-unarchived-task',
+      'delete-member-blocked-by-open-session',
       Boolean(blockedError) &&
-        /未归档任务/.test(blockedError ?? '') &&
+        /未关闭的会话/.test(blockedError ?? '') &&
         Boolean(repo.getBot(member.id)),
       `error=${blockedError ?? '(none)'} botStillThere=${Boolean(repo.getBot(member.id))}`
     )
     record(
       'blocked-message-is-actionable',
-      /请先处理或归档/.test(blockedError ?? '') && /删除这位成员/.test(blockedError ?? ''),
+      /请先让幕僚长关闭这些会话/.test(blockedError ?? '') &&
+        /删除这位成员/.test(blockedError ?? ''),
       `error=${blockedError ?? '(none)'}`
     )
 
-    /* -------- 2. 归档之后删除成功，会话立即失效 -------- */
-    await tasks.archiveTask(started.task.id, { kind: 'user' })
+    /* -------- 2. 关闭会话后删除成功，会话立即失效 -------- */
+    const closed = await chatManager.closeSessionByUser(team.id, session.id)
+    record(
+      'closing-the-session-archives-it',
+      closed.session.status === 'closed' &&
+        closed.archive.sessionId === session.id &&
+        sessions.findArchive(session.id) !== null,
+      `status=${closed.session.status} archive=${closed.archive.id}`
+    )
     const appliedView = await actions.execute({
       kind: 'delete_bot',
       input: { botId: member.id }
     })
-    const taskAfter = repo.getTask(started.task.id)
-    const taskView = tasks.listTaskViews().find((item) => item.id === started.task.id)
+    const sessionAfter = repo.getSession(session.id)
+    const sessionView = sessions.getSessionView(session.id)
     record(
-      'delete-member-applied-after-archive',
+      'delete-member-applied-after-session-closed',
       appliedView.status === 'applied' && repo.getBot(member.id) === null,
       `status=${appliedView.status} message=${appliedView.message} botExists=${Boolean(repo.getBot(member.id))}`
     )
     record(
       'delete-member-leaves-no-owner',
-      taskAfter !== null && taskAfter.executorBotId === null && taskView !== null,
-      `executorBotId=${String(taskAfter?.executorBotId)} taskIndexed=${String(taskView !== null)}`
+      sessionAfter !== null && sessionAfter.memberBotId === null && sessionView !== null,
+      `memberBotId=${String(sessionAfter?.memberBotId)} sessionIndexed=${String(sessionView !== null)}`
     )
 
     let sendError: string | null = null
     try {
-      await manager.send(conversationId, '你还在吗？')
+      await chatManager.send(conversationId, '你还在吗？')
     } catch (error) {
       sendError = error instanceof Error ? error.message : String(error)
     }
     record(
-      'send-to-task-conversation-rejected',
-      Boolean(sendError) && /任务会话只能只读查看/.test(sendError ?? ''),
+      'send-to-member-session-conversation-rejected',
+      Boolean(sendError) && /成员会话只能只读查看/.test(sendError ?? ''),
       `error=${sendError ?? '(none)'}`
     )
 
-    // 通知是异步落进 Chief 会话的（appendNotice 先建服务），给它一个短窗口。
-    await sleep(300)
-    const chiefMessages = repo.listConversationMessages(`chief:${team.id}`)
+    // 通知是异步落进 Chief 会话的（appendNotice 先建服务），轮询等它落地。
+    const chiefNotices = await waitForNotice(
+      () => repo.listConversationMessages(`chief:${team.id}`),
+      '已从本团队删除'
+    )
     record(
       'chief-notified-about-member-removal',
-      chiefMessages.some((message) => message.text.includes('已从本团队删除')),
-      `chiefMessages=${chiefMessages.length}`
+      chiefNotices.length > 0,
+      `chiefNotices=${chiefNotices.length}`
     )
 
     await writeFile(
@@ -179,7 +208,7 @@ async function main(): Promise<void> {
           generatedAt: new Date().toISOString(),
           checks,
           evidence,
-          isolation: { databasePath: DB_PATH, workspaceRoot: WORKSPACE_ROOT }
+          isolation: { databasePath: DB_PATH, dataDir: DATA_DIR, workingDirectory: WORKING_DIR }
         },
         null,
         2

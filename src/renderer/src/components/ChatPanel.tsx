@@ -13,9 +13,8 @@ import {
   applyMessageChunk,
   applyMessagePart,
   applyMessageTool,
-  legacyTaskNoticeTaskId,
+  parseSessionNotice,
   parseSystemNotice,
-  parseTaskNotice,
   type ChatEvent,
   type ChatMessage,
   type ChatMessagePart,
@@ -23,7 +22,7 @@ import {
   type ChatTextPart,
   type ChatToolCall
 } from '@shared/chat'
-import type { TaskEventView, TaskView } from '@shared/organization'
+import type { SessionEventView, SessionView } from '@shared/organization'
 import { useStickToBottom } from '../hooks/useStickToBottom'
 import { formatDayLabel } from '../lib/format'
 import { copyTextToClipboard, MarkdownBody } from '../lib/markdown'
@@ -43,10 +42,9 @@ interface ChatPanelProps {
   subjectInitials: string
   organizationId: string | null
   organizationName: string | null
-  chiefBotId: string | null
-  tasks: TaskView[]
-  taskEvents: TaskEventView[]
-  onOpenTaskConversation: (taskId: string) => void
+  sessions: SessionView[]
+  sessionEvents: SessionEventView[]
+  onOpenSessionConversation: (sessionId: string) => void
   /** 通用设置里的调试模式；只在有最后一轮快照时显示入口。 */
   debugMode: boolean
   /** 从空状态入口进入系统管家时预填的一句话。 */
@@ -59,7 +57,7 @@ interface ChatPanelProps {
 const STOP_GRACE_MS = 500
 
 const CHIEF_STARTERS = [
-  '请 Chief 安排「多级派发与级联汇报验证」',
+  '请 Chief 安排「多成员会话与级联汇报验证」',
   '介绍一下这个团队里有谁'
 ]
 
@@ -71,8 +69,8 @@ type TimelineItem =
   | {
       key: string
       at: string
-      kind: 'task'
-      taskId: string
+      kind: 'session'
+      sessionId: string
       eventId: string | null
       label: string
       clickable: boolean
@@ -242,6 +240,40 @@ function inlineThinkingPreview(text: string): string {
     .replace(/\s+/g, ' ')
     .trim()
   return cleaned.length > 420 ? `…${cleaned.slice(-420)}` : cleaned
+}
+
+/** 系统通知文本常带多行说明：时间线只展示第一行。 */
+function firstLine(text: string): string {
+  const line = text.split('\n').find((item) => item.trim())
+  return (line ?? '').trim()
+}
+
+/**
+ * 会话通知的正文：去掉纯 id 的那一行，其余原样保留。
+ * 通知里带着成员的完整回复，界面要一字不落地显示出来。
+ */
+function noticeBody(label: string): string {
+  return label
+    .split('\n')
+    .filter((line) => !/^\s*会话 ID：\s*\S+\s*$/.test(line))
+    .join('\n')
+    .trim()
+}
+
+/**
+ * 会话事件的标题行。
+ * 事件正文由运行时写好（成员完成了第 N 轮、失败原因等），
+ * 这里只取第一句，并去掉尾部括号里的会话 / 归档 id；正文为空时用会话标题兜底。
+ */
+function compactEventLabel(message: string, title: string): string {
+  const text = firstLine(message)
+  if (!text) return title
+  const cleaned = text
+    .replace(/（(?:会话 ID：)?(?:session|archive)-[0-9a-f-]+）/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  // 幕僚长发消息的事件带着消息全文：时间线上只留一句摘要。
+  return cleaned.length > 60 ? `${cleaned.slice(0, 60)}…` : cleaned
 }
 
 function formatElapsed(totalSeconds: number): string {
@@ -704,10 +736,9 @@ export function ChatPanel({
   subjectInitials,
   organizationId,
   organizationName,
-  chiefBotId,
-  tasks,
-  taskEvents,
-  onOpenTaskConversation,
+  sessions,
+  sessionEvents,
+  onOpenSessionConversation,
   debugMode,
   prefillDraft = null,
   onPrefillConsumed
@@ -889,8 +920,7 @@ export function ChatPanel({
 
   const timeline = useMemo((): TimelineItem[] => {
     const raw: Array<Exclude<TimelineItem, { kind: 'day' | 'hint' }>> = []
-    const taskById = new Map(tasks.map((item) => [item.id, item]))
-    const eventTaskIds = new Set(taskEvents.map((event) => event.taskId))
+    const sessionById = new Map(sessions.map((item) => [item.id, item]))
     const seenEventIds = new Set<string>()
 
     // 上一轮的失败红字不该粘在新一轮的对话里：以最近一次成功回复为界，清掉更早的错误行。
@@ -917,73 +947,42 @@ export function ChatPanel({
           })
           continue
         }
-        const taskNotice = parseTaskNotice(message.text)
-        if (taskNotice) {
-          if (taskNotice.eventId) seenEventIds.add(taskNotice.eventId)
+        const sessionNotice = parseSessionNotice(message.text)
+        if (sessionNotice) {
+          if (sessionNotice.eventId) seenEventIds.add(sessionNotice.eventId)
           raw.push({
-            key: `task-notice:${message.id}`,
+            key: `session-notice:${message.id}`,
             at: message.createdAt,
-            kind: 'task',
-            taskId: taskNotice.taskId,
-            eventId: taskNotice.eventId,
-            label: taskNotice.label,
+            kind: 'session',
+            sessionId: sessionNotice.sessionId,
+            eventId: sessionNotice.eventId,
+            label: noticeBody(sessionNotice.label),
             clickable: true
           })
           continue
         }
-        // 旧版派发 / 汇报回执由事件行统一渲染，避免同一种进展出现两遍。
-        const legacyTaskId = legacyTaskNoticeTaskId(message.text)
-        if (isChief && legacyTaskId && eventTaskIds.has(legacyTaskId)) continue
       }
       raw.push({ key: `msg:${message.id}`, at: message.createdAt, kind: 'message', message })
     }
 
-    if (isChief) {
-      const allowed = new Set<string>()
-      for (const task of tasks) {
-        if (
-          task.organizationId === organizationId &&
-          task.dispatcherKind === 'bot' &&
-          task.dispatcherBotId === chiefBotId
-        ) {
-          allowed.add(task.id)
-        }
-      }
-      for (const event of taskEvents) {
-        if (event.kind === 'reported' && event.dispatcherConversationId === conversationId) {
-          allowed.add(event.taskId)
-        }
-      }
-
-      for (const event of taskEvents) {
-        // 清空上下文后，清空时间之前的任务进展不再出现在 Chief 时间线里。
+    if (isChief && organizationId) {
+      for (const event of sessionEvents) {
+        // 清空上下文后，清空时间之前的会话进展不再出现在 Chief 时间线里。
         if (session.historyClearedAt && event.createdAt <= session.historyClearedAt) continue
-        // 只有 Chief 派发 / 汇报的任务进展会折进 Chief 对话。
-        if (!allowed.has(event.taskId)) continue
+        // 只有本团队 Chief 名下的会话进展会折进 Chief 对话。
+        if (event.chiefConversationId !== conversationId) continue
         if (seenEventIds.has(event.id)) continue
-        const title = taskById.get(event.taskId)?.title ?? '任务'
-        let label: string | null = null
-        let clickable = false
-        if (event.kind === 'dispatched') {
-          label = `Chief → ${event.executorName}：${title}`
-          clickable = true
-        } else if (event.kind === 'reported') {
-          label = `${event.executorName} → Chief：${title}`
-          clickable = true
-        } else if (event.kind === 'archived' || event.kind === 'user_archived') {
-          label = `任务已归档：${title}`
-        } else if (event.kind === 'failed') {
-          label = `任务失败：${title}`
-        }
+        const title = sessionById.get(event.sessionId)?.title ?? '会话'
+        const label = compactEventLabel(event.message, title)
         if (!label) continue
         raw.push({
-          key: `task-event:${event.id}`,
+          key: `session-event:${event.id}`,
           at: event.createdAt,
-          kind: 'task',
-          taskId: event.taskId,
+          kind: 'session',
+          sessionId: event.sessionId,
           eventId: event.id,
           label,
-          clickable
+          clickable: true
         })
         seenEventIds.add(event.id)
       }
@@ -1003,7 +1002,7 @@ export function ChatPanel({
     }
 
     return items
-  }, [session.messages, session.historyClearedAt, isChief, taskEvents, tasks, chiefBotId, organizationId, conversationId])
+  }, [session.messages, session.historyClearedAt, isChief, sessionEvents, sessions, organizationId, conversationId])
 
   const hasVisibleContent = timeline.some((item) => {
     if (item.kind === 'day') return false
@@ -1062,7 +1061,7 @@ export function ChatPanel({
   const emptyTitle = isMain ? '和系统管家开始工作' : '和 Chief 开始工作'
   const emptyBody = isMain
     ? '用对话查询并管理模型、保险库与团队信息；需要密钥时会弹出填写卡片。'
-    : '把要做的事告诉 Chief，它会安排团队里的人来完成。派发和成员的汇报，都会回到这个对话里。'
+    : '把要做的事告诉 Chief，它会安排团队里的人来完成。会话进展和成员的汇报，都会回到这个对话里。'
 
   return (
     <>
@@ -1191,14 +1190,14 @@ export function ChatPanel({
                       />
                     )
                   }
-                  if (item.kind === 'task') {
+                  if (item.kind === 'session') {
                     if (!item.clickable) {
                       return (
                         <div
-                          className="system-task-line is-static"
+                          className="system-session-line is-static"
                           key={item.key}
-                          data-task-system="static"
-                          data-task-id={item.taskId}
+                          data-session-system="static"
+                          data-session-id={item.sessionId}
                         >
                           {item.label}
                         </div>
@@ -1207,13 +1206,13 @@ export function ChatPanel({
                     return (
                       <button
                         type="button"
-                        className="system-task-line"
+                        className="system-session-line"
                         key={item.key}
-                        data-task-system="open"
-                        data-task-id={item.taskId}
-                        data-task-event-id={item.eventId ?? ''}
-                        title="查看任务会话"
-                        onClick={() => onOpenTaskConversation(item.taskId)}
+                        data-session-system="open"
+                        data-session-id={item.sessionId}
+                        data-session-event-id={item.eventId ?? ''}
+                        title="查看会话"
+                        onClick={() => onOpenSessionConversation(item.sessionId)}
                       >
                         {item.label}
                       </button>

@@ -1,5 +1,5 @@
 /**
- * 仅用于界面验收：在 RAYA_ACCEPT_FIXTURES=1 时，监听工作区旁的
+ * 仅用于界面验收：在 RAYA_ACCEPT_FIXTURES=1 时，监听数据库旁的
  * accept-propose.json，把其中的系统变更直接交给正在运行的 SystemActionService。
  * 默认产品路径不会启用。
  */

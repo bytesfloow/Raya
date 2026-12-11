@@ -4,7 +4,7 @@
  * 覆盖三件在真实 Electron 里只能靠人眼观察的事，这里用「假 parentPort + 真 runtime 入口」
  * 在本机跑一遍：
  * 1. 侧栏预览轮询不得改写「上次活动会话」：只有显式的 chat-set-active 才写；
- * 2. 20 条会话的预览必须一次批量 IPC 取回，且不创建 PI 会话、不广播快照；
+ * 2. 20 条成员会话（session:<id>）的预览必须一次批量 IPC 取回，且不创建 PI 会话、不广播快照；
  * 3. 预览风暴（模拟生成中侧栏逐条预览）期间，切换团队（org-set-current）仍能 1s 内返回；
  * 4. 界面发起的 org-apply 直接生效，不需要待确认状态。
  *
@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
+import { writeWorkingDirectory } from '../src/runtime/settings/general-settings.ts'
 import { chiefConversationId } from '../src/shared/chat.ts'
 import type { OrganizationSnapshot } from '../src/shared/organization.ts'
 
@@ -31,7 +32,11 @@ const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-runtime-navigation')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
 const RUNTIME_BUNDLE = join(WORK_DIR, 'runtime.cjs')
-const TASK_COUNT = 20
+/** 应用数据目录：会话文件与归档都写在这里（旧的 RAYA_WORKSPACE_DIR 已不存在）。 */
+const DATA_DIR = join(WORK_DIR, 'data')
+/** 全局工作目录：指向隔离目录，runtime 不得碰用户主目录。 */
+const WORKING_DIR = join(WORK_DIR, 'working')
+const SESSION_COUNT = 20
 
 interface Check {
   name: string
@@ -64,7 +69,8 @@ class FakePort extends EventEmitter {
   }
   postMessage(message: RuntimeMessage): void {
     this.sent.push(message)
-    if (message.type === 'chat-state') pendingStateEvents += 1
+    // 读一条成员会话的完整内容会回一条 session-ack：旧侧栏据此再拉一整批。
+    if (message.type === 'session-ack') pendingReadAcks += 1
     const waiter = message.requestId ? this.waiters.get(message.requestId) : undefined
     if (waiter && message.requestId) {
       this.waiters.delete(message.requestId)
@@ -121,14 +127,21 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 /** 旧侧栏的“读了状态又按状态广播再读”回路：用一个上限防止脚本自己跑飞。 */
 const LEGACY_REFETCH_LIMIT = 6
-let pendingStateEvents = 0
+let pendingReadAcks = 0
 let previewRequestsSent = 0
 
-async function readAllStates(conversationIds: string[]): Promise<void> {
-  previewRequestsSent += conversationIds.length
+/**
+ * 逐条读一条成员会话的完整内容（旧侧栏的读法）。
+ * 成员会话只能只读查看：走 session-get-conversation，不创建会话服务、不广播状态。
+ */
+async function readAllSessions(
+  organizationId: string,
+  sessionIds: string[]
+): Promise<void> {
+  previewRequestsSent += sessionIds.length
   await Promise.all(
-    conversationIds.map((conversationId) =>
-      call({ type: 'chat-get-state', conversationId }, 20_000).then(
+    sessionIds.map((sessionId) =>
+      call({ type: 'session-get-conversation', organizationId, sessionId }, 20_000).then(
         () => undefined,
         () => undefined
       )
@@ -136,9 +149,11 @@ async function readAllStates(conversationIds: string[]): Promise<void> {
   )
 }
 
-async function prepareDatabase(): Promise<{ organizationId: string; taskIds: string[] }> {
+async function prepareDatabase(): Promise<{ organizationId: string; sessionIds: string[] }> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
+  await mkdir(DATA_DIR, { recursive: true })
+  await mkdir(WORKING_DIR, { recursive: true })
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
@@ -151,39 +166,39 @@ async function prepareDatabase(): Promise<{ organizationId: string; taskIds: str
     })
     const chief = organization.bots.find((bot) => bot.isChief)!
     const member = organization.bots.find((bot) => !bot.isChief)!
-    const taskIds: string[] = []
-    for (let index = 0; index < TASK_COUNT; index += 1) {
-      const taskId = `task-preview-${index.toString().padStart(2, '0')}`
-      taskIds.push(taskId)
-      repo.createTask({
-        id: taskId,
+    const sessionIds: string[] = []
+    for (let index = 0; index < SESSION_COUNT; index += 1) {
+      const sessionId = `session-preview-${index.toString().padStart(2, '0')}`
+      sessionIds.push(sessionId)
+      repo.createSession({
+        id: sessionId,
         organizationId: organization.id,
-        parentTaskId: null,
-        dispatcherKind: 'bot',
-        dispatcherBotId: chief.id,
-        dispatcherName: chief.name,
-        executorBotId: member.id,
-        executorName: member.name,
+        chiefBotId: chief.id,
+        chiefName: chief.name,
+        memberBotId: member.id,
+        memberName: member.name,
         title: `预览会话 ${index}`,
         instructions: '',
-        conversationId: `task:${taskId}`
+        conversationId: `session:${sessionId}`
       })
-      repo.upsertTaskMessage(taskId, {
-        id: `user-${taskId}`,
+      repo.upsertSessionMessage(sessionId, {
+        id: `user-${sessionId}`,
         role: 'user',
         text: `第 ${index} 条会话的提问`,
         status: 'complete',
         createdAt: new Date(2026, 0, 1, 0, index).toISOString()
       })
-      repo.upsertTaskMessage(taskId, {
-        id: `assistant-${taskId}`,
+      repo.upsertSessionMessage(sessionId, {
+        id: `assistant-${sessionId}`,
         role: 'assistant',
         text: `第 ${index} 条会话的回复摘要`,
         status: 'complete',
         createdAt: new Date(2026, 0, 1, 0, index, 30).toISOString()
       })
     }
-    return { organizationId: organization.id, taskIds }
+    // 全局工作目录来自通用设置：指向隔离目录，runtime 不得碰用户主目录。
+    writeWorkingDirectory(repo, WORKING_DIR)
+    return { organizationId: organization.id, sessionIds }
   } finally {
     await repo.close()
   }
@@ -205,7 +220,7 @@ async function buildRuntimeBundle(): Promise<void> {
 async function startRuntime(): Promise<void> {
   port = new FakePort()
   ;(process as unknown as { parentPort: FakePort }).parentPort = port
-  process.env.RAYA_WORKSPACE_DIR = join(WORK_DIR, 'workspaces')
+  process.env.RAYA_DATA_DIR = DATA_DIR
   process.env.RAYA_DB_PATH = DB_PATH
   process.env.RAYA_RUNTIME = '1'
   // 只加载模块里的消息循环：bootstrap 会自己完成 SQLite 打开与握手。
@@ -236,7 +251,7 @@ async function main(): Promise<void> {
 }
 
 async function run(): Promise<void> {
-  const { organizationId, taskIds } = await prepareDatabase()
+  const { organizationId, sessionIds } = await prepareDatabase()
   await buildRuntimeBundle()
   await startRuntime()
 
@@ -252,11 +267,12 @@ async function run(): Promise<void> {
   // ---------------------------------------------------------------- NEW-1 / NP-1
   const base = await snapshot()
   const before = String(base.activeConversationId)
-  const taskConversations = taskIds.map((taskId) => `task:${taskId}`)
+  const sessionConversations = sessionIds.map((sessionId) => `session:${sessionId}`)
 
+  // 侧栏读成员会话：只能只读查看，走 session-get-conversation（chat-get-state 会拒绝成员会话）。
   let mark = port.sent.length
-  for (const conversationId of taskConversations) {
-    await call({ type: 'chat-get-state', conversationId })
+  for (const sessionId of sessionIds) {
+    await call({ type: 'session-get-conversation', organizationId, sessionId })
   }
   const snapshotsAfterReads = port.countSince(mark, 'org-snapshot')
   const afterReads = await snapshot()
@@ -268,8 +284,9 @@ async function run(): Promise<void> {
   )
 
   // 二次读取（相当于又一次侧栏轮询）也不得改变。
-  for (const conversationId of taskConversations) {
-    await call({ type: 'chat-get-state', conversationId })
+  await call({ type: 'chat-get-previews', conversationIds: sessionConversations })
+  for (const sessionId of sessionIds) {
+    await call({ type: 'session-get-conversation', organizationId, sessionId })
   }
   const afterSecondReads = await snapshot()
   record(
@@ -295,8 +312,9 @@ async function run(): Promise<void> {
     { active: String(afterActivate.activeConversationId), expected: explicit }
   )
 
-  for (const conversationId of taskConversations) {
-    await call({ type: 'chat-get-state', conversationId })
+  await call({ type: 'chat-get-previews', conversationIds: sessionConversations })
+  for (const sessionId of sessionIds) {
+    await call({ type: 'session-get-conversation', organizationId, sessionId })
   }
   const afterReadsPostNav = await snapshot()
   record(
@@ -311,7 +329,7 @@ async function run(): Promise<void> {
   let previewAck: RuntimeMessage | null = null
   let previewFailure = ''
   try {
-    previewAck = await call({ type: 'chat-get-previews', conversationIds: taskConversations }, 5_000)
+    previewAck = await call({ type: 'chat-get-previews', conversationIds: sessionConversations }, 5_000)
   } catch (error) {
     previewFailure = error instanceof Error ? error.message : String(error)
   }
@@ -321,16 +339,16 @@ async function run(): Promise<void> {
     .filter((message) => message.type === 'chat-previews-ack').length
   const previews = (previewAck?.previews ?? []) as { conversationId: string; text: string; at: string | null }[]
   const expectedText = `第 19 条会话的回复摘要`
-  const lastPreview = previews.find((item) => item.conversationId === `task:${taskIds[19]}`)
+  const lastPreview = previews.find((item) => item.conversationId === `session:${sessionIds[19]}`)
   record(
     'previews-are-batched-in-one-ipc',
-    previews.length === TASK_COUNT &&
+    previews.length === SESSION_COUNT &&
       previewIpcCount === 1 &&
       previewMs < 1_000 &&
       (lastPreview?.text ?? '') === expectedText,
     previewFailure
       ? `失败：${previewFailure}`
-      : `返回 ${previews.length}/${TASK_COUNT} 条 · IPC ${previewIpcCount} 次 · ${previewMs} ms · 末条="${lastPreview?.text ?? ''}"`,
+      : `返回 ${previews.length}/${SESSION_COUNT} 条 · IPC ${previewIpcCount} 次 · ${previewMs} ms · 末条="${lastPreview?.text ?? ''}"`,
     { previews: previews.length, ipc: previewIpcCount, ms: previewMs, lastText: lastPreview?.text ?? null }
   )
   record(
@@ -340,9 +358,9 @@ async function run(): Promise<void> {
   )
 
   // ---------------------------------------------------------------- NEW-2b 导航延迟
-  // 先热一遍：把每条会话的会话服务建好，避免把「首次创建」算进风暴里。
-  for (const conversationId of taskConversations) {
-    await call({ type: 'chat-get-state', conversationId })
+  // 先热一遍：把每条成员会话读通一次，避免把「首次读取」算进风暴里。
+  for (const sessionId of sessionIds) {
+    await call({ type: 'session-get-conversation', organizationId, sessionId })
   }
   const organizationIds = (await snapshot()).organizations.filter((org) => !org.isSystem).map((org) => org.id)
 
@@ -351,13 +369,13 @@ async function run(): Promise<void> {
     durationMs: 2_000,
     tickMs: 33,
     fire: async () => {
-      // 旧渲染层行为：每个 tick 为每条会话并发读一次完整状态，
-      // 而每次读取都会广播一条会话状态，侧栏又据此再拉一整批（就是线上 817 次超时的自激回路）。
-      await readAllStates(taskConversations)
-      const refetches = Math.min(pendingStateEvents, LEGACY_REFETCH_LIMIT)
-      pendingStateEvents = 0
+      // 旧渲染层行为：每个 tick 为每条会话并发读一次完整内容，
+      // 而每次读取都会回一条结果，侧栏又据此再拉一整批（就是线上 817 次超时的自激回路）。
+      await readAllSessions(organizationId, sessionIds)
+      const refetches = Math.min(pendingReadAcks, LEGACY_REFETCH_LIMIT)
+      pendingReadAcks = 0
       for (let index = 0; index < refetches; index += 1) {
-        await readAllStates(taskConversations)
+        await readAllSessions(organizationId, sessionIds)
       }
     },
     organizationIds
@@ -371,9 +389,9 @@ async function run(): Promise<void> {
       // 新渲染层行为：一个 tick 一次批量预览；若运行时还没有该 IPC（旧码）则退化为逐条读。
       try {
         previewRequestsSent += 1
-        await call({ type: 'chat-get-previews', conversationIds: taskConversations }, 3_000)
+        await call({ type: 'chat-get-previews', conversationIds: sessionConversations }, 3_000)
       } catch {
-        await readAllStates(taskConversations)
+        await readAllSessions(organizationId, sessionIds)
       }
     },
     organizationIds
@@ -439,7 +457,7 @@ async function run(): Promise<void> {
         gitHead: process.env.RAYA_VERIFY_HEAD ?? null,
         checks,
         evidence,
-        isolation: { databasePath: DB_PATH, workspace: join(WORK_DIR, 'workspaces') }
+        isolation: { databasePath: DB_PATH, dataDir: DATA_DIR, workingDirectory: WORKING_DIR }
       },
       null,
       2

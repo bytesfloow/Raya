@@ -3,7 +3,7 @@ import { safeStorage, utilityProcess, type UtilityProcess } from 'electron'
 import type {
   RuntimeHealth
 } from '../shared/ipc'
-import type { ChatEvent, ChatSessionPreview, ChatSessionState, ChatToolCall, TaskConversationView } from '../shared/chat'
+import type { ChatEvent, ChatSessionPreview, ChatSessionState, ChatToolCall, SessionConversationView } from '../shared/chat'
 import {
   applyMessageChunk,
   applyMessagePart,
@@ -18,12 +18,6 @@ import type {
   OrganizationSnapshot,
   SystemAction
 } from '../shared/organization'
-import type {
-  ListWorkspaceInput,
-  ReadWorkspaceFileInput,
-  WorkspaceFileResult,
-  WorkspaceListResult
-} from '../shared/workspace'
 import type {
   ModelBlockInfo,
   ModelCatalogView,
@@ -69,7 +63,7 @@ import {
   type RuntimeToMainMessage,
   type SettingsAckMessage,
   type SkillsAckMessage,
-  type TaskAckMessage,
+  type SessionAckMessage,
   type ToolsAckMessage,
   type VaultAckMessage,
   type ProviderKeyAckMessage
@@ -144,7 +138,7 @@ export class RuntimeSupervisor {
 
   constructor(
     private readonly runtimeEntryPath: string,
-    private readonly workspaceDir: string,
+    private readonly dataDir: string,
     private readonly databasePath: string,
     private readonly skillsDir: string,
     private readonly builtinSkillsDir: string,
@@ -192,7 +186,7 @@ export class RuntimeSupervisor {
       env: {
         ...process.env,
         RAYA_RUNTIME: '1',
-        RAYA_WORKSPACE_DIR: this.workspaceDir,
+        RAYA_DATA_DIR: this.dataDir,
         RAYA_DB_PATH: this.databasePath,
         RAYA_SKILLS_DIR: this.skillsDir,
         RAYA_BUILTIN_SKILLS_DIR: this.builtinSkillsDir,
@@ -463,6 +457,16 @@ export class RuntimeSupervisor {
     return { ...ack.general }
   }
 
+  async setWorkingDirectory(path: string): Promise<GeneralSettingsView> {
+    const ack = await this.request<SettingsAckMessage>(
+      { type: 'settings-set-working-directory', requestId: randomUUID(), path },
+      '保存工作目录',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok || !ack.general) throw new Error(ack.error ?? '保存工作目录失败。')
+    return { ...ack.general }
+  }
+
   async getDebugSnapshot(conversationId: string): Promise<ChatDebugSnapshot | null> {
     const ack = await this.request<ChatAckMessage>(
       { type: 'chat-get-debug-snapshot', requestId: randomUUID(), conversationId },
@@ -620,51 +624,42 @@ export class RuntimeSupervisor {
   }
 
   async getArchive(archiveId: string): Promise<ArchiveDetail> {
-    const ack = await this.request<TaskAckMessage>(
-      { type: 'task-get-archive', requestId: randomUUID(), archiveId },
+    const ack = await this.request<SessionAckMessage>(
+      { type: 'session-get-archive', requestId: randomUUID(), archiveId },
       '读取归档正文',
-      8_000
+      ARCHIVE_REQUEST_TIMEOUT_MS
     )
     if (!ack.ok || !ack.detail) throw new Error(ack.error ?? '读取归档正文失败。')
     return { ...ack.detail }
   }
 
-  async listWorkspace(input: ListWorkspaceInput): Promise<WorkspaceListResult> {
-    const ack = await this.request<TaskAckMessage>(
-      { type: 'task-list-workspace', requestId: randomUUID(), input },
-      '列出任务工作区',
-      8_000
-    )
-    if (!ack.ok || !ack.workspaceList) throw new Error(ack.error ?? '列出任务工作区失败。')
-    return { ...ack.workspaceList, entries: [...ack.workspaceList.entries] }
-  }
-
-  async readWorkspaceFile(input: ReadWorkspaceFileInput): Promise<WorkspaceFileResult> {
-    const ack = await this.request<TaskAckMessage>(
-      { type: 'task-read-workspace-file', requestId: randomUUID(), input },
-      '读取任务工作区文件',
-      8_000
-    )
-    if (!ack.ok || !ack.workspaceFile) throw new Error(ack.error ?? '读取任务工作区文件失败。')
-    return { ...ack.workspaceFile }
-  }
-
-  async getTaskConversation(
+  /** 只读读取一条成员会话（幕僚长与成员的对话），供界面弹窗展示。 */
+  async getSessionConversation(
     organizationId: string,
-    taskId: string
-  ): Promise<TaskConversationView> {
-    const ack = await this.request<TaskAckMessage>(
-      { type: 'task-get-conversation', requestId: randomUUID(), organizationId, taskId },
-      '读取任务会话',
-      8_000
+    sessionId: string
+  ): Promise<SessionConversationView> {
+    const ack = await this.request<SessionAckMessage>(
+      { type: 'session-get-conversation', requestId: randomUUID(), organizationId, sessionId },
+      '读取成员会话',
+      ARCHIVE_REQUEST_TIMEOUT_MS
     )
-    if (!ack.ok || !ack.taskConversation) {
-      throw new Error(ack.error ?? '读取任务会话失败。')
+    if (!ack.ok || !ack.sessionConversation) {
+      throw new Error(ack.error ?? '读取成员会话失败。')
     }
     return {
-      ...ack.taskConversation,
-      messages: ack.taskConversation.messages.map((message) => ({ ...message }))
+      ...ack.sessionConversation,
+      messages: ack.sessionConversation.messages.map((message) => ({ ...message }))
     }
+  }
+
+  /** 用户在界面上手动关闭会话；关闭即归档。 */
+  async closeSession(organizationId: string, sessionId: string): Promise<void> {
+    const ack = await this.request<SessionAckMessage>(
+      { type: 'session-close', requestId: randomUUID(), organizationId, sessionId },
+      '关闭会话',
+      CHAT_NEW_TIMEOUT_MS
+    )
+    if (!ack.ok) throw new Error(ack.error ?? '关闭会话失败。')
   }
 
   /** Raya 退出时先请求 runtime 释放会话和 SQLite，再终止进程。 */
@@ -1055,7 +1050,7 @@ export class RuntimeSupervisor {
       case 'org-ack':
         this.resolveRequest(message.requestId, message)
         return
-      case 'task-ack':
+      case 'session-ack':
         this.resolveRequest(message.requestId, message)
         return
       case 'settings-ack':
@@ -1464,8 +1459,8 @@ function cloneSnapshot(snapshot: OrganizationSnapshot): OrganizationSnapshot {
       bots: organization.bots.map((bot) => ({ ...bot }))
     })),
     unassignedBots: snapshot.unassignedBots.map((bot) => ({ ...bot })),
-    tasks: snapshot.tasks.map((task) => ({ ...task })),
-    taskEvents: snapshot.taskEvents.map((event) => ({ ...event })),
+    sessions: snapshot.sessions.map((session) => ({ ...session })),
+    sessionEvents: snapshot.sessionEvents.map((event) => ({ ...event })),
     archives: snapshot.archives.map((archive) => ({ ...archive })),
     storage: { ...snapshot.storage }
   }

@@ -8,12 +8,12 @@ import type {
   BotRecord,
   OrganizationSnapshot,
   OrganizationView,
-  TaskView
+  SessionView
 } from '@shared/organization'
 
 /**
  * 用户只与每个团队的 Chief 对话。
- * 「任务」不再是一个可进入的会话视图，只作为只读弹窗的数据。
+ * 「成员会话」不再是一个可进入的会话视图，只作为只读弹窗的数据。
  */
 export type ActiveView =
   | { kind: 'main' }
@@ -37,7 +37,7 @@ export interface ChatSubject {
   chiefBotId: string | null
 }
 
-/** 业务团队：系统团队不是可切换、可派发的工作团队，不进入团队列表与选择器。 */
+/** 业务团队：系统团队不是可切换、可开会话的工作团队，不进入团队列表与选择器。 */
 export function businessOrganizations(snapshot: OrganizationSnapshot | null): OrganizationView[] {
   return (snapshot?.organizations ?? []).filter((org) => !org.isSystem)
 }
@@ -53,7 +53,7 @@ export function fallbackView(snapshot: OrganizationSnapshot | null): FallbackVie
 
 /**
  * 重启恢复：快照里的 activeConversationId 只在服务端校验过，界面仍要复核一次。
- * 只接受业务团队的 Chief 会话；任务会话不再恢复。
+ * 只接受业务团队的 Chief 会话；成员会话不再恢复。
  */
 export function restoredView(snapshot: OrganizationSnapshot | null): ActiveView | null {
   const conversationId = snapshot?.activeConversationId ?? null
@@ -129,10 +129,14 @@ export function chatSubject(
   }
 }
 
-export function visibleTasks(
+/** 某个团队下的全部成员会话；界面按更新时间倒序展示。 */
+export function visibleSessions(
   snapshot: OrganizationSnapshot | null,
   organization: OrganizationView | null
-): TaskView[] {
+): SessionView[] {
   if (!snapshot || !organization) return []
-  return snapshot.tasks.filter((task) => task.organizationId === organization.id)
+  return snapshot.sessions
+    .filter((session) => session.organizationId === organization.id)
+    .slice()
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }

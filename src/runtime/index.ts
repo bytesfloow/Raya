@@ -13,6 +13,7 @@
  * `pi --mode rpc` 只需要替换 backend，不影响 IPC 协议。
  */
 import { mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { MessagePortMain } from 'electron'
 import type { ChatEvent, ChatSessionState } from '../shared/chat'
@@ -31,8 +32,8 @@ import {
   type RuntimeClosedMessage,
   type RuntimeReadyMessage,
   type SettingsAckMessage,
+  type SessionAckMessage,
   type SkillsAckMessage,
-  type TaskAckMessage,
   type ToolsAckMessage,
   type ProviderKeyAckMessage
 } from '../shared/runtime-protocol'
@@ -46,9 +47,13 @@ import {
   type SystemAction
 } from './organization/actions'
 import { startAcceptFixtures } from './accept-fixtures'
-import { createTaskStoreService, type TaskStoreService } from './tasks/store'
+import { createSessionStoreService, type SessionStoreService } from './sessions/store'
 import { ModelSettingsService } from './settings/model-settings'
-import { readGeneralSettings, writeDebugMode } from './settings/general-settings'
+import {
+  readGeneralSettings,
+  writeDebugMode,
+  writeWorkingDirectory
+} from './settings/general-settings'
 import { VaultRequestBroker } from './vault/request-broker'
 import { ProviderKeyRequestBroker } from './provider-keys/request-broker'
 import { ToolAuthorizationService } from './tools/authorization'
@@ -57,7 +62,7 @@ import {
   resolveActiveConversation
 } from './navigation/active-conversation'
 
-const runtimeVersion = '0.4.0-dispatch'
+const runtimeVersion = '0.4.0-sessions'
 const startedAt = Date.now()
 
 type UtilityProcessScope = NodeJS.Process & { parentPort?: MessagePortMain }
@@ -81,11 +86,18 @@ runtimePort.on('message', (event) => {
   void handleMessage(message)
 })
 
-const workspaceRoot = resolve(process.env.RAYA_WORKSPACE_DIR ?? process.cwd())
-const databasePath = resolve(
-  process.env.RAYA_DB_PATH ?? join(workspaceRoot, 'raya.db')
-)
-const skillsRoot = resolve(process.env.RAYA_SKILLS_DIR ?? join(workspaceRoot, 'skills'))
+/**
+ * 应用数据目录：数据库、会话文件与归档都放这里。
+ * Windows 下默认 %APPDATA%\Raya，可用 RAYA_DATA_DIR 覆盖。
+ */
+function defaultDataDir(): string {
+  const appData = process.env.APPDATA?.trim()
+  return appData ? join(appData, 'Raya') : join(homedir(), '.raya')
+}
+
+const dataDir = resolve(process.env.RAYA_DATA_DIR ?? defaultDataDir())
+const databasePath = resolve(process.env.RAYA_DB_PATH ?? join(dataDir, 'raya.db'))
+const skillsRoot = resolve(process.env.RAYA_SKILLS_DIR ?? join(dataDir, 'skills'))
 const builtinSkillsRoot = resolve(
   process.env.RAYA_BUILTIN_SKILLS_DIR ?? join(process.cwd(), 'skills', 'builtin')
 )
@@ -93,7 +105,9 @@ const builtinSkillsRoot = resolve(
 let repo: OrganizationRepository | null = null
 let actions: SystemActionService | null = null
 let manager: ConversationManager | null = null
-let taskStore: TaskStoreService | null = null
+let sessionStore: SessionStoreService | null = null
+/** 全局工作目录：来自通用设置，文件工具与 shell 都以它为基准。 */
+let workingDirectory = join(homedir(), 'Raya')
 let modelSettings: ModelSettingsService | null = null
 let skillService: SkillService | null = null
 let vaultBroker: VaultRequestBroker | null = null
@@ -113,28 +127,14 @@ function post(message: unknown): void {
   }
 }
 
-function visibleTaskEvents(): import('../shared/organization').TaskEventView[] {
-  if (!taskStore || !repo) return []
-  return taskStore.listTaskEvents().filter((event) => {
-    const task = taskStore?.getTask(event.taskId)
-    if (!task) return false
-    // 用户不再有直达任务；只把 Chief 派发的任务事件折进 Chief 窗口，
-    // bot 与 bot 之间的任务事件只留在内部，不通过 snapshot 暴露给界面。
-    if (task.dispatcherKind === 'user') return false
-    const organization = repo?.getOrganization(task.organizationId)
-    const chief = organization?.bots.find((bot) => bot.isChief)
-    return Boolean(chief && task.dispatcherBotId === chief.id)
-  })
-}
-
 function buildSnapshot(): OrganizationSnapshot {
   const activeRepo = requireRepo()
   const base = activeRepo.getSnapshotBase()
   return {
     ...base,
-    tasks: taskStore?.listTaskViews() ?? [],
-    taskEvents: visibleTaskEvents(),
-    archives: taskStore?.listArchiveViews() ?? [],
+    sessions: sessionStore?.listSessionViews() ?? [],
+    sessionEvents: sessionStore?.listSessionEvents() ?? [],
+    archives: sessionStore?.listArchiveViews() ?? [],
     activeConversationId: resolveActiveConversation(activeRepo),
     storage: {
       driver: 'node:sqlite',
@@ -157,10 +157,10 @@ function emitSnapshot(): void {
 }
 
 function postChatEvent(event: ChatEvent): void {
-  // 执行者的任务会话只通过 task-get-conversation 只读读取，不向界面广播、也不让主进程缓存。
+  // 成员会话只通过 session-get-conversation 只读读取，不向界面广播、也不让主进程缓存。
   const conversationId =
     event.type === 'state' ? event.state.conversationId : event.conversationId
-  if (conversationId.startsWith('task:')) return
+  if (conversationId.startsWith('session:')) return
 
   if (event.type === 'state') {
     const message: ChatStateMessage = { type: 'chat-state', state: event.state }
@@ -260,12 +260,12 @@ function postOrgAck(
   post(message)
 }
 
-function postTaskAck(
+function postSessionAck(
   requestId: string,
   ok: boolean,
-  payload: Omit<TaskAckMessage, 'type' | 'requestId' | 'ok'> = {}
+  payload: Omit<SessionAckMessage, 'type' | 'requestId' | 'ok'> = {}
 ): void {
-  const message: TaskAckMessage = { type: 'task-ack', requestId, ok, ...payload }
+  const message: SessionAckMessage = { type: 'session-ack', requestId, ok, ...payload }
   post(message)
 }
 
@@ -320,7 +320,7 @@ async function bootstrap(): Promise<void> {
   }
 
   console.log(
-    `[raya:runtime] boot pid=${process.pid} version=${runtimeVersion} storage=${storageStatus} db=${databasePath} workspace=${workspaceRoot}`
+    `[raya:runtime] boot pid=${process.pid} version=${runtimeVersion} storage=${storageStatus} db=${databasePath} data=${dataDir}`
   )
 
   // 握手与消息循环不依赖数据库：存储坏了也要能回答请求，界面才能显示错误。
@@ -358,8 +358,13 @@ function explicitMemoryMode(): boolean {
 }
 
 async function initServices(activeRepo: OrganizationRepository): Promise<void> {
-  await mkdir(workspaceRoot, { recursive: true }).catch((error: unknown) => {
-    console.error(`[raya:runtime] 创建工作目录失败 path=${workspaceRoot}`, error)
+  // 全局工作目录来自通用设置；先把它建好，文件工具与 shell 才能直接用。
+  workingDirectory = readGeneralSettings(activeRepo).workingDirectory
+  await mkdir(workingDirectory, { recursive: true }).catch((error: unknown) => {
+    console.error(`[raya:runtime] 创建工作目录失败 path=${workingDirectory}`, error)
+  })
+  await mkdir(dataDir, { recursive: true }).catch((error: unknown) => {
+    console.error(`[raya:runtime] 创建数据目录失败 path=${dataDir}`, error)
   })
 
   const settings = await ModelSettingsService.create(activeRepo, databasePath)
@@ -384,20 +389,18 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
     (action: SystemAction, applied: AppliedAction) =>
       manager?.handleActionApplied(action, applied),
     modelSettings,
-    // 删除团队时要真正清掉磁盘上的工作区目录；成员工具 / 技能也走同一条路径。
+    // 删除团队时要真正清掉磁盘上的归档目录与会话文件；成员工具 / 技能也走同一条路径。
     {
-      workspaceRoot,
+      dataDir,
       toolAuthorization,
       skills: skillService ?? undefined
     }
   )
-  taskStore = createTaskStoreService({
+  sessionStore = createSessionStoreService({
     repo: activeRepo,
-    workspaceRoot,
+    dataDir,
     onChanged: () => emitSnapshot()
   })
-  // 用户只能与团队 Chief 对话：清掉旧版本遗留的用户–成员直达会话。
-  taskStore.purgeUserDirectTasks()
 
   // 保险库 / 供应商密钥卡片 broker 直接给原生工具使用，不再经过 CLI RPC。
   const broker = new VaultRequestBroker(activeRepo)
@@ -408,9 +411,10 @@ async function initServices(activeRepo: OrganizationRepository): Promise<void> {
   manager = new ConversationManager({
     repo: activeRepo,
     actions,
-    tasks: taskStore,
+    sessions: sessionStore,
     backend: new SdkSessionBackend(),
-    workspaceRoot,
+    dataDir,
+    workingDirectory,
     vaultRequests: broker,
     providerKeys: keyBroker,
     emitChat: postChatEvent,
@@ -586,58 +590,42 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
       return
     }
 
-    case 'task-get-archive': {
+    case 'session-get-archive': {
       try {
         const detail = await requireManager().readArchive(message.archiveId)
-        postTaskAck(message.requestId, true, { detail })
+        postSessionAck(message.requestId, true, { detail })
       } catch (error) {
-        console.error('[raya:tasks] read archive failed', error)
-        postTaskAck(message.requestId, false, { error: errorText(error) })
+        console.error('[raya:sessions] read archive failed', error)
+        postSessionAck(message.requestId, false, { error: errorText(error) })
       }
       return
     }
 
-    case 'task-list-workspace': {
+    case 'session-get-conversation': {
       try {
-        const workspaceList = await requireManager().listChiefWorkspace(
-          message.input.organizationId,
-          message.input.taskId,
-          message.input.path
-        )
-        postTaskAck(message.requestId, true, { workspaceList })
-      } catch (error) {
-        console.error('[raya:tasks] list workspace failed', error)
-        postTaskAck(message.requestId, false, { error: errorText(error) })
-      }
-      return
-    }
-
-    case 'task-read-workspace-file': {
-      try {
-        const workspaceFile = await requireManager().readChiefWorkspace(
-          message.input.organizationId,
-          message.input.taskId,
-          message.input.path,
-          { offset: message.input.offset, limit: message.input.limit }
-        )
-        postTaskAck(message.requestId, true, { workspaceFile })
-      } catch (error) {
-        console.error('[raya:tasks] read workspace file failed', error)
-        postTaskAck(message.requestId, false, { error: errorText(error) })
-      }
-      return
-    }
-
-    case 'task-get-conversation': {
-      try {
-        const conversation = await requireManager().getChiefTaskConversation(
+        const sessionConversation = await requireManager().getSessionConversation(
           message.organizationId,
-          message.taskId
+          message.sessionId
         )
-        postTaskAck(message.requestId, true, { taskConversation: conversation })
+        postSessionAck(message.requestId, true, { sessionConversation })
       } catch (error) {
-        console.error('[raya:tasks] read chief task conversation failed', error)
-        postTaskAck(message.requestId, false, { error: errorText(error) })
+        console.error('[raya:sessions] read session conversation failed', error)
+        postSessionAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'session-close': {
+      try {
+        await requireManager().closeSessionByUser(message.organizationId, message.sessionId)
+        const sessionConversation = await requireManager().getSessionConversation(
+          message.organizationId,
+          message.sessionId
+        )
+        postSessionAck(message.requestId, true, { sessionConversation })
+      } catch (error) {
+        console.error('[raya:sessions] close session failed', error)
+        postSessionAck(message.requestId, false, { error: errorText(error) })
       }
       return
     }
@@ -674,6 +662,23 @@ async function handleMessage(message: MainToRuntimeMessage): Promise<void> {
         postSettingsAck(message.requestId, true, { general })
       } catch (error) {
         console.error('[raya:settings] set debug mode failed', error)
+        postSettingsAck(message.requestId, false, { error: errorText(error) })
+      }
+      return
+    }
+
+    case 'settings-set-working-directory': {
+      try {
+        const target = (message.path ?? '').trim()
+        if (!target) throw new Error('工作目录不能为空。')
+        const resolvedPath = resolve(target)
+        // 目录要先建好：文件工具与 shell 立刻就会以它为基准。
+        await mkdir(resolvedPath, { recursive: true })
+        const general = writeWorkingDirectory(requireRepo(), resolvedPath)
+        await requireManager().setWorkingDirectory(general.workingDirectory)
+        postSettingsAck(message.requestId, true, { general })
+      } catch (error) {
+        console.error('[raya:settings] set working directory failed', error)
         postSettingsAck(message.requestId, false, { error: errorText(error) })
       }
       return

@@ -1,4 +1,4 @@
-import type { TaskStatus } from './organization'
+import type { SessionStatus } from './organization'
 
 /**
  * 对话会话的共享类型。
@@ -10,11 +10,11 @@ import type { TaskStatus } from './organization'
  * 会话类型：
  * - `main`：系统级 Main bot，负责管理团队与 bot；
  * - `chief:<organizationId>`：某个团队的 Chief，用户日常工作的入口；
- * - `task:<taskId>`：派发者与执行者的一对一任务会话。只有用户自己派发的任务
- *   才会在界面上打开；由 bot 开启的任务会话由 runtime 内部驱动。
+ * - `session:<sessionId>`：幕僚长与成员的一对一会话，由幕僚长开启、关闭，
+ *   用户只能在界面上只读查看。
  */
 
-export type ChatKind = 'main' | 'chief' | 'task'
+export type ChatKind = 'main' | 'chief' | 'session'
 
 export type ChatPhase =
   | 'idle'
@@ -49,8 +49,7 @@ export type ChatToolStatus = 'running' | 'ok' | 'error'
  * 一次工具调用在界面上的最小描述。
  *
  * 只承载「看得懂过程」需要的信息：动作名、参数摘要、结果文本（都已在 runtime
- * 脱敏并限长）。用户会话（系统管家 / Chief）随消息落库，重启后仍能看到；
- * 任务会话不落库。
+ * 脱敏并限长）。系统管家、幕僚长与成员会话都随消息落库，重启后仍能看到。
  */
 export interface ChatToolCall {
   /** PI 的 toolCallId；同一条消息里按它幂等 upsert。 */
@@ -356,25 +355,25 @@ export function applyMessageTool(
 }
 
 /**
- * 任务进展系统消息的轻量标记。
+ * 会话进展系统消息的轻量标记。
  *
  * 不改动消息表结构：标记作为前缀写在 system 消息的 text 里，界面渲染前剥离。
- * 有了 eventId，历史派发 / 汇报事件与新插入的系统消息可以精确去重。
+ * 有了 eventId，历史会话事件与新插入的系统消息可以精确去重。
  */
-const TASK_NOTICE_PREFIX = '\u0001raya-task:'
+const SESSION_NOTICE_PREFIX = '\u0001raya-session:'
 const SYSTEM_NOTICE_PREFIX = '\u0001raya-system:'
 const NOTICE_END = '\u0001'
 
-export interface TaskNoticeRef {
-  taskId: string
+export interface SessionNoticeRef {
+  sessionId: string
   eventId: string | null
 }
 
-export interface TaskConversationView extends ChatSessionState {
+export interface SessionConversationView extends ChatSessionState {
   /** 任务标题，供只读会话弹窗使用。 */
-  taskTitle: string
-  /** 派发者展示名（Chief 派发时为 Chief 名称）。 */
-  dispatcherName: string
+  sessionTitle: string
+  /** 开启会话的幕僚长展示名。 */
+  chiefName: string
 }
 
 /** 成员 / 团队管理成功后的居中系统通知标记，不参与任务事件去重。 */
@@ -388,25 +387,23 @@ export function parseSystemNotice(text: string): string | null {
   return text.slice(SYSTEM_NOTICE_PREFIX.length, -NOTICE_END.length)
 }
 
-export function encodeTaskNotice(label: string, taskId: string, eventId: string | null): string {
-  return `${TASK_NOTICE_PREFIX}${taskId}|${eventId ?? ''}${NOTICE_END}${label}`
+export function encodeSessionNotice(
+  label: string,
+  sessionId: string,
+  eventId: string | null
+): string {
+  return `${SESSION_NOTICE_PREFIX}${sessionId}|${eventId ?? ''}${NOTICE_END}${label}`
 }
 
-export function parseTaskNotice(text: string): (TaskNoticeRef & { label: string }) | null {
-  if (!text.startsWith(TASK_NOTICE_PREFIX)) return null
-  const end = text.indexOf(NOTICE_END, TASK_NOTICE_PREFIX.length)
+export function parseSessionNotice(text: string): (SessionNoticeRef & { label: string }) | null {
+  if (!text.startsWith(SESSION_NOTICE_PREFIX)) return null
+  const end = text.indexOf(NOTICE_END, SESSION_NOTICE_PREFIX.length)
   if (end === -1) return null
-  const [taskId, eventId] = text
-    .slice(TASK_NOTICE_PREFIX.length, end)
+  const [sessionId, eventId] = text
+    .slice(SESSION_NOTICE_PREFIX.length, end)
     .split('|')
-  if (!taskId) return null
-  return { taskId, eventId: eventId || null, label: text.slice(end + NOTICE_END.length) }
-}
-
-/** 旧版派发 / 汇报回执里带有 taskId，历史记录由事件行统一渲染成新样式。 */
-export function legacyTaskNoticeTaskId(text: string): string | null {
-  if (!/已派发任务给|已把新任务追加|【任务汇报】/.test(text)) return null
-  return text.match(/taskId=([^\s（）)]+)/)?.[1] ?? null
+  if (!sessionId) return null
+  return { sessionId, eventId: eventId || null, label: text.slice(end + NOTICE_END.length) }
 }
 
 export interface ChatSessionState {
@@ -417,20 +414,18 @@ export interface ChatSessionState {
   subjectName: string
   /** 角色职位，例如「系统管理」「总指挥」。 */
   subjectTitle: string
-  /** Chief / task 会话所属团队；Main bot 为 null。 */
+  /** 幕僚长 / 成员会话所属团队；Main bot 为 null。 */
   organizationId: string | null
-  /** 任务会话对应的任务；非任务会话为 null。 */
-  taskId: string | null
-  /** 任务派发者的展示名；用户为「用户」。 */
-  dispatcherLabel: string | null
-  /** 任务派发者是否是用户；非任务会话为 null。 */
-  dispatcherIsUser: boolean | null
-  /** 任务当前状态；非任务会话为 null。 */
-  taskStatus: TaskStatus | null
-  /** 任务会话被禁止发送时的中文原因（例如已归档）。 */
+  /** 成员会话对应的会话记录；非成员会话为 null。 */
+  sessionId: string | null
+  /** 成员会话的任务标题；非成员会话为 null。 */
+  sessionTitle: string | null
+  /** 成员会话当前状态；非成员会话为 null。 */
+  sessionStatus: SessionStatus | null
+  /** 会话被禁止发送时的中文原因（例如已关闭）。 */
   readOnlyReason: string | null
   /** PI 会话 ID；会话尚未建立时为空。 */
-  sessionId: string | null
+  piSessionId: string | null
   phase: ChatPhase
   /** 面向界面的简体中文状态说明。 */
   statusText: string
@@ -516,17 +511,17 @@ export function organizationIdFromConversation(conversationId: string): string |
     : null
 }
 
-export function taskConversationId(taskId: string): string {
-  return `task:${taskId}`
+export function sessionConversationId(sessionId: string): string {
+  return `session:${sessionId}`
 }
 
-export function isTaskConversationId(conversationId: string): boolean {
-  return conversationId.startsWith('task:')
+export function isSessionConversationId(conversationId: string): boolean {
+  return conversationId.startsWith('session:')
 }
 
-export function taskIdFromConversation(conversationId: string): string | null {
-  return isTaskConversationId(conversationId)
-    ? conversationId.slice('task:'.length)
+export function sessionIdFromConversation(conversationId: string): string | null {
+  return isSessionConversationId(conversationId)
+    ? conversationId.slice('session:'.length)
     : null
 }
 
@@ -536,12 +531,11 @@ export const EMPTY_CHAT_STATE: ChatSessionState = {
   subjectName: '',
   subjectTitle: '',
   organizationId: null,
-  taskId: null,
-  dispatcherLabel: null,
-  dispatcherIsUser: null,
-  taskStatus: null,
-  readOnlyReason: null,
   sessionId: null,
+  sessionTitle: null,
+  sessionStatus: null,
+  readOnlyReason: null,
+  piSessionId: null,
   phase: 'idle',
   statusText: '会话尚未开始',
   messages: [],

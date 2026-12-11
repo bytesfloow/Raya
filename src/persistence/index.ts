@@ -8,7 +8,7 @@ import type { ChatMessage } from '../shared/chat'
 import type {
   ArchiveRecord, BotRecord, CopyMemberInput, CopyOrganizationInput, CreateBotInput,
   CreateOrganizationInput, DeleteBotInput, DeleteMemberInput, DeleteOrganizationInput,
-  MoveMemberInput, OrganizationView, TaskEventView, TaskRecord, UpdateBotInput,
+  MoveMemberInput, OrganizationView, SessionEventView, SessionRecord, UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
 import { DEFAULT_CURRENT_ORG_KEY, DRIVER, describeSqliteError, requireDb, transaction } from './db'
@@ -16,12 +16,12 @@ import * as appState from './app-state-store'
 import * as conversations from './conversation-store'
 import * as orgs from './organization-store'
 import * as skills from './skill-store'
-import * as tasks from './task-store'
+import * as sessions from './session-store'
 import * as tools from './tool-store'
 import type {
-  CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
-  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, ToolGrantRecord,
-  UpsertConversationInput
+  CreateArchiveRecordInput, CreateSessionEventInput, CreateSessionRecordInput,
+  OrganizationRepository, PersistenceOpenResult, SessionRecordPatch, SkillGrantRecord,
+  SnapshotBase, ToolGrantRecord, UpsertConversationInput
 } from './repository'
 import type { ConversationRecord } from './rows'
 import { initializeDatabase } from './schema'
@@ -30,9 +30,9 @@ export { SCHEMA_VERSION } from './schema'
 export { DRIVER } from './db'
 export { nowIso } from './db'
 export type {
-  CreateArchiveRecordInput, CreateTaskEventInput, CreateTaskRecordInput, OrganizationRepository,
-  PersistenceOpenResult, SkillGrantRecord, SnapshotBase, TaskRecordPatch, ToolGrantRecord,
-  UpsertConversationInput
+  CreateArchiveRecordInput, CreateSessionEventInput, CreateSessionRecordInput,
+  OrganizationRepository, PersistenceOpenResult, SessionRecordPatch, SkillGrantRecord,
+  SnapshotBase, ToolGrantRecord, UpsertConversationInput
 } from './repository'
 export type { ConversationRecord }
 
@@ -140,7 +140,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
   deleteBot(input: DeleteBotInput): void {
     orgs.deleteBotRecord(this.conn, input, (botId) =>
-      tasks.countUnarchivedTasksForBot(this.conn, botId)
+      sessions.countOpenSessionsForBot(this.conn, botId)
     )
     this.touchRevision()
   }
@@ -167,7 +167,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
   moveMember(input: MoveMemberInput): BotRecord {
     const db = this.conn
-    const bot = orgs.moveMemberRecord(db, input, (botId) => tasks.countUnarchivedTasksForBot(db, botId))
+    const bot = orgs.moveMemberRecord(db, input, (botId) => sessions.countOpenSessionsForBot(db, botId))
     this.touchRevision()
     return bot
   }
@@ -181,7 +181,7 @@ class SqliteOrganizationRepository implements OrganizationRepository {
 
   deleteMember(input: DeleteMemberInput): void {
     const db = this.conn
-    orgs.deleteMemberRecord(db, input, (botId) => tasks.countUnarchivedTasksForBot(db, botId))
+    orgs.deleteMemberRecord(db, input, (botId) => sessions.countOpenSessionsForBot(db, botId))
     this.touchRevision()
   }
 
@@ -200,49 +200,57 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     this.touchRevision()
   }
 
-  /* ------------------------- 任务 / 消息 / 归档 ------------------------- */
+  /* ------------------------- 成员会话 / 消息 / 归档 ------------------------- */
 
-  listTasks(): TaskRecord[] { return tasks.listTasks(this.conn) }
-  getTask(taskId: string): TaskRecord | null { return tasks.getTask(this.conn, taskId) }
-  getTaskByConversation(conversationId: string): TaskRecord | null {
-    return tasks.getTaskByConversation(this.conn, conversationId)
+  listSessions(): SessionRecord[] { return sessions.listSessions(this.conn) }
+  getSession(sessionId: string): SessionRecord | null {
+    return sessions.getSession(this.conn, sessionId)
   }
-  listTaskMessages(taskId: string): ChatMessage[] { return tasks.listTaskMessages(this.conn, taskId) }
-  lastTaskPreviewMessage(taskId: string): ChatMessage | null {
-    return tasks.lastTaskPreviewMessage(this.conn, taskId)
+  getSessionByConversation(conversationId: string): SessionRecord | null {
+    return sessions.getSessionByConversation(this.conn, conversationId)
   }
-  upsertTaskMessage(taskId: string, message: ChatMessage): void {
-    tasks.upsertTaskMessage(this.conn, taskId, message)
+  listSessionMessages(sessionId: string): ChatMessage[] {
+    return sessions.listSessionMessages(this.conn, sessionId)
   }
-  listTaskEvents(limit?: number): TaskEventView[] { return tasks.listTaskEvents(this.conn, limit) }
-  getArchive(archiveId: string): ArchiveRecord | null { return tasks.getArchive(this.conn, archiveId) }
-  listArchives(): ArchiveRecord[] { return tasks.listArchives(this.conn) }
+  lastSessionPreviewMessage(sessionId: string): ChatMessage | null {
+    return sessions.lastSessionPreviewMessage(this.conn, sessionId)
+  }
+  upsertSessionMessage(sessionId: string, message: ChatMessage): void {
+    sessions.upsertSessionMessage(this.conn, sessionId, message)
+  }
+  listSessionEvents(limit?: number): SessionEventView[] {
+    return sessions.listSessionEvents(this.conn, limit)
+  }
+  getArchive(archiveId: string): ArchiveRecord | null {
+    return sessions.getArchive(this.conn, archiveId)
+  }
+  listArchives(): ArchiveRecord[] { return sessions.listArchives(this.conn) }
 
-  createTask(input: CreateTaskRecordInput): TaskRecord {
-    const task = tasks.createTaskRecord(this.conn, input)
+  createSession(input: CreateSessionRecordInput): SessionRecord {
+    const session = sessions.createSessionRecord(this.conn, input)
     this.touchRevision()
-    return task
+    return session
   }
 
-  updateTask(taskId: string, patch: TaskRecordPatch): TaskRecord {
-    const { task, changed } = tasks.updateTaskRecord(this.conn, taskId, patch)
+  updateSession(sessionId: string, patch: SessionRecordPatch): SessionRecord {
+    const { session, changed } = sessions.updateSessionRecord(this.conn, sessionId, patch)
     if (changed) this.touchRevision()
-    return task
+    return session
   }
 
-  deleteTask(taskId: string): void {
-    tasks.deleteTaskRecord(this.conn, taskId)
+  deleteSession(sessionId: string): void {
+    sessions.deleteSessionRecord(this.conn, sessionId)
     this.touchRevision()
   }
 
-  addTaskEvent(input: CreateTaskEventInput): TaskEventView {
-    const event = tasks.addTaskEvent(this.conn, input)
+  addSessionEvent(input: CreateSessionEventInput): SessionEventView {
+    const event = sessions.addSessionEvent(this.conn, input)
     this.touchRevision()
     return event
   }
 
   createArchive(input: CreateArchiveRecordInput): ArchiveRecord {
-    const archive = tasks.createArchiveRecord(this.conn, input)
+    const archive = sessions.createArchiveRecord(this.conn, input)
     this.touchRevision()
     return archive
   }

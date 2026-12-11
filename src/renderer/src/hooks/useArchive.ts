@@ -27,7 +27,7 @@ export function useArchive(): ArchiveState {
     setArchiveLoading(archiveId)
     setArchiveError(null)
     try {
-      const detail = await window.raya.tasks.getArchive(archiveId)
+      const detail = await window.raya.sessions.getArchive(archiveId)
       setArchiveKicker(kicker)
       setArchiveDetail(detail)
     } catch (error) {

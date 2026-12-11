@@ -4,7 +4,6 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type { AppInfo } from '../shared/ipc'
 import type { SystemAction } from '../shared/organization'
-import type { ListWorkspaceInput, ReadWorkspaceFileInput } from '../shared/workspace'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { parseSkillId } from '../shared/skills'
 import { VAULT_FILE_NAME } from '../shared/vault'
@@ -32,7 +31,8 @@ app.setName('Raya')
 app.setAppUserModelId('com.raya.desktop')
 
 interface AppPaths {
-  workspaceDir: string
+  /** 应用数据目录：会话文件与归档放这里。 */
+  dataDir: string
   databasePath: string
   skillsDir: string
   builtinSkillsDir: string
@@ -60,7 +60,7 @@ function resolveAppPaths(): AppPaths {
       ? join(userDataDir, VAULT_FILE_NAME)
       : join(dirname(databasePath), VAULT_FILE_NAME)
   return {
-    workspaceDir: resolve(process.env.RAYA_WORKSPACE_DIR ?? join(userDataDir, 'workspaces')),
+    dataDir: resolve(process.env.RAYA_DATA_DIR ?? userDataDir),
     databasePath,
     skillsDir: resolve(process.env.RAYA_SKILLS_DIR ?? join(userDataDir, 'skills')),
     builtinSkillsDir: resolve(
@@ -222,36 +222,6 @@ function requireBoolean(value: unknown, name: string): boolean {
   return value
 }
 
-function optionalNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-function requireListWorkspaceInput(value: unknown): ListWorkspaceInput {
-  if (!value || typeof value !== 'object') {
-    throw new Error('工作区参数无效。')
-  }
-  const input = value as Record<string, unknown>
-  return {
-    organizationId: requireString(input.organizationId, '团队标识'),
-    taskId: requireString(input.taskId, '任务标识'),
-    path: typeof input.path === 'string' ? input.path : undefined
-  }
-}
-
-function requireReadWorkspaceInput(value: unknown): ReadWorkspaceFileInput {
-  if (!value || typeof value !== 'object') {
-    throw new Error('工作区参数无效。')
-  }
-  const input = value as Record<string, unknown>
-  return {
-    organizationId: requireString(input.organizationId, '团队标识'),
-    taskId: requireString(input.taskId, '任务标识'),
-    path: requireString(input.path, '文件路径'),
-    offset: optionalNumber(input.offset),
-    limit: optionalNumber(input.limit)
-  }
-}
-
 const SYSTEM_ACTION_KINDS = new Set([
   'create_bot',
   'update_bot',
@@ -287,6 +257,9 @@ function registerIpcHandlers(): void {
   )
   ipcMain.handle(IPC_CHANNELS.settingsSetDebugMode, (_event, enabled: unknown) =>
     requireSupervisor().setDebugMode(requireBoolean(enabled, '调试模式开关'))
+  )
+  ipcMain.handle(IPC_CHANNELS.settingsSetWorkingDirectory, (_event, directory: unknown) =>
+    requireSupervisor().setWorkingDirectory(requireString(directory, '工作目录'))
   )
   ipcMain.handle(IPC_CHANNELS.settingsGetCatalog, () => requireSupervisor().getModelCatalog())
   ipcMain.handle(IPC_CHANNELS.settingsGetModel, () => requireSupervisor().getModelSettings())
@@ -423,21 +396,23 @@ function registerIpcHandlers(): void {
     requireSupervisor().applySystemAction(requireSystemAction(action))
   )
 
-  ipcMain.handle(IPC_CHANNELS.taskGetArchive, (_event, archiveId: unknown) =>
+  ipcMain.handle(IPC_CHANNELS.sessionGetArchive, (_event, archiveId: unknown) =>
     requireSupervisor().getArchive(requireString(archiveId, '归档标识'))
   )
-  ipcMain.handle(IPC_CHANNELS.taskListWorkspace, (_event, input: unknown) =>
-    requireSupervisor().listWorkspace(requireListWorkspaceInput(input))
-  )
-  ipcMain.handle(IPC_CHANNELS.taskReadWorkspaceFile, (_event, input: unknown) =>
-    requireSupervisor().readWorkspaceFile(requireReadWorkspaceInput(input))
+  ipcMain.handle(
+    IPC_CHANNELS.sessionGetConversation,
+    (_event, organizationId: unknown, sessionId: unknown) =>
+      requireSupervisor().getSessionConversation(
+        requireString(organizationId, '团队标识'),
+        requireString(sessionId, '会话标识')
+      )
   )
   ipcMain.handle(
-    IPC_CHANNELS.taskGetConversation,
-    (_event, organizationId: unknown, taskId: unknown) =>
-      requireSupervisor().getTaskConversation(
+    IPC_CHANNELS.sessionClose,
+    (_event, organizationId: unknown, sessionId: unknown) =>
+      requireSupervisor().closeSession(
         requireString(organizationId, '团队标识'),
-        requireString(taskId, '任务标识')
+        requireString(sessionId, '会话标识')
       )
   )
 }
@@ -485,14 +460,14 @@ void app.whenReady().then(async () => {
   vaultService = vault
   runtimeSupervisor = new RuntimeSupervisor(
     join(__dirname, 'runtime.js'),
-    paths.workspaceDir,
+    paths.dataDir,
     paths.databasePath,
     paths.skillsDir,
     paths.builtinSkillsDir,
     vault
   )
   console.log(
-    `[raya:main] app ready name=${app.getName()} version=${app.getVersion()} db=${paths.databasePath} workspaces=${paths.workspaceDir}`
+    `[raya:main] app ready name=${app.getName()} version=${app.getVersion()} db=${paths.databasePath} data=${paths.dataDir}`
   )
   Menu.setApplicationMenu(null)
 

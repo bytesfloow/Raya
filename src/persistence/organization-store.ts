@@ -23,8 +23,8 @@ export interface SnapshotBots {
   unassignedBots: BotRecord[]
 }
 
-/** 未归档任务计数由 facade 从 task-store 注入，避免 organization / task 两个 store 互相 import。 */
-export type UnarchivedTaskCounter = (botId: string) => number
+/** 未关闭会话计数由 facade 从 session-store 注入，避免两个 store 互相 import。 */
+export type OpenSessionCounter = (botId: string) => number
 
 export function getBot(db: DatabaseSync, botId: string): BotRecord | null {
   const row = db.prepare('SELECT * FROM bots WHERE id = ?').get(botId) as BotRow | undefined
@@ -190,11 +190,11 @@ function ensureUniqueOrganizationName(
   if (row) throw new Error(`已存在同名团队：「${name}」。`)
 }
 
-/** 未归档任务（进行中、已汇报未归档、失败未归档）阻止移动与删除成员。 */
-function ensureNoUnarchivedTasks(pending: number, action: string): void {
+/** 未关闭的会话阻止移动与删除成员，避免会话变成没有主人的孤儿。 */
+function ensureNoOpenSessions(pending: number, action: string): void {
   if (pending > 0) {
     throw new Error(
-      `现在不能${action}这位成员：还有 ${pending} 项未归档任务，请先处理或归档这些任务。`
+      `现在不能${action}这位成员：还有 ${pending} 条未关闭的会话，请先关闭这些会话。`
     )
   }
 }
@@ -303,7 +303,7 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
 export function deleteBotRecord(
   db: DatabaseSync,
   input: DeleteBotInput,
-  countUnarchivedTasks: UnarchivedTaskCounter
+  countOpenSessions: OpenSessionCounter
 ): void {
   const bot = requireBot(db, input.botId)
   ensureNotSystemBuiltin(bot, '删除')
@@ -312,8 +312,8 @@ export function deleteBotRecord(
       `「${bot.name}」是所属团队的 Chief，不能直接删除。请先修改该团队的 Chief，再删除这个 bot。`
     )
   }
-  // 与 UI 删除成员同一套守卫：有未归档任务时拒绝，避免任务变成 executor_bot_id 为空的孤儿。
-  ensureNoUnarchivedTasks(countUnarchivedTasks(bot.id), '删除')
+  // 与 UI 删除成员同一套守卫：有未关闭会话时拒绝，避免会话变成 member_bot_id 为空的孤儿。
+  ensureNoOpenSessions(countOpenSessions(bot.id), '删除')
 
   db.prepare('DELETE FROM bots WHERE id = ?').run(bot.id)
 }
@@ -548,7 +548,7 @@ export function updateOrganizationRecord(
 export function moveMemberRecord(
   db: DatabaseSync,
   input: MoveMemberInput,
-  countUnarchivedTasks: UnarchivedTaskCounter
+  countOpenSessions: OpenSessionCounter
 ): BotRecord {
   const bot = requireBot(db, input.botId)
   ensureNotSystemBuiltin(bot, '移动')
@@ -558,7 +558,7 @@ export function moveMemberRecord(
   if (from === input.toOrganizationId) throw new Error('目标团队不能是当前团队。')
   const target = requireOrganization(db, input.toOrganizationId)
   ensureNotSystemTeam(target, '作为成员移动的目标团队')
-  ensureNoUnarchivedTasks(countUnarchivedTasks(bot.id), '移动')
+  ensureNoOpenSessions(countOpenSessions(bot.id), '移动')
   ensureUniqueBotName(db, bot.name, target.id, bot.id)
   db.prepare('UPDATE bots SET organization_id = ?, updated_at = ? WHERE id = ?').run(
     target.id,
@@ -596,12 +596,12 @@ export function copyMemberRecord(db: DatabaseSync, input: CopyMemberInput): BotR
 export function deleteMemberRecord(
   db: DatabaseSync,
   input: DeleteMemberInput,
-  countUnarchivedTasks: UnarchivedTaskCounter
+  countOpenSessions: OpenSessionCounter
 ): void {
   const bot = requireBot(db, input.botId)
   ensureNotSystemBuiltin(bot, '删除')
   if (bot.isChief) throw new Error(`「${bot.name}」是 Chief，不能单独删除；请删除整个团队。`)
-  ensureNoUnarchivedTasks(countUnarchivedTasks(bot.id), '删除')
+  ensureNoOpenSessions(countOpenSessions(bot.id), '删除')
   db.prepare('DELETE FROM bots WHERE id = ?').run(bot.id)
 }
 
@@ -644,12 +644,11 @@ export function deleteOrganizationRecord(db: DatabaseSync, input: DeleteOrganiza
   const organization = requireOrganization(db, input.organizationId)
   ensureNotSystemTeam(organization, '删除')
   transaction(db, () => {
-    // 顺序很关键：tasks.dispatcher_bot_id 是 ON DELETE SET NULL，先删 bot 会把它置空，
-    // 撞上 CHECK(dispatcher_kind = 'user' OR dispatcher_bot_id IS NOT NULL)。
-    // 所以先按团队清掉任务、事件、归档与会话，再删成员和团队本身。
-    db.prepare('DELETE FROM task_events WHERE organization_id = ?').run(organization.id)
+    // 顺序很关键：sessions.chief_bot_id / member_bot_id 是 ON DELETE SET NULL，
+    // 先删 bot 会留下没有主人的会话。所以先按团队清掉事件、归档、会话与对话索引。
+    db.prepare('DELETE FROM session_events WHERE organization_id = ?').run(organization.id)
     db.prepare('DELETE FROM archives WHERE organization_id = ?').run(organization.id)
-    db.prepare('DELETE FROM tasks WHERE organization_id = ?').run(organization.id)
+    db.prepare('DELETE FROM sessions WHERE organization_id = ?').run(organization.id)
     db.prepare('DELETE FROM conversations WHERE organization_id = ?').run(organization.id)
     db.prepare('DELETE FROM bots WHERE organization_id = ?').run(organization.id)
     db.prepare('DELETE FROM organizations WHERE id = ?').run(organization.id)

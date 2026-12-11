@@ -1,7 +1,7 @@
 /**
  * 常驻 shell 工具（Windows PowerShell）。
  *
- * - cwd 是当前会话工作区，命令不限制在工作区内；
+ * - cwd 是全局工作目录，命令不限制在工作目录内；
  * - 有超时、输出上限，取消或超时会连同子进程树一起结束；
  * - 保险库引用只解析命令里明确出现的名称，按身份由主进程校验后注入环境变量。
  */
@@ -22,7 +22,8 @@ const MAX_OUTPUT_BYTES = 256 * 1024
 const TIMER_TICK_MS = 200
 
 export interface ShellToolOptions {
-  workspaceDir: string
+  /** 全局工作目录：shell 的 cwd。 */
+  workingDir: string
   /**
    * 保险库解析：只传命令里明确引用到的名称，主进程按 bot / 团队校验授权。
    * 任何一个名称失败都应抛错，调用方会整体拒绝执行（fail closed）。
@@ -97,7 +98,7 @@ function runPowerShell(
         'powershell.exe',
         ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file],
         {
-          cwd: options.workspaceDir,
+          cwd: options.workingDir,
           env,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe']
@@ -176,13 +177,13 @@ function runPowerShell(
 }
 
 export function createShellTool(options: ShellToolOptions): unknown {
-  const workspaceDir = path.resolve(options.workspaceDir)
+  const workingDir = path.resolve(options.workingDir)
   return {
     name: 'shell',
     label: '执行命令',
     description:
-      '在当前工作区执行一条 PowerShell 命令，返回合并后的 stdout / stderr 与退出码。' +
-      '命令在当前会话工作区内执行；默认超时 120 秒，可用 timeout 覆盖（最多 600 秒）；输出超限会截断。' +
+      '在当前工作目录执行一条 PowerShell 命令，返回合并后的 stdout / stderr 与退出码。' +
+      '命令在全局工作目录中执行；默认超时 120 秒，可用 timeout 覆盖（最多 600 秒）；输出超限会截断。' +
       '非 0 退出码是命令自身的运行结果，按输出判断原因。' +
       '需要保险库里的密码 / API Key 时，先用 `vault_list` 工具查看可用条目，再用 `$env:RAYA_VAULT_<名称>` 引用（放在双引号里）；不要回显或写入文件。',
     annotations: { openWorldHint: true },
@@ -253,7 +254,7 @@ export function createShellTool(options: ShellToolOptions): unknown {
         const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1000, requested))
         const result = await runPowerShell(
           command,
-          { ...options, workspaceDir },
+          { ...options, workingDir },
           timeoutMs,
           signal,
           vaultEnv

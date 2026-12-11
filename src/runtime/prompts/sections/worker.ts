@@ -1,4 +1,4 @@
-import type { PromptSpec, TaskPromptContext } from '../types'
+import type { PromptSpec, SessionPromptContext } from '../types'
 import {
   renderCustomInstructions,
   renderRoleIdentity,
@@ -6,36 +6,36 @@ import {
   teamMemberLines
 } from './shared'
 
-export const taskPromptSpec: PromptSpec<TaskPromptContext> = {
-  version: 'task@3',
+export const sessionPromptSpec: PromptSpec<SessionPromptContext> = {
+  version: 'session@1',
   sections: [
     {
       id: 'identity',
       title: '身份',
       source: 'role',
-      render: ({ organization, executor }) =>
+      render: ({ organization, member }) =>
         renderRoleIdentity({
           organization,
-          bot: executor,
+          bot: member,
           roleLabel: '成员'
         })
     },
     {
-      id: 'task',
-      title: '当前任务',
+      id: 'session',
+      title: '当前会话',
       source: 'context',
-      render: ({ task, dispatcherName }) => `当前任务：
-- 标题：${task.title}
-- 派发者：${dispatcherName}
-- 说明：
-${task.instructions}`
+      render: ({ session, chiefName }) => `当前会话：
+- 任务标题：${session.title}
+- 幕僚长：${chiefName}
+- 任务说明：
+${session.instructions}`
     },
     {
       id: 'members',
       title: '团队成员',
       source: 'context',
-      render: ({ organization, executor }) => `团队成员：
-${teamMemberLines(organization, executor.id)}`
+      render: ({ organization, member }) => `团队成员：
+${teamMemberLines(organization, member.id)}`
     },
     {
       id: 'skills',

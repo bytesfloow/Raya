@@ -1,20 +1,20 @@
 import { useEffect, useState, type JSX } from 'react'
-import type { ChatMessage, TaskConversationView } from '@shared/chat'
+import type { ChatMessage, SessionConversationView } from '@shared/chat'
 import { MarkdownBody } from '../lib/markdown'
 import { SessionDebugDialog } from './SessionDebugDialog'
 
-interface TaskConversationModalProps {
-  conversation: TaskConversationView
+interface SessionConversationModalProps {
+  conversation: SessionConversationView
   debugMode: boolean
   onClose: () => void
 }
 
 /** Chief 系统消息点开后的只读会话：没有输入框，不能在这里发消息。 */
-export function TaskConversationModal({
+export function SessionConversationModal({
   conversation,
   debugMode,
   onClose
-}: TaskConversationModalProps): JSX.Element {
+}: SessionConversationModalProps): JSX.Element {
   const [debugOpen, setDebugOpen] = useState(false)
 
   useEffect(() => {
@@ -47,10 +47,12 @@ export function TaskConversationModal({
         <div className="av" aria-hidden="true">
           {isAssistant
             ? conversation.subjectName.slice(0, 2)
-            : conversation.dispatcherName.slice(0, 2).toUpperCase()}
+            : conversation.chiefName.slice(0, 2).toUpperCase()}
         </div>
         <div className="body">
-          <div className="who">{isAssistant ? conversation.subjectName : conversation.dispatcherName}</div>
+          <div className="who">
+            {isAssistant ? conversation.subjectName : conversation.chiefName}
+          </div>
           <div className="bubble">
             {message.text ? (
               isAssistant ? (
@@ -77,66 +79,66 @@ export function TaskConversationModal({
     <>
       <div
         className="conversation-backdrop"
-        data-task-conversation-backdrop
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <section
-        className="conversation-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label="任务会话"
-        data-task-conversation-modal
-        data-task-id={conversation.taskId ?? ''}
-        data-read-only="true"
+        data-session-conversation-backdrop
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose()
+        }}
       >
-        <header className="conversation-sheet-head">
-          <div>
-            <div className="kicker">任务会话 · 只读</div>
-            <h2>{conversation.taskTitle || '任务会话'}</h2>
-            <div className="sub">
-              {conversation.dispatcherName} → {conversation.subjectName}
+        <section
+          className="conversation-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-label="成员会话"
+          data-session-conversation-modal
+          data-session-id={conversation.sessionId ?? ''}
+          data-read-only="true"
+        >
+          <header className="conversation-sheet-head">
+            <div>
+              <div className="kicker">成员会话 · 只读</div>
+              <h2>{conversation.sessionTitle || '成员会话'}</h2>
+              <div className="sub">
+                {conversation.chiefName} → {conversation.subjectName}
+              </div>
             </div>
-          </div>
-          {debugMode && conversation.debugSnapshotAt ? (
+            {debugMode && conversation.debugSnapshotAt ? (
+              <button
+                type="button"
+                className="ghost-btn"
+                data-session-debug-open
+                title="查看最后一轮的系统提示词与工具定义"
+                onClick={() => setDebugOpen(true)}
+              >
+                调试
+              </button>
+            ) : null}
             <button
               type="button"
               className="ghost-btn"
-              data-task-debug-open
-              title="查看最后一轮的系统提示词与工具定义"
-              onClick={() => setDebugOpen(true)}
+              data-session-conversation-close
+              onClick={onClose}
             >
-              调试
+              关闭
             </button>
-          ) : null}
-          <button
-            type="button"
-            className="ghost-btn"
-            data-task-conversation-close
-            onClick={onClose}
-          >
-            关闭
-          </button>
-        </header>
+          </header>
 
-        <div className="conversation-sheet-body">
-          {messages.length > 0 ? (
-            <div className="messages" data-modal-messages>
-              {messages.map(renderMessage)}
-            </div>
-          ) : (
-            <div className="hint-line">这个任务还没有聊天记录。</div>
-          )}
-        </div>
+          <div className="conversation-sheet-body">
+            {messages.length > 0 ? (
+              <div className="messages" data-modal-messages>
+                {messages.map(renderMessage)}
+              </div>
+            ) : (
+              <div className="hint-line">这条会话还没有聊天记录。</div>
+            )}
+          </div>
 
-        <footer className="conversation-sheet-foot">
-          <span>只读会话，不能在这里发送消息。</span>
-          <button type="button" className="ghost-btn" onClick={onClose}>
-            返回
-          </button>
-        </footer>
-      </section>
+          <footer className="conversation-sheet-foot">
+            <span>只读会话，不能在这里发送消息。</span>
+            <button type="button" className="ghost-btn" onClick={onClose}>
+              返回
+            </button>
+          </footer>
+        </section>
       </div>
       {debugOpen ? (
         <SessionDebugDialog

@@ -191,7 +191,7 @@ const appState = probe
   .get(MODEL_SETTINGS_STATE_KEY) as { value: string } | undefined
 const messages = [
   ...probe.prepare('SELECT text FROM conversation_messages').all(),
-  ...probe.prepare('SELECT text FROM task_messages').all()
+  ...probe.prepare('SELECT text FROM session_messages').all()
 ].map((row) => (row as { text: string }).text)
 probe.close()
 

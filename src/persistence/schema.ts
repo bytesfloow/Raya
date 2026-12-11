@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -29,25 +29,16 @@ function migrate(db: DatabaseSync, databasePath: string): void {
     return
   }
 
-  // 老库只做必要迁移；确认卡与工具包机制已移除，旧表直接清掉。
+  // 任务模型已整体换成会话模型：任务、归档与全部对话历史不迁移，直接清掉重建。
+  // 团队、成员、技能可见关系、工具授权与 app_state 保留。
   applyAdditiveMigrations(db)
-  db.exec('DROP TABLE IF EXISTS proposals;')
-  db.exec('DROP TABLE IF EXISTS app_registrations;')
-  db.exec('DROP TABLE IF EXISTS apps;')
-  // 角色模板已下线：模板表与 bot 引用列一并删除（bot 职责自带，不回填）。
-  db.exec('DROP INDEX IF EXISTS ix_bots_prompt_profile;')
-  dropColumnIfExists(db, 'bots', 'prompt_profile_id')
-  db.exec('DROP TABLE IF EXISTS prompt_profiles;')
+  rebuildSessionModel(db)
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
   console.log(`[raya:db] schema upgraded ${version} -> ${SCHEMA_VERSION} (${databasePath})`)
 }
 
 /** 增量列：老库缺列就补，已有则跳过；可重复执行。 */
 function applyAdditiveMigrations(db: DatabaseSync): void {
-  // 工具调用记录：重启后历史对话里仍能看到当时做了什么。
-  addColumnIfMissing(db, 'conversation_messages', 'tools_json', 'tools_json TEXT')
-  // 有序输出块：保留正文与工具的相对顺序（思考段不落库）。
-  addColumnIfMissing(db, 'conversation_messages', 'parts_json', 'parts_json TEXT')
   // 成员级补充指令：追加在内置角色提示词之后。
   addColumnIfMissing(db, 'bots', 'system_prompt', "system_prompt TEXT NOT NULL DEFAULT ''")
   // 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。
@@ -85,12 +76,6 @@ function createToolGrantsTable(db: DatabaseSync): void {
 }
 
 /** SQLite 不支持删除不存在的列；重复执行迁移时先查列是否存在。 */
-function dropColumnIfExists(db: DatabaseSync, table: string, column: string): void {
-  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
-  if (!columns.some((item) => item.name === column)) return
-  db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`)
-}
-
 function addColumnIfMissing(
   db: DatabaseSync,
   table: string,
@@ -105,6 +90,134 @@ function addColumnIfMissing(
   if (columns.some((item) => item.name === column)) return
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`)
   console.log(`[raya:db] added column ${table}.${column}`)
+}
+
+/**
+ * 旧库升级：先删子表再删父表，避免外键级联把仍然有用的行一起带走。
+ * 团队与成员不动；会话、消息、事件、归档全部按新结构重建。
+ */
+function rebuildSessionModel(db: DatabaseSync): void {
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    for (const table of [
+      'conversation_messages',
+      'conversations',
+      'task_messages',
+      'task_events',
+      'archives',
+      'tasks'
+    ]) {
+      db.exec(`DROP TABLE IF EXISTS ${table};`)
+    }
+    createSessionTables(db)
+    db.exec('COMMIT;')
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;')
+    } catch {
+      // 保留原始错误。
+    }
+    throw error
+  }
+}
+
+function createSessionTables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      chief_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+      chief_name TEXT NOT NULL,
+      member_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+      member_name TEXT NOT NULL,
+      title TEXT NOT NULL,
+      instructions TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed', 'failed')),
+      conversation_id TEXT NOT NULL UNIQUE,
+      session_file TEXT,
+      rounds INTEGER NOT NULL DEFAULT 0,
+      archive_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      closed_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_sessions_org_created ON sessions(organization_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS ix_sessions_member ON sessions(member_bot_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS session_messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      text TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      tools_json TEXT,
+      parts_json TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_session_messages_session
+      ON session_messages(session_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS session_events (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      message TEXT NOT NULL,
+      chief_conversation_id TEXT NOT NULL,
+      chief_name TEXT NOT NULL,
+      member_name TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_session_events_created ON session_events(created_at DESC);
+    CREATE INDEX IF NOT EXISTS ix_session_events_chief
+      ON session_events(chief_conversation_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS archives (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+      organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      file_path TEXT NOT NULL,
+      archived_by_user INTEGER NOT NULL DEFAULT 0 CHECK (archived_by_user IN (0, 1)),
+      archived_by_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_archives_created ON archives(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK (kind IN ('main', 'chief', 'session')),
+      organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
+      session_file TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (
+        (kind = 'main' AND organization_id IS NULL)
+        OR (kind IN ('chief', 'session') AND organization_id IS NOT NULL)
+      )
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_conversations_org ON conversations(organization_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS conversation_messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      text TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      tools_json TEXT,
+      parts_json TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv
+      ON conversation_messages(conversation_id, created_at ASC);
+  `)
 }
 
 function createSchema(db: DatabaseSync): void {
@@ -147,7 +260,7 @@ function createSchema(db: DatabaseSync): void {
         updated_at TEXT NOT NULL,
         -- 系统管家是独立 bot：不属于任何团队。
         CHECK (is_main = 0 OR organization_id IS NULL),
-        -- 团队 Chief 必须在某个团队里。
+        -- 团队幕僚长必须在某个团队里。
         CHECK (is_chief = 0 OR organization_id IS NOT NULL)
       );
 
@@ -155,125 +268,10 @@ function createSchema(db: DatabaseSync): void {
 
       CREATE UNIQUE INDEX IF NOT EXISTS ux_bots_one_chief_per_org
         ON bots(organization_id) WHERE is_chief = 1;
-
-      CREATE TABLE IF NOT EXISTS tasks (
-        id TEXT PRIMARY KEY,
-        organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-        dispatcher_kind TEXT NOT NULL CHECK (dispatcher_kind IN ('user', 'bot')),
-        dispatcher_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-        dispatcher_name TEXT NOT NULL,
-        executor_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-        executor_name TEXT NOT NULL,
-        title TEXT NOT NULL,
-        instructions TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'dispatched'
-          CHECK (status IN ('dispatched', 'working', 'reported', 'archived', 'failed')),
-        conversation_id TEXT NOT NULL UNIQUE,
-        session_file TEXT,
-        archive_id TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        reported_at TEXT,
-        archived_at TEXT,
-        CHECK (dispatcher_kind = 'user' OR dispatcher_bot_id IS NOT NULL)
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_tasks_org_created ON tasks(organization_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS ix_tasks_dispatcher ON tasks(dispatcher_bot_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS task_messages (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-        role TEXT NOT NULL,
-        text TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_task_messages_task ON task_messages(task_id, created_at ASC);
-
-      CREATE TABLE IF NOT EXISTS task_events (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-        organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL,
-        message TEXT NOT NULL,
-        dispatcher_conversation_id TEXT NOT NULL,
-        dispatcher_name TEXT NOT NULL,
-        executor_name TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_task_events_created ON task_events(created_at DESC);
-      CREATE INDEX IF NOT EXISTS ix_task_events_dispatcher
-        ON task_events(dispatcher_conversation_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS archives (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
-        organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL DEFAULT '',
-        file_path TEXT NOT NULL,
-        archived_by_user INTEGER NOT NULL DEFAULT 0 CHECK (archived_by_user IN (0, 1)),
-        archived_by_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_archives_created ON archives(created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS conversations (
-        id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL CHECK (kind IN ('main', 'app_dev', 'chief', 'task')),
-        organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE,
-        session_file TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        CHECK (
-          (kind IN ('main', 'app_dev') AND organization_id IS NULL)
-          OR (kind IN ('chief', 'task') AND organization_id IS NOT NULL)
-        )
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_conversations_org ON conversations(organization_id, updated_at DESC);
-
-      CREATE TABLE IF NOT EXISTS conversation_messages (
-        id TEXT PRIMARY KEY,
-        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-        role TEXT NOT NULL,
-        text TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL,
-        tools_json TEXT,
-        parts_json TEXT,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv
-        ON conversation_messages(conversation_id, created_at ASC);
-
-      -- 技能可见关系：技能内容在磁盘上，这里只存「哪个 bot 能看到哪个技能」。
-      CREATE TABLE IF NOT EXISTS skill_grants (
-        skill_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        created_at TEXT NOT NULL,
-        PRIMARY KEY (skill_id, bot_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_skill_grants_skill ON skill_grants(skill_id);
-      CREATE INDEX IF NOT EXISTS ix_skill_grants_bot ON skill_grants(bot_id);
-
-      -- 工具授权覆盖：只存与角色默认不同的项，删除记录即恢复默认。
-      CREATE TABLE IF NOT EXISTS tool_grants (
-        tool_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        granted INTEGER NOT NULL CHECK (granted IN (0, 1)),
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (tool_id, bot_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS ix_tool_grants_bot ON tool_grants(bot_id);
     `)
+    createSkillGrantsTable(db)
+    createToolGrantsTable(db)
+    createSessionTables(db)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
     db.exec('COMMIT;')
   } catch (error) {

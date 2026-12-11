@@ -5,7 +5,7 @@
  * - 「系统管家」是 is_main 的独立 bot，不属于任何团队；
  * - 每个团队有且仅有一个 Chief；
  * - 一个 bot 在同一时间最多属于一个团队；
- * - 团队之间不能互相派发；只有 Chief 可向本团队任意成员派发。
+ * - 团队之间不能互相开启会话；只有幕僚长可与本团队任意成员开启会话。
  */
 import type { ModelSettingsInput } from './model-settings'
 
@@ -83,10 +83,10 @@ export interface OrganizationSnapshot {
   /** 不属于任何团队的普通 bot（Main bot 除外）。 */
   unassignedBots: BotRecord[]
   currentOrganizationId: string | null
-  /** 团队内任务会话的索引；正文与消息在 SQLite 中。 */
-  tasks: TaskView[]
-  /** 最近的任务事件（派发、汇报、归档），用于把进展折进 Chief 窗口。 */
-  taskEvents: TaskEventView[]
+  /** 团队内成员会话的索引；正文与消息在 SQLite 中。 */
+  sessions: SessionView[]
+  /** 最近的会话事件（开启、发消息、关闭、失败），用于把进展折进幕僚长窗口。 */
+  sessionEvents: SessionEventView[]
   /** 归档索引；正文是 Markdown 文件。 */
   archives: ArchiveView[]
   /**
@@ -100,59 +100,60 @@ export interface OrganizationSnapshot {
   updatedAt: string
 }
 
-/* ------------------------------- 任务与会话 ------------------------------- */
+/* ------------------------------- 成员会话 ------------------------------- */
 
-export type TaskStatus = 'dispatched' | 'working' | 'reported' | 'archived' | 'failed'
+/**
+ * 会话状态：开启（进行中）、已关闭（已归档）、失败（启动或生成出错）。
+ * 关闭会话即归档上下文；同一成员下次开会话是全新上下文。
+ */
+export type SessionStatus = 'open' | 'closed' | 'failed'
 
-export type TaskDispatcherKind = 'user' | 'bot'
-
-export interface TaskRecord {
+export interface SessionRecord {
   id: string
   organizationId: string
-  /** 派发这个任务的父任务；顶层任务为空。 */
-  parentTaskId: string | null
-  dispatcherKind: TaskDispatcherKind
-  /** 人类派发者为 null。 */
-  dispatcherBotId: string | null
-  dispatcherName: string
-  executorBotId: string | null
-  executorName: string
+  /** 开启会话的幕僚长。 */
+  chiefBotId: string | null
+  chiefName: string
+  /** 执行任务的成员；成员被删除后为空。 */
+  memberBotId: string | null
+  memberName: string
   title: string
   instructions: string
-  status: TaskStatus
-  /** `task:<taskId>`，与 ChatSessionState.conversationId 对齐。 */
+  status: SessionStatus
+  /** `session:<sessionId>`，与 ChatSessionState.conversationId 对齐。 */
   conversationId: string
-  /** 任务会话的 PI JSONL 文件；用于重启后恢复上下文。 */
+  /** 会话的 PI JSONL 文件；用于重启后恢复上下文。 */
   sessionFile: string | null
+  /** 已完成的轮次：幕僚长发一条消息、成员完成一次回复算一轮。 */
+  rounds: number
   archiveId: string | null
   createdAt: string
   updatedAt: string
-  reportedAt: string | null
-  archivedAt: string | null
+  closedAt: string | null
 }
 
-export interface TaskView extends TaskRecord {
+export interface SessionView extends SessionRecord {
   organizationName: string
 }
 
-export type TaskEventKind = 'dispatched' | 'working' | 'reported' | 'archived' | 'failed' | 'user_archived'
+export type SessionEventKind = 'opened' | 'message' | 'closed' | 'failed'
 
-export interface TaskEventView {
+export interface SessionEventView {
   id: string
-  taskId: string
+  sessionId: string
   organizationId: string
-  kind: TaskEventKind
+  kind: SessionEventKind
   message: string
-  /** 事件所属的派发者会话，用于判断折进哪个窗口。 */
-  dispatcherConversationId: string
-  dispatcherName: string
-  executorName: string
+  /** 事件所属的幕僚长会话，用于判断折进哪个窗口。 */
+  chiefConversationId: string
+  chiefName: string
+  memberName: string
   createdAt: string
 }
 
 export interface ArchiveRecord {
   id: string
-  taskId: string
+  sessionId: string
   organizationId: string
   title: string
   summary: string
@@ -165,9 +166,8 @@ export interface ArchiveRecord {
 
 export interface ArchiveView extends ArchiveRecord {
   organizationName: string
-  executorName: string
-  dispatcherName: string
-  taskStatus: TaskStatus
+  chiefName: string
+  memberName: string
 }
 
 export interface ArchiveDetail extends ArchiveView {

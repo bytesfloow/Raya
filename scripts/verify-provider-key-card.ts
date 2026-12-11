@@ -39,17 +39,16 @@ const systemIdentity: AgentIdentity = {
   role: 'system',
   organizationId: null,
   conversationId: 'main',
-  taskId: null,
-  dispatcherKind: null
+  sessionId: null
 }
+// 成员在成员会话里发起填写请求：仍然只有系统管家能发起。
 const workerIdentity: AgentIdentity = {
   botId: 'worker-1',
   botName: '执行者',
   role: 'worker',
   organizationId: 'org-1',
-  conversationId: 'task:task-1',
-  taskId: 'task-1',
-  dispatcherKind: 'bot'
+  conversationId: 'session:session-1',
+  sessionId: 'session-1'
 }
 
 class Host implements ProviderKeyCardHost {

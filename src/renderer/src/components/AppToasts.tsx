@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
 
 export type AppToastScope =
-  | 'taskConversation'
+  | 'sessionConversation'
   | 'archiveError'
   | 'archiveNotice'
   | 'action'
 
 interface AppToastsProps {
-  taskConversationError: string | null
+  sessionConversationError: string | null
   archiveError: string | null
   archiveNotice: string | null
   actionError: string | null
@@ -45,7 +45,7 @@ function Toast({ text, error, onClose }: ToastProps): JSX.Element {
 }
 
 export function AppToasts({
-  taskConversationError,
+  sessionConversationError,
   archiveError,
   archiveNotice,
   actionError,
@@ -58,13 +58,13 @@ export function AppToasts({
       if (!text) return
       list.push({ key: `${scope}:${text}`, scope, text, error })
     }
-    push('taskConversation', taskConversationError, true)
+    push('sessionConversation', sessionConversationError, true)
     push('archiveError', archiveError, true)
     push('archiveNotice', archiveNotice)
     push('action', actionError, true)
     return list
   }, [
-    taskConversationError,
+    sessionConversationError,
     archiveError,
     archiveNotice,
     actionError

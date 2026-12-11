@@ -15,52 +15,50 @@ import type {
   DeleteOrganizationInput,
   MoveMemberInput,
   OrganizationView,
-  TaskEventKind,
-  TaskEventView,
-  TaskRecord,
-  TaskStatus,
+  SessionEventKind,
+  SessionEventView,
+  SessionRecord,
+  SessionStatus,
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
 import type { ConversationRecord } from './rows'
 
-export interface CreateTaskRecordInput {
-  /** 可选：任务 id 由上层生成，便于与任务会话 id 对齐。 */
+export interface CreateSessionRecordInput {
+  /** 可选：会话 id 由上层生成，便于与会话对话 id 对齐。 */
   id?: string
   organizationId: string
-  parentTaskId: string | null
-  dispatcherKind: 'user' | 'bot'
-  dispatcherBotId: string | null
-  dispatcherName: string
-  executorBotId: string
-  executorName: string
+  chiefBotId: string
+  chiefName: string
+  memberBotId: string
+  memberName: string
   title: string
   instructions: string
   conversationId: string
 }
 
-export interface TaskRecordPatch {
-  status?: TaskStatus
+export interface SessionRecordPatch {
+  status?: SessionStatus
   sessionFile?: string | null
   archiveId?: string | null
-  reportedAt?: string | null
-  archivedAt?: string | null
+  rounds?: number
+  closedAt?: string | null
   title?: string
   instructions?: string
 }
 
-export interface CreateTaskEventInput {
-  taskId: string
+export interface CreateSessionEventInput {
+  sessionId: string
   organizationId: string
-  kind: TaskEventKind
+  kind: SessionEventKind
   message: string
-  dispatcherConversationId: string
-  dispatcherName: string
-  executorName: string
+  chiefConversationId: string
+  chiefName: string
+  memberName: string
 }
 
 export interface CreateArchiveRecordInput {
-  taskId: string
+  sessionId: string
   organizationId: string
   title: string
   summary: string
@@ -130,30 +128,30 @@ export interface OrganizationRepository {
   deleteBot(input: DeleteBotInput): void
   createOrganization(input: CreateOrganizationInput): OrganizationView
   updateOrganization(input: UpdateOrganizationInput): OrganizationView
-  /** 普通成员跨团队移动；历史任务与归档按原团队保留。 */
+  /** 普通成员跨团队移动；历史会话与归档按原团队保留。 */
   moveMember(input: MoveMemberInput): BotRecord
-  /** 复制出一名全新成员（新 bot），不带走任何任务与会话。 */
+  /** 复制出一名全新成员（新 bot），不带走任何会话。 */
   copyMember(input: CopyMemberInput): BotRecord
   deleteMember(input: DeleteMemberInput): void
-  /** 复制整个团队的编制；对话、任务与工作区不带走。 */
+  /** 复制整个团队的编制；对话与会话不带走。 */
   copyOrganization(input: CopyOrganizationInput): OrganizationView
   deleteOrganization(input: DeleteOrganizationInput): void
 
-  /* --------------------------- 任务 / 消息 / 归档 --------------------------- */
+  /* --------------------------- 成员会话 / 消息 / 归档 --------------------------- */
 
-  listTasks(): TaskRecord[]
-  getTask(taskId: string): TaskRecord | null
-  getTaskByConversation(conversationId: string): TaskRecord | null
-  createTask(input: CreateTaskRecordInput): TaskRecord
-  updateTask(taskId: string, patch: TaskRecordPatch): TaskRecord
-  /** 删除用户直达对话的任务索引；关联消息 / 事件 / 归档由外键级联清理。 */
-  deleteTask(taskId: string): void
-  listTaskMessages(taskId: string): ChatMessage[]
-  /** 任务会话的最后一条可展示消息（侧栏预览用，不加载整段历史）。 */
-  lastTaskPreviewMessage(taskId: string): ChatMessage | null
-  upsertTaskMessage(taskId: string, message: ChatMessage): void
-  addTaskEvent(input: CreateTaskEventInput): TaskEventView
-  listTaskEvents(limit?: number): TaskEventView[]
+  listSessions(): SessionRecord[]
+  getSession(sessionId: string): SessionRecord | null
+  getSessionByConversation(conversationId: string): SessionRecord | null
+  createSession(input: CreateSessionRecordInput): SessionRecord
+  updateSession(sessionId: string, patch: SessionRecordPatch): SessionRecord
+  /** 删除会话索引；关联消息 / 事件 / 归档由外键级联清理。 */
+  deleteSession(sessionId: string): void
+  listSessionMessages(sessionId: string): ChatMessage[]
+  /** 会话的最后一条可展示消息（侧栏预览用，不加载整段历史）。 */
+  lastSessionPreviewMessage(sessionId: string): ChatMessage | null
+  upsertSessionMessage(sessionId: string, message: ChatMessage): void
+  addSessionEvent(input: CreateSessionEventInput): SessionEventView
+  listSessionEvents(limit?: number): SessionEventView[]
   createArchive(input: CreateArchiveRecordInput): ArchiveRecord
   getArchive(archiveId: string): ArchiveRecord | null
   listArchives(): ArchiveRecord[]

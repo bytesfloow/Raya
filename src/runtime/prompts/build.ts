@@ -8,11 +8,11 @@
  * 修改任何 section 的文案、顺序或共享规则时，同步递增对应 spec 的版本号；
  * 调试快照会把它写进 promptVersion，方便定位行为变化。
  */
-import type { BuiltPrompt, ChiefPromptContext, MainPromptContext, TaskPromptContext } from './types'
+import type { BuiltPrompt, ChiefPromptContext, MainPromptContext, SessionPromptContext } from './types'
 import { composePrompt } from './types'
 import { chiefPromptSpec } from './sections/chief'
 import { systemPromptSpec } from './sections/system'
-import { taskPromptSpec } from './sections/worker'
+import { sessionPromptSpec } from './sections/worker'
 
 export const PROMPT_REGISTRY_VERSION = 'raya-prompts@1'
 
@@ -24,6 +24,6 @@ export function buildChiefPrompt(context: ChiefPromptContext): BuiltPrompt {
   return composePrompt(chiefPromptSpec, context)
 }
 
-export function buildTaskPrompt(context: TaskPromptContext): BuiltPrompt {
-  return composePrompt(taskPromptSpec, context)
+export function buildSessionPrompt(context: SessionPromptContext): BuiltPrompt {
+  return composePrompt(sessionPromptSpec, context)
 }

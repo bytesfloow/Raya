@@ -191,7 +191,7 @@ export function SessionDebugDialog({
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
-      // 调试弹窗可能叠在只读任务弹窗上：先关最上层，不要把下面那层一起关掉。
+      // 调试弹窗可能叠在只读会话弹窗上：先关最上层，不要把下面那层一起关掉。
       event.preventDefault()
       event.stopPropagation()
       onClose()

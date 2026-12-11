@@ -5,7 +5,7 @@
  * 渲染函数。运行时按注册表顺序拼成最终提示词，并保留每段的字数，供调试面板
  * 与快照测试定位问题。
  */
-import type { BotRecord, OrganizationView, TaskRecord } from '../../shared/organization'
+import type { BotRecord, OrganizationView, SessionRecord } from '../../shared/organization'
 import type { SkillPromptEntry } from '../../shared/skills'
 
 export type PromptSectionSource = 'platform' | 'role' | 'context' | 'custom'
@@ -49,11 +49,11 @@ export interface ChiefPromptContext extends BasePromptContext {
   chief: BotRecord
 }
 
-export interface TaskPromptContext extends BasePromptContext {
+export interface SessionPromptContext extends BasePromptContext {
   organization: OrganizationView
-  executor: BotRecord
-  task: TaskRecord
-  dispatcherName: string
+  member: BotRecord
+  session: SessionRecord
+  chiefName: string
 }
 
 export function composePrompt<Context>(

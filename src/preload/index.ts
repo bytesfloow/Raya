@@ -79,25 +79,20 @@ const api: RayaApi = {
       }
     }
   },
-  tasks: {
+  sessions: {
     getArchive: (archiveId) =>
-      ipcRenderer.invoke(IPC_CHANNELS.taskGetArchive, archiveId) as Promise<
+      ipcRenderer.invoke(IPC_CHANNELS.sessionGetArchive, archiveId) as Promise<
         import('../shared/organization').ArchiveDetail
       >,
-    listWorkspace: (input) =>
-      ipcRenderer.invoke(IPC_CHANNELS.taskListWorkspace, input) as Promise<
-        import('../shared/workspace').WorkspaceListResult
-      >,
-    readWorkspaceFile: (input) =>
-      ipcRenderer.invoke(IPC_CHANNELS.taskReadWorkspaceFile, input) as Promise<
-        import('../shared/workspace').WorkspaceFileResult
-      >,
-    getConversation: (organizationId, taskId) =>
+    getConversation: (organizationId, sessionId) =>
       ipcRenderer.invoke(
-        IPC_CHANNELS.taskGetConversation,
+        IPC_CHANNELS.sessionGetConversation,
         organizationId,
-        taskId
-      ) as Promise<import('../shared/chat').TaskConversationView>
+        sessionId
+      ) as Promise<import('../shared/chat').SessionConversationView>,
+    close: async (organizationId, sessionId) => {
+      await ipcRenderer.invoke(IPC_CHANNELS.sessionClose, organizationId, sessionId)
+    }
   },
   settings: {
     getGeneral: () =>
@@ -106,6 +101,10 @@ const api: RayaApi = {
       >,
     setDebugMode: (enabled) =>
       ipcRenderer.invoke(IPC_CHANNELS.settingsSetDebugMode, enabled) as Promise<
+        import('../shared/general-settings').GeneralSettingsView
+      >,
+    setWorkingDirectory: (directory) =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsSetWorkingDirectory, directory) as Promise<
         import('../shared/general-settings').GeneralSettingsView
       >,
     getCatalog: () =>

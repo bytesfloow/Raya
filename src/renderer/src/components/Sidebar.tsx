@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type JSX } from 'react'
 import type {
   BotRecord,
   OrganizationSnapshot,
-  OrganizationView
+  OrganizationView,
+  SessionView
 } from '@shared/organization'
 import type { ActiveView } from '../App'
-import { businessOrganizations } from '../lib/organization-view'
+import { businessOrganizations, visibleSessions } from '../lib/organization-view'
 import { MAIN_CONVERSATION_ID, chiefConversationId } from '@shared/chat'
+import { SessionList } from './SessionList'
 
 interface SidebarProps {
   snapshot: OrganizationSnapshot | null
@@ -20,6 +22,14 @@ interface SidebarProps {
   onDeleteMember: (bot: BotRecord) => void
   onCopyOrganization: (organization: OrganizationView) => void
   onDeleteOrganization: (organization: OrganizationView) => void
+  /** 打开只读会话弹窗。 */
+  onOpenSession: (session: SessionView) => void
+  /** 手动关闭仍开启的会话。 */
+  onCloseSession: (session: SessionView) => void
+  /** 正在关闭中的会话 id。 */
+  closingSessionId: string | null
+  /** 打开会话归档正文。 */
+  onOpenArchive: (session: SessionView) => void
   settingsOpen: boolean
   onOpenSettings: () => void
 }
@@ -40,10 +50,8 @@ function initialOf(name: string): string {
 }
 
 function ongoingCount(snapshot: OrganizationSnapshot | null, organizationId: string): number {
-  return (snapshot?.tasks ?? []).filter(
-    (task) =>
-      task.organizationId === organizationId &&
-      (task.status === 'dispatched' || task.status === 'working')
+  return (snapshot?.sessions ?? []).filter(
+    (session) => session.organizationId === organizationId && session.status === 'open'
   ).length
 }
 
@@ -67,6 +75,10 @@ export function Sidebar({
   onDeleteMember,
   onCopyOrganization,
   onDeleteOrganization,
+  onOpenSession,
+  onCloseSession,
+  closingSessionId,
+  onOpenArchive,
   settingsOpen,
   onOpenSettings
 }: SidebarProps): JSX.Element {
@@ -222,7 +234,7 @@ export function Sidebar({
                 data-org-name={organization.name}
                 aria-current={isCurrent ? 'true' : undefined}
                 aria-label={`${organization.name}，${
-                  ongoing > 0 ? `${ongoing} 个任务进行中，` : ''
+                  ongoing > 0 ? `${ongoing} 个会话进行中，` : ''
                 }共 ${organization.bots.length} 位成员`}
                 onClick={openTeam}
                 onKeyDown={(event) => {
@@ -305,6 +317,19 @@ export function Sidebar({
         </nav>
       </div>
       )}
+
+      {displayedOrganization ? (
+        <div className="session-block" data-session-block>
+          <div className="nav-label">会话</div>
+          <SessionList
+            sessions={visibleSessions(snapshot, displayedOrganization)}
+            onOpenSession={onOpenSession}
+            onCloseSession={onCloseSession}
+            closingSessionId={closingSessionId}
+            onOpenArchive={onOpenArchive}
+          />
+        </div>
+      ) : null}
 
       <div className="sidebar-foot foot-bottom">
         <button type="button" className="foot-account" data-foot-account aria-label="账户" title="账户">

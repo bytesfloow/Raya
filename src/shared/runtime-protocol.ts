@@ -11,19 +11,13 @@ import type {
   ChatSessionPreview,
   ChatSessionState,
   ChatToolCall,
-  TaskConversationView
+  SessionConversationView
 } from './chat'
 import type {
   ArchiveDetail,
   OrganizationSnapshot,
   SystemAction
 } from './organization'
-import type {
-  ListWorkspaceInput,
-  ReadWorkspaceFileInput,
-  WorkspaceFileResult,
-  WorkspaceListResult
-} from './workspace'
 import type {
   ModelBlockInfo,
   ModelCatalogView,
@@ -52,9 +46,10 @@ import type { ToolAuthorizationView } from './tools'
  * 16：新增保险库填写卡片的挂起请求与结果回执。
  * 17：移除工具包机制，系统管理 / 保险库改走原生工具。
  * 18：新增内置工具授权（角色默认 + bot 覆盖）。
+ * 19：任务 / 工作区模型换成「幕僚长–成员会话」模型；去掉工作区，新增全局工作目录设置。
  * 新主进程与旧 runtime 在握手时直接报版本不匹配，避免入口消失但旧后端仍接受创建请求。
  */
-export const RUNTIME_PROTOCOL_VERSION = 18
+export const RUNTIME_PROTOCOL_VERSION = 19
 
 export interface PingRequest {
   type: 'ping'
@@ -153,29 +148,26 @@ export interface OrgApplyRequest {
   action: SystemAction
 }
 
-export interface TaskGetArchiveRequest {
-  type: 'task-get-archive'
+export interface SessionGetArchiveRequest {
+  type: 'session-get-archive'
   requestId: string
   archiveId: string
 }
 
-export interface TaskListWorkspaceRequest {
-  type: 'task-list-workspace'
-  requestId: string
-  input: ListWorkspaceInput
-}
-
-export interface TaskReadWorkspaceFileRequest {
-  type: 'task-read-workspace-file'
-  requestId: string
-  input: ReadWorkspaceFileInput
-}
-
-export interface TaskGetConversationRequest {
-  type: 'task-get-conversation'
+/** 只读读取一条成员会话（幕僚长与成员的对话），供界面弹窗展示。 */
+export interface SessionGetConversationRequest {
+  type: 'session-get-conversation'
   requestId: string
   organizationId: string
-  taskId: string
+  sessionId: string
+}
+
+/** 用户在界面上手动关闭一条会话；关闭即归档。 */
+export interface SessionCloseRequest {
+  type: 'session-close'
+  requestId: string
+  organizationId: string
+  sessionId: string
 }
 
 /** 通用设置：与模型目录无关，模型读取失败时也要能打开。 */
@@ -188,6 +180,13 @@ export interface SettingsSetDebugModeRequest {
   type: 'settings-set-debug-mode'
   requestId: string
   debugMode: boolean
+}
+
+/** 修改全局工作目录：文件工具的相对路径基准与 shell 的 cwd。 */
+export interface SettingsSetWorkingDirectoryRequest {
+  type: 'settings-set-working-directory'
+  requestId: string
+  path: string
 }
 
 /** 设置页只读读取本机 PI 模型目录 / 当前设置，绝不返回密钥明文。 */
@@ -435,12 +434,12 @@ export type MainToRuntimeMessage =
   | OrgGetSnapshotRequest
   | OrgSetCurrentRequest
   | OrgApplyRequest
-  | TaskGetArchiveRequest
-  | TaskListWorkspaceRequest
-  | TaskReadWorkspaceFileRequest
-  | TaskGetConversationRequest
+  | SessionGetArchiveRequest
+  | SessionGetConversationRequest
+  | SessionCloseRequest
   | SettingsGetGeneralRequest
   | SettingsSetDebugModeRequest
+  | SettingsSetWorkingDirectoryRequest
   | SettingsGetCatalogRequest
   | SettingsGetModelRequest
   | SettingsApplyOperationRequest
@@ -537,17 +536,14 @@ export interface OrgAckMessage {
   snapshot?: OrganizationSnapshot
 }
 
-/** runtime 关闭所有会话后的应答。 */
-/** 对 task-* 请求的统一应答。 */
-export interface TaskAckMessage {
-  type: 'task-ack'
+/** 对 session-* 请求的统一应答。 */
+export interface SessionAckMessage {
+  type: 'session-ack'
   requestId: string
   ok: boolean
   error?: string
   detail?: ArchiveDetail
-  workspaceList?: WorkspaceListResult
-  workspaceFile?: WorkspaceFileResult
-  taskConversation?: TaskConversationView
+  sessionConversation?: SessionConversationView
 }
 
 export interface SettingsAckMessage {
@@ -579,7 +575,7 @@ export type RuntimeToMainMessage =
   | ChatPreviewsAckMessage
   | OrgSnapshotMessage
   | OrgAckMessage
-  | TaskAckMessage
+  | SessionAckMessage
   | SettingsAckMessage
 
   | SkillsAckMessage

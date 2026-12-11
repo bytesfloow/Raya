@@ -17,7 +17,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
-import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
+import { createSessionStoreService } from '../src/runtime/sessions/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import {
   INTERRUPTED_TURN_NOTICE_ID_PREFIX,
@@ -29,7 +29,10 @@ import type { SessionBackend } from '../src/runtime/chat/backend.ts'
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-interrupted-turn')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
-const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+/** 应用数据目录：会话文件与归档都写在这里。 */
+const DATA_DIR = join(WORK_DIR, 'data')
+/** 全局工作目录：文件工具与 shell 的基准目录。 */
+const WORKING_DIR = join(WORK_DIR, 'working')
 
 interface Check {
   name: string
@@ -50,7 +53,8 @@ function nowIso(): string {
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
-  await mkdir(WORKSPACE_ROOT, { recursive: true })
+  await mkdir(DATA_DIR, { recursive: true })
+  await mkdir(WORKING_DIR, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
 
   const repo = createOrganizationRepository(DB_PATH)
@@ -58,9 +62,9 @@ async function main(): Promise<void> {
 
   const makeManager = (): ConversationManager => {
     const actions = new SystemActionService(repo, () => undefined, () => undefined, undefined)
-    const tasks = createTaskStoreService({
+    const sessions = createSessionStoreService({
       repo,
-      workspaceRoot: WORKSPACE_ROOT,
+      dataDir: DATA_DIR,
       onChanged: () => undefined
     })
     const backend: SessionBackend = {
@@ -80,9 +84,10 @@ async function main(): Promise<void> {
     return new ConversationManager({
       repo,
       actions,
-      tasks,
       backend,
-      workspaceRoot: WORKSPACE_ROOT,
+      sessions,
+      dataDir: DATA_DIR,
+      workingDirectory: WORKING_DIR,
       emitChat: () => undefined,
     })
   }
@@ -175,7 +180,7 @@ async function main(): Promise<void> {
     repo.upsertConversationMessage(MAIN_CONVERSATION_ID, {
       id: 'system-report-receipt',
       role: 'system',
-      text: '【任务汇报】执行者已完成任务。',
+      text: '【会话进展】成员完成了会话的一轮回复。',
       status: 'complete',
       createdAt: nowIso()
     })

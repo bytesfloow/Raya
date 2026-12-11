@@ -4,7 +4,7 @@
  * 覆盖：
  * - 常驻工具直接激活，deferred 工具首轮不激活；
  * - tool_search 能按英文 / 中文关键词命中系统工具；
- * - 角色隔离：worker 只有 vault_list，Chief 多 vault_request，系统管家有 raya_*；
+ * - 角色隔离：worker 没有保险库工具，Chief 只有 vault_list，系统管家有 vault_list + vault_request 与 raya_*；
  * - 命中后的工具从下一次调用起保持 active；
  * - transcript 里的 toolsAdded 能在新会话中恢复 loadout。
  *
@@ -59,9 +59,8 @@ function identityFor(role: 'system' | 'chief' | 'worker'): AgentIdentity {
     botName: role,
     role,
     organizationId: role === 'system' ? null : 'org-1',
-    conversationId: `${role}-chat`,
-    taskId: role === 'worker' ? 'task-1' : null,
-    dispatcherKind: role === 'worker' ? 'bot' : null
+    conversationId: role === 'worker' ? 'session:session-1' : `${role}-chat`,
+    sessionId: role === 'worker' ? 'session-1' : null
   }
 }
 
@@ -131,13 +130,13 @@ record(
 )
 record(
   'chief-tool-catalog',
-  chiefTools.map((tool) => tool.name).join(',') === 'vault_list,vault_request',
+  chiefTools.map((tool) => tool.name).join(',') === 'vault_list',
   chiefTools.map((tool) => tool.name).join(',')
 )
 record(
   'worker-tool-catalog',
-  workerTools.map((tool) => tool.name).join(',') === 'vault_list',
-  workerTools.map((tool) => tool.name).join(',')
+  workerTools.length === 0,
+  workerTools.map((tool) => tool.name).join(',') || '(none)'
 )
 record(
   'system-write-tools-deferred',

@@ -35,7 +35,7 @@ import {
   type SkillUploadPreview,
   type SkillUploadResult
 } from '../../shared/skills'
-import { isPathInsideWorkspace } from '../workspace/paths'
+import { isPathInside } from '../computer/paths'
 
 const MAX_SKILL_BYTES = 10 * 1024 * 1024
 const MAX_SKILL_FILES = 500
@@ -117,7 +117,7 @@ function errorText(error: unknown): string {
 }
 
 function isDirectoryInside(root: string, target: string): boolean {
-  return isPathInsideWorkspace(resolve(root), resolve(target))
+  return isPathInside(resolve(root), resolve(target))
 }
 
 function skillFingerprint(skill: ScannedSkill): string {

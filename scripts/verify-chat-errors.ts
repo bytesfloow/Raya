@@ -6,7 +6,7 @@
  * - 文案不泄露密钥（sk-... / Bearer / 长 token 一律隐去）。
  *
  * 不启动 Electron、不调用真实模型、不读 AppData：
- * 使用项目内 tmp/verify-chat-errors/runtime-tmp 下的隔离 SQLite 与 workspace。
+ * 使用项目内 tmp/verify-chat-errors/runtime-tmp 下的隔离 SQLite、数据目录与工作目录。
  *
  * 运行：
  *   npx esbuild scripts/verify-chat-errors.ts --bundle --platform=node --format=esm \
@@ -17,7 +17,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
-import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
+import { createSessionStoreService } from '../src/runtime/sessions/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { ProviderFailure, classifySessionError, redactSensitive } from '../src/runtime/chat/errors.ts'
 import { MAIN_CONVERSATION_ID, type ChatEvent, type ChatSessionState } from '../src/shared/chat.ts'
@@ -26,7 +26,10 @@ import type { SessionBackend, SessionBackendEvent } from '../src/runtime/chat/ba
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-chat-errors')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
-const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+/** 应用数据目录：会话文件与归档都写在这里。 */
+const DATA_DIR = join(WORK_DIR, 'data')
+/** 全局工作目录：文件工具与 shell 的基准目录。 */
+const WORKING_DIR = join(WORK_DIR, 'working')
 const PROVIDER_LABEL = 'opencode-go/deepseek-v4.1-flash'
 const LEAKY_KEY = 'sk-live-abcdefghijklmnopqrstuvwx'
 
@@ -49,15 +52,16 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
   await mkdir(WORK_DIR, { recursive: true })
-  await mkdir(WORKSPACE_ROOT, { recursive: true })
+  await mkdir(DATA_DIR, { recursive: true })
+  await mkdir(WORKING_DIR, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
 
   const repo = createOrganizationRepository(DB_PATH)
   await repo.open()
   const actions = new SystemActionService(repo, () => undefined, () => undefined, undefined)
-  const tasks = createTaskStoreService({
+  const sessions = createSessionStoreService({
     repo,
-    workspaceRoot: WORKSPACE_ROOT,
+    dataDir: DATA_DIR,
     onChanged: () => undefined
   })
 
@@ -92,9 +96,10 @@ async function main(): Promise<void> {
   const manager = new ConversationManager({
     repo,
     actions,
-    tasks,
     backend,
-    workspaceRoot: WORKSPACE_ROOT,
+    sessions,
+    dataDir: DATA_DIR,
+    workingDirectory: WORKING_DIR,
     emitChat: (event) => {
       chatEvents.push(event)
       if (event.type === 'state' && event.state.conversationId === MAIN_CONVERSATION_ID) {
@@ -211,7 +216,7 @@ async function main(): Promise<void> {
           generatedAt: new Date().toISOString(),
           checks,
           evidence,
-          isolation: { databasePath: DB_PATH, workspaceRoot: WORKSPACE_ROOT }
+          isolation: { databasePath: DB_PATH, dataDir: DATA_DIR, workingDirectory: WORKING_DIR }
         },
         null,
         2

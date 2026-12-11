@@ -15,22 +15,25 @@ interface Section {
   text: string
 }
 
+/**
+ * 归档正文开头的元信息行：团队、幕僚长、成员、状态、轮次与时间，
+ * 正文里已由页头展示，这里跳过。
+ */
 const META_LINE =
-  /^(组织|团队|派发者|执行者|任务状态|创建时间|归档时间|归档人|任务会话|archiveId|taskId|文件)[：:]/
+  /^(组织|团队|幕僚长|执行者|成员|会话状态|完成轮次|创建时间|关闭时间|归档时间|归档人|关闭人|会话|archiveId|sessionId|文件)[^：:]*[：:]/
 
 function shouldSkipLine(line: string): boolean {
   const trimmed = line.trim()
   if (!trimmed) return false
-  if (trimmed.startsWith('任务会话：') || trimmed.startsWith('任务会话:')) return true
-  if (/task:task-/.test(trimmed)) return true
+  if (trimmed.startsWith('会话：') || trimmed.startsWith('会话:')) return true
+  if (/session-[0-9a-z-]+/i.test(trimmed)) return true
   if (META_LINE.test(trimmed)) return true
   if (/^[-*]\s+/.test(trimmed) && META_LINE.test(trimmed.replace(/^[-*]\s+/, ''))) return true
-  if (/任务状态/.test(trimmed) && /归档/.test(trimmed)) return true
   return false
 }
 
 function cleanLine(line: string): string {
-  return line.replace(/task:task-[a-z0-9-]+/gi, '').trimEnd()
+  return line.replace(/session-[0-9a-z-]+/gi, '').trimEnd()
 }
 
 function parseSections(content: string): Section[] {
@@ -68,9 +71,8 @@ function parseSections(content: string): Section[] {
 
 function sectionLabel(title: string | null): string | null {
   if (!title) return null
-  if (title === '任务会话记录' || title === '派发 / 汇报 / 归档事件' || title === '归档备注') {
-    return title === '任务会话记录' || title === '派发 / 汇报 / 归档事件' ? '记录' : title
-  }
+  // 会话记录与会话事件合到同一节：同一件事既在消息里、又在事件里写了一遍。
+  if (title === '会话记录' || title === '会话事件') return '记录'
   if (title.startsWith('结论')) return '结论'
   return title
 }
@@ -136,10 +138,12 @@ function mergeSections(sections: Section[]): Section[] {
 export function ArchiveView({ detail, onBack, kicker = '归档' }: ArchiveViewProps): JSX.Element {
   const sections = mergeSections(parseSections(detail.content))
   const when = formatArchiveWhen(detail.createdAt)
-  const byline = [detail.executorName, detail.organizationName, when].filter(Boolean).join('  ·  ')
+  const byline = [detail.memberName, detail.chiefName, detail.organizationName, when]
+    .filter(Boolean)
+    .join('  ·  ')
 
   return (
-    <div className="archive" data-archive-id={detail.id} data-archive-task-id={detail.taskId}>
+    <div className="archive" data-archive-id={detail.id} data-archive-session-id={detail.sessionId}>
       <div className="arch-head">
         <button className="back" type="button" onClick={onBack} data-archive-back>
           ← 返回对话

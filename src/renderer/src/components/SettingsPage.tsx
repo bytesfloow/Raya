@@ -30,6 +30,8 @@ interface SettingsPageProps {
   generalBusy: boolean
   generalError: string | null
   onSetDebugMode: (enabled: boolean) => Promise<boolean>
+  /** 修改所有智能体共用的工作目录。 */
+  onSetWorkingDirectory: (directory: string) => Promise<boolean>
   onKeyDraftChange: (providerId: string, text: string | null) => void
   onApplyOperation: (operation: ModelSettingsOperation) => Promise<boolean>
   onCheckBlock: (
@@ -74,6 +76,7 @@ export function SettingsPage({
   generalBusy,
   generalError,
   onSetDebugMode,
+  onSetWorkingDirectory,
   onKeyDraftChange,
   onApplyOperation,
   onCheckBlock,
@@ -90,12 +93,21 @@ export function SettingsPage({
   const [keyNotice, setKeyNotice] = useState<string | null>(null)
   const keyNoticeRef = useRef<string | null>(null)
   const initialized = useRef(false)
+  // 工作目录的编辑草稿：只有点「保存」才写进设置。
+  const [workingDirectoryDraft, setWorkingDirectoryDraft] = useState('')
+  const [workingDirectoryNotice, setWorkingDirectoryNotice] = useState<string | null>(null)
 
   useEffect(() => {
     if (!settings || initialized.current) return
     initialized.current = true
     setProviderView(settings.boundProviders.length ? 'list' : 'empty')
   }, [settings])
+
+  // 通用设置到位后，把工作目录填进输入框；之后由用户自己改。
+  useEffect(() => {
+    if (!general?.workingDirectory) return
+    setWorkingDirectoryDraft(general.workingDirectory)
+  }, [general?.workingDirectory])
 
   const bound = settings?.boundProviders ?? []
   const allProviders = catalog?.providers ?? []
@@ -456,7 +468,7 @@ export function SettingsPage({
                             id="debug-mode-help"
                             role="tooltip"
                           >
-                            开启后，主对话、团队 Chief、任务会话以及只读任务会话弹窗会显示调试按钮，可查看当前会话最后一轮实际使用的系统提示词和工具定义。
+                            开启后，主对话、团队 Chief、成员会话以及只读会话弹窗会显示调试按钮，可查看当前会话最后一轮实际使用的系统提示词和工具定义。
                             关闭期间仍会保留最近一轮快照，重新开启即可查看。
                           </span>
                         </span>
@@ -475,6 +487,52 @@ export function SettingsPage({
                       <span className="switch-knob" aria-hidden="true" />
                     </button>
                   </div>
+                </div>
+                <div className="set-section">
+                  <h3>工作目录</h3>
+                  <p className="settings-hint">
+                    所有智能体共用的目录：shell 命令以它为执行目录，相对路径以它为基准。
+                    智能体也可以用绝对路径访问整台电脑上的文件。
+                  </p>
+                  <label className="set-field">
+                    <span>目录路径</span>
+                    <span className="key-line">
+                      <input
+                        type="text"
+                        spellCheck={false}
+                        data-settings-working-directory
+                        value={workingDirectoryDraft}
+                        placeholder="例如 C:\\Users\\你的用户名\\Raya"
+                        onChange={(event) => {
+                          setWorkingDirectoryDraft(event.target.value)
+                          setWorkingDirectoryNotice(null)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-settings-working-directory-save
+                        disabled={
+                          generalBusy ||
+                          general === null ||
+                          !workingDirectoryDraft.trim() ||
+                          workingDirectoryDraft.trim() === general.workingDirectory
+                        }
+                        onClick={() => {
+                          void onSetWorkingDirectory(workingDirectoryDraft.trim()).then((ok) => {
+                            if (ok) setWorkingDirectoryNotice('工作目录已保存。')
+                          })
+                        }}
+                      >
+                        保存
+                      </button>
+                    </span>
+                  </label>
+                  {workingDirectoryNotice ? (
+                    <p className="settings-hint" role="status" data-settings-working-directory-notice>
+                      {workingDirectoryNotice}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </section>

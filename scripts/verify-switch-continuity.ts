@@ -2,7 +2,7 @@
  * FIX-2 回归：切换会话 / 团队不得中止正在生成的回复。
  *
  * 场景（不启动 Electron、不调用真实模型）：
- * 1. 任务会话 A 正在流式生成；
+ * 1. 会话 A 正在流式生成；
  * 2. 模拟导航：把活动会话记到 B，并打开 B 的会话状态（旧验收正是这一步之后去读了错的会话）；
  * 3. A 仍在 streaming，随后正常完成并落库 assistant 全文；
  * 4. 若会话确实在生成中被关闭，状态里必须有可见的「已取消」助手消息或中断提示，
@@ -18,7 +18,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createOrganizationRepository } from '../src/persistence/index.ts'
 import { SystemActionService } from '../src/runtime/organization/actions.ts'
-import { createTaskStoreService } from '../src/runtime/tasks/store.ts'
+import { createSessionStoreService } from '../src/runtime/sessions/store.ts'
 import { ConversationManager } from '../src/runtime/chat/manager.ts'
 import { recordActiveConversation } from '../src/runtime/navigation/active-conversation.ts'
 import type { SessionBackend, SessionCreateOptions } from '../src/runtime/chat/backend.ts'
@@ -28,7 +28,10 @@ import type { ChatSessionState } from '../src/shared/chat.ts'
 const OUTPUT_DIR = join(process.cwd(), 'tmp', 'verify-switch-continuity')
 const WORK_DIR = join(OUTPUT_DIR, 'runtime-tmp')
 const DB_PATH = join(WORK_DIR, 'raya.db')
-const WORKSPACE_ROOT = join(WORK_DIR, 'workspaces')
+/** 应用数据目录：会话文件与归档都写在这里。 */
+const DATA_DIR = join(WORK_DIR, 'data')
+/** 全局工作目录：文件工具与 shell 的基准目录。 */
+const WORKING_DIR = join(WORK_DIR, 'working')
 // 用户只能直接与系统管家 / Chief 对话；用这两个会话验证切换连续性。
 const CID_A = MAIN_CONVERSATION_ID
 let CID_B = ''
@@ -61,7 +64,8 @@ async function waitFor<T>(read: () => T | null | undefined, timeoutMs = 3000): P
 
 async function main(): Promise<void> {
   await rm(WORK_DIR, { recursive: true, force: true })
-  await mkdir(WORKSPACE_ROOT, { recursive: true })
+  await mkdir(DATA_DIR, { recursive: true })
+  await mkdir(WORKING_DIR, { recursive: true })
   process.env.RAYA_DB_PATH = DB_PATH
 
   const repo = createOrganizationRepository(DB_PATH)
@@ -99,13 +103,14 @@ async function main(): Promise<void> {
   const manager = new ConversationManager({
     repo,
     actions: new SystemActionService(repo, () => undefined, () => undefined, undefined),
-    tasks: createTaskStoreService({
+    backend,
+    sessions: createSessionStoreService({
       repo,
-      workspaceRoot: WORKSPACE_ROOT,
+      dataDir: DATA_DIR,
       onChanged: () => undefined
     }),
-    backend,
-    workspaceRoot: WORKSPACE_ROOT,
+    dataDir: DATA_DIR,
+    workingDirectory: WORKING_DIR,
     emitChat: (event) => {
       if (event.type === 'state') emittedStates.push(event.state)
     },

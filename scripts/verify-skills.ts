@@ -267,13 +267,11 @@ async function main(): Promise<void> {
     organization: orgView,
     chief: chiefBot,
     skills: forBotA,
-    profile: null,
     customInstructions: chiefBot.systemPrompt
   }).text
   const mainPrompt = buildMainBotPrompt({
     mainBot: mainBotRecord,
     skills: forBotA,
-    profile: null,
     customInstructions: ''
   }).text
   ok(
@@ -286,7 +284,6 @@ async function main(): Promise<void> {
     buildMainBotPrompt({
       mainBot: mainBotRecord,
       skills: [],
-      profile: null,
       customInstructions: ''
     }).text.includes('技能：暂无。')
   )
@@ -350,7 +347,7 @@ async function main(): Promise<void> {
   )
 
   const tools = createComputerTools({
-    workspaceDir: BASE,
+    workingDir: BASE,
     access: 'readwrite',
     readOnlyPaths: [USER_ROOT, BUILTIN_ROOT]
   }) as Array<{
@@ -431,6 +428,38 @@ async function main(): Promise<void> {
   upgraded.repo.setSkillGrants('user:migration-check', [mainBot.id])
   ok('v5 老库自动补建技能授权表', upgraded.repo.listSkillGrants().length === 1)
   await upgraded.repo.close()
+
+  // 老库升级：旧任务表在会话模型下已被清掉，会话表按新结构重建。
+  const legacyPath = join(BASE, 'legacy-task.db')
+  const legacyStorage = await openPrimaryStorage(legacyPath, { memory: false })
+  assert.ok(legacyStorage.repo)
+  await legacyStorage.repo.close()
+  const legacyDb = new DatabaseSync(legacyPath)
+  legacyDb.exec('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL);')
+  legacyDb.exec(
+    'CREATE TABLE IF NOT EXISTS task_messages (id TEXT PRIMARY KEY, task_id TEXT NOT NULL);'
+  )
+  legacyDb.exec('PRAGMA user_version = 12;')
+  legacyDb.close()
+  const legacyUpgraded = await openPrimaryStorage(legacyPath, { memory: false })
+  assert.ok(legacyUpgraded.repo)
+  const legacyProbe = new DatabaseSync(legacyPath, { readOnly: true })
+  const legacyTables = (
+    legacyProbe
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+      .all() as Array<{ name: string }>
+  ).map((row) => row.name)
+  legacyProbe.close()
+  await legacyUpgraded.repo.close()
+  ok(
+    '老库升级后旧任务表消失',
+    !legacyTables.includes('tasks') &&
+      !legacyTables.includes('task_messages') &&
+      legacyTables.includes('sessions') &&
+      legacyTables.includes('session_messages') &&
+      legacyTables.includes('archives'),
+    legacyTables.join(',')
+  )
 }
 
 main()

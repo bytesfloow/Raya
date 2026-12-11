@@ -6,20 +6,17 @@
  * 由各工具的结果层转成可读文本。
  */
 import type {
-  ArchiveDetail,
   ArchiveView,
   BotRecord,
   OrganizationView,
-  TaskRecord,
-  TaskStatus
+  SessionRecord
 } from '../../shared/organization'
-import type { WorkspaceFileResult, WorkspaceListResult } from '../../shared/workspace'
 import type { OrganizationRepository } from '../../persistence'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { SystemActionService } from '../organization/actions'
 import type { SkillService } from '../skills/service'
 import type { ToolAuthorizationService } from '../tools/authorization'
-import type { TaskToolContext } from '../tasks/context'
+import type { SessionToolContext } from '../sessions/context'
 import type { VaultRequestBroker } from '../vault/request-broker'
 import type { ProviderKeyRequestBroker } from '../provider-keys/request-broker'
 import { ToolArgumentError } from './result'
@@ -28,14 +25,14 @@ export type AgentRole = 'system' | 'chief' | 'worker'
 
 /**
  * 工具装配层唯一的角色推导实现：输入是 bot 记录，输出是 AgentRole。
- * 系统管家（is_main）是独立 bot，先特判；其余按是否 Chief 区分。
+ * 系统管家（is_main）是独立 bot，先特判；其余按是否幕僚长区分。
  */
 export function agentRoleForBot(bot: BotRecord): AgentRole {
   if (bot.isMain) return 'system'
   return bot.isChief ? 'chief' : 'worker'
 }
 
-/** 团队内除 Chief 以外的成员：只有他们向上汇报。 */
+/** 团队内除幕僚长以外的成员。 */
 export function isTeamMemberRole(role: AgentRole): boolean {
   return role === 'worker'
 }
@@ -46,47 +43,49 @@ export interface AgentIdentity {
   role: AgentRole
   organizationId: string | null
   conversationId: string
-  taskId: string | null
-  dispatcherKind: 'user' | 'bot' | null
+  /** 当前会话所属的成员会话 id；幕僚长 / 系统管家会话为 null。 */
+  sessionId: string | null
 }
 
-export interface TaskListItem extends TaskRecord {
-  latestReport?: string
+/** 成员状态里的一条未关闭会话。 */
+export interface MemberSessionStatusItem {
+  sessionId: string
+  /** 任务标题。 */
+  title: string
+  /** 已完成的轮次：幕僚长发一条消息、成员完成一次回复算一轮。 */
+  rounds: number
+  /** 这条会话此刻是否正在生成。 */
+  busy: boolean
+  /** 最新回复摘要（100 字以内，超出用省略号）。 */
+  latestReply: string
+  /** 这条会话最近一轮调用过的工具名。 */
+  tools: string[]
 }
 
-/** 任务工具需要的运行时能力；写入路径仍是 ConversationManager / TaskStoreService。 */
-export interface TaskGateway {
-  dispatchTask(context: TaskToolContext, input: {
-    to: string
-    title: string
-    instructions: string
-    appendToTaskId?: string
-  }): Promise<TaskRecord>
-  reportTask(context: TaskToolContext, input: { summary: string }): Promise<TaskRecord>
-  listTasks(
-    context: TaskToolContext,
-    options: { scope: 'dispatched' | 'executing' | 'all'; status?: TaskStatus }
-  ): TaskListItem[]
-  archiveTask(
-    context: TaskToolContext,
-    input: { taskId: string; note?: string }
-  ): Promise<{ task: TaskRecord; archive: ArchiveView | { id: string; filePath: string } }>
-  viewArchive(
-    context: TaskToolContext,
-    input: { archiveId?: string; taskId?: string }
-  ): Promise<ArchiveDetail>
-  listArchives(context: TaskToolContext): ArchiveView[]
-  listTaskWorkspace(
-    context: TaskToolContext,
-    taskId: string,
-    path?: string
-  ): Promise<WorkspaceListResult>
-  readTaskWorkspace(
-    context: TaskToolContext,
-    taskId: string,
-    path: string,
-    options?: { offset?: number; limit?: number }
-  ): Promise<WorkspaceFileResult>
+export interface MemberStatusResult {
+  memberId: string
+  memberName: string
+  /** 任意一条会话正在生成即为忙碌。 */
+  busy: boolean
+  /** 未关闭的会话，逐条列出；没有则为空数组。 */
+  sessions: MemberSessionStatusItem[]
+}
+
+/** 会话工具需要的运行时能力；写入路径仍是 ConversationManager / SessionStoreService。 */
+export interface SessionGateway {
+  memberStatus(context: SessionToolContext, input: { member: string }): Promise<MemberStatusResult>
+  openSession(
+    context: SessionToolContext,
+    input: { member: string; title: string; instructions: string }
+  ): Promise<SessionRecord>
+  sendMessage(
+    context: SessionToolContext,
+    input: { sessionId: string; message: string; interrupt?: boolean }
+  ): Promise<{ session: SessionRecord; queued: boolean; interrupted: boolean }>
+  closeSession(
+    context: SessionToolContext,
+    input: { sessionId: string; note?: string }
+  ): Promise<{ session: SessionRecord; archive: ArchiveView }>
 }
 
 /** 运行时注入给工具的服务集合；只包一层既有服务，不另建写入路径。 */
@@ -94,12 +93,13 @@ export interface AgentServices {
   repo: OrganizationRepository
   actions: SystemActionService
   modelSettings?: ModelSettingsService
-  tasks?: TaskGateway
+  /** 幕僚长的会话工具；成员不装配会话工具。 */
+  sessions?: SessionGateway
   /** 成员工具授权；系统管家的成员管理工具用它读取和写入工具集。 */
   toolAuthorization?: ToolAuthorizationService
   /** 成员技能可见性；系统管家的成员管理工具用它读取和写入技能集。 */
   skills?: SkillService
-  /** 保险库填写请求 broker；系统 / Chief / worker 的 vault 工具共用。 */
+  /** 保险库填写请求 broker；系统 / 幕僚长的 vault 工具共用。 */
   vaultRequests?: VaultRequestBroker
   /** 供应商密钥卡片 broker；只有系统管理工具会用到。 */
   providerKeys?: ProviderKeyRequestBroker
@@ -146,7 +146,7 @@ export function resolveManageableMember(repo: OrganizationRepository, ref: strin
   if (bot.isChief) {
     throw new LookupError(
       'forbidden',
-      `「${bot.name}」是 Chief，不能单独移动、复制或删除；只能复制或删除整个团队。`
+      `「${bot.name}」是幕僚长，不能单独移动、复制或删除；只能复制或删除整个团队。`
     )
   }
   return bot

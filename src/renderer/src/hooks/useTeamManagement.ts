@@ -37,16 +37,13 @@ export function useTeamManagement({
 
   const unarchivedForBot = useCallback(
     (bot: BotRecord): UnarchivedBreakdown => {
-      const tasks = (snapshot?.tasks ?? []).filter(
-        (task) => task.executorBotId === bot.id && task.status !== 'archived'
+      const sessions = (snapshot?.sessions ?? []).filter(
+        (session) => session.memberBotId === bot.id && session.status !== 'closed'
       )
       return {
-        total: tasks.length,
-        working: tasks.filter(
-          (task) => task.status === 'working' || task.status === 'dispatched'
-        ).length,
-        reported: tasks.filter((task) => task.status === 'reported').length,
-        failed: tasks.filter((task) => task.status === 'failed').length
+        total: sessions.length,
+        open: sessions.filter((session) => session.status === 'open').length,
+        failed: sessions.filter((session) => session.status === 'failed').length
       }
     },
     [snapshot]

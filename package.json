@@ -2,7 +2,7 @@
   "name": "raya",
   "version": "0.3.0",
   "private": true,
-  "description": "Raya - 多角色智能体协作桌面应用（任务派发、汇报与归档）",
+  "description": "Raya - 多角色智能体协作桌面应用（幕僚长与成员会话）",
   "productName": "Raya",
   "main": "./out/main/index.js",
   "scripts": {

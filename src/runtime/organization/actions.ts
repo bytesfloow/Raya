@@ -38,8 +38,8 @@ export interface AppliedAction {
 }
 
 export interface SystemActionOptions {
-  /** 需要真正清理磁盘时用：删除团队后连带删除它的工作区目录。 */
-  workspaceRoot?: string
+  /** 应用数据目录：删除团队时连带清掉它的归档目录与成员会话文件。 */
+  dataDir?: string
   /** 成员工具授权；编辑成员工具集时使用。 */
   toolAuthorization?: ToolAuthorizationService
   /** 成员技能可见性；编辑成员技能时使用。 */
@@ -239,7 +239,7 @@ export class SystemActionService {
         `「${bot.name}」是所属团队的 Chief，不能直接删除。请先修改该团队的 Chief，再删除这个 bot。`
       )
     }
-    this.assertNoUnarchivedTasks(bot, '删除')
+    this.assertNoOpenSessions(bot, '删除')
   }
 
   private validateCreateOrganization(input: CreateOrganizationInput): void {
@@ -380,7 +380,7 @@ export class SystemActionService {
     const target = this.repo.getOrganization(input.toOrganizationId)
     if (!from || !target) throw new Error('原团队或目标团队不存在。')
     assertNotSystemTeam(target, '作为成员移动的目标团队')
-    this.assertNoUnarchivedTasks(bot, '移动')
+    this.assertNoOpenSessions(bot, '移动')
     if (target.bots.some((item) => item.name === bot.name)) {
       throw new Error(`目标团队「${target.name}」已有同名成员「${bot.name}」，请先改名。`)
     }
@@ -409,7 +409,7 @@ export class SystemActionService {
       throw new Error(`「${bot.name}」是 Chief，不能单独删除；只能删除整个团队。`)
     }
     assertNotSystemBuiltin(bot, '删除')
-    this.assertNoUnarchivedTasks(bot, '删除')
+    this.assertNoOpenSessions(bot, '删除')
   }
 
   private validateCopyOrganization(input: CopyOrganizationInput): void {
@@ -428,23 +428,15 @@ export class SystemActionService {
     assertNotSystemTeam(organization, '删除')
   }
 
-  private assertNoUnarchivedTasks(bot: BotRecord, action: string): void {
-    const tasks = this.repo.listTasks().filter(
-      (task) => task.executorBotId === bot.id && task.status !== 'archived'
-    )
-    if (tasks.length === 0) return
-    const working = tasks.filter(
-      (task) => task.status === 'dispatched' || task.status === 'working'
-    ).length
-    const reported = tasks.filter((task) => task.status === 'reported').length
-    const failed = tasks.filter((task) => task.status === 'failed').length
-    const parts = [
-      working ? `${working} 项进行中` : '',
-      reported ? `${reported} 项已汇报未归档` : '',
-      failed ? `${failed} 项失败未归档` : ''
-    ].filter(Boolean)
+  /** 成员身上还有未关闭的会话时，不允许移动或删除：会话会变成没有主人的孤儿。 */
+  private assertNoOpenSessions(bot: BotRecord, action: string): void {
+    const sessions = this.repo
+      .listSessions()
+      .filter((session) => session.memberBotId === bot.id && session.status === 'open')
+    if (sessions.length === 0) return
+    const titles = sessions.map((session) => `「${session.title}」`).join('、')
     throw new Error(
-      `现在不能${action}「${bot.name}」：还有 ${tasks.length} 项未归档任务（${parts.join('，')}）。请先处理或归档这些任务，再${action}这位成员。`
+      `现在不能${action}「${bot.name}」：还有 ${sessions.length} 条未关闭的会话（${titles}）。请先让幕僚长关闭这些会话，再${action}这位成员。`
     )
   }
 
@@ -458,19 +450,41 @@ export class SystemActionService {
     return [{ conversationId: MAIN_CONVERSATION_ID, text }]
   }
 
-  /** 删除团队后真正清掉磁盘上的工作区目录；失败时返回可读原因。 */
-  private async removeOrganizationFiles(organizationId: string): Promise<string | null> {
-    const root = this.options?.workspaceRoot
+  /**
+   * 删除团队后真正清掉磁盘上的东西：归档正文目录与成员会话文件。
+   * 失败时返回可读原因，由上层如实写进给用户看的文案。
+   */
+  private async removeOrganizationFiles(
+    organizationId: string,
+    sessionFiles: string[]
+  ): Promise<string | null> {
+    const root = this.options?.dataDir
     if (!root) return null
-    const directory = join(root, 'orgs', organizationId)
+    const problems: string[] = []
+
+    const archiveDirectory = join(root, 'archives', organizationId)
     try {
-      await rm(directory, { recursive: true, force: true })
-      return null
+      await rm(archiveDirectory, { recursive: true, force: true })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      console.error(`[raya:org] remove organization files failed org=${organizationId}`, error)
-      return detail
+      console.error(
+        `[raya:org] remove organization archives failed org=${organizationId}`,
+        error
+      )
+      problems.push(detail)
     }
+
+    for (const file of sessionFiles) {
+      try {
+        await rm(file, { force: true })
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        console.error(`[raya:org] remove session file failed file=${file}`, error)
+        problems.push(detail)
+      }
+    }
+
+    return problems.length > 0 ? problems.join('；') : null
   }
 
   /** 成员工具 / 技能配置在 bot 创建或资料更新之后落库。 */
@@ -678,12 +692,21 @@ export class SystemActionService {
         const organization = this.repo.getOrganization(action.input.organizationId)
         if (!organization) throw new Error('要删除的团队已不存在。')
         const name = organization.name
+        // 先记住会话文件路径：库里的记录马上就会被删掉。
+        const sessionFiles = this.repo
+          .listSessions()
+          .filter((session) => session.organizationId === organization.id)
+          .map((session) => session.sessionFile)
+          .filter((file): file is string => Boolean(file))
         this.repo.deleteOrganization(action.input)
         this.pruneModelOverrides()
-        const cleanupError = await this.removeOrganizationFiles(action.input.organizationId)
+        const cleanupError = await this.removeOrganizationFiles(
+          organization.id,
+          sessionFiles
+        )
         const text = cleanupError
-          ? `已删除团队「${name}」的成员、对话与任务记录；但磁盘上的工作区文件清理失败：${cleanupError}。请手动删除残留目录。`
-          : `已删除团队「${name}」，成员、对话、任务、归档与磁盘上的工作区文件均已移除。`
+          ? `已删除团队「${name}」的成员、对话与会话记录；但磁盘上的归档 / 会话文件清理失败：${cleanupError}。请手动删除残留文件。`
+          : `已删除团队「${name}」，成员、对话、会话记录与归档均已移除。`
         return {
           text,
           affectedOrganizationIds: [],

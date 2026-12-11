@@ -2,14 +2,13 @@ import { useEffect, useMemo, useState, type JSX } from 'react'
 import type {
   BotRecord,
   OrganizationView,
-  SystemAction,
-  TaskView
+  SessionView,
+  SystemAction
 } from '@shared/organization'
 
 export type UnarchivedBreakdown = {
   total: number
-  working: number
-  reported: number
+  open: number
   failed: number
 }
 
@@ -29,7 +28,7 @@ export type ManagementRequest =
 interface ManagementModalsProps {
   request: ManagementRequest
   organizations: OrganizationView[]
-  tasks: TaskView[]
+  sessions: SessionView[]
   busy: boolean
   error: string | null
   onCancel: () => void
@@ -38,9 +37,8 @@ interface ManagementModalsProps {
 
 function unarchivedDetail(breakdown: UnarchivedBreakdown): string {
   const parts: string[] = []
-  if (breakdown.working) parts.push(`${breakdown.working} 项进行中`)
-  if (breakdown.reported) parts.push(`${breakdown.reported} 项已汇报未归档`)
-  if (breakdown.failed) parts.push(`${breakdown.failed} 项失败未归档`)
+  if (breakdown.open) parts.push(`${breakdown.open} 项进行中`)
+  if (breakdown.failed) parts.push(`${breakdown.failed} 项失败未关闭`)
   return parts.length > 0 ? `（${parts.join('，')}）` : ''
 }
 
@@ -48,7 +46,7 @@ function unarchivedDetail(breakdown: UnarchivedBreakdown): string {
 export function ManagementModals({
   request,
   organizations,
-  tasks,
+  sessions,
   busy,
   error,
   onCancel,
@@ -141,10 +139,10 @@ export function ManagementModals({
       ? typedName
       : null
 
-  const orgTasks = (orgId: string): TaskView[] =>
-    tasks.filter((task) => task.organizationId === orgId)
-  const deleteOrgTasks =
-    request.kind === 'delete_organization' ? orgTasks(request.organization.id) : []
+  const orgSessions = (orgId: string): SessionView[] =>
+    sessions.filter((session) => session.organizationId === orgId)
+  const deleteOrgSessions =
+    request.kind === 'delete_organization' ? orgSessions(request.organization.id) : []
   const memberNames =
     request.kind === 'delete_organization'
       ? request.organization.bots.map((bot) => bot.name).join('、')
@@ -165,7 +163,7 @@ export function ManagementModals({
     request.kind === 'delete_member' || request.kind === 'delete_organization'
   const deleteOrgUnarchived =
     request.kind === 'delete_organization'
-      ? deleteOrgTasks.filter((task) => task.status !== 'archived').length
+      ? deleteOrgSessions.filter((session) => session.status !== 'closed').length
       : 0
   const confirmLabel =
     request.kind === 'move_member'
@@ -226,7 +224,7 @@ export function ManagementModals({
         {request.kind === 'copy_member' ? (
           <>
             <h2>将「{request.bot.name}」复制到其他团队？</h2>
-            <p className="lead">会在目标团队生成一名新成员，不带走任务。</p>
+            <p className="lead">会在目标团队生成一名新成员，不带走会话。</p>
             <label className="compose-field">
               <span>目标团队</span>
               <select
@@ -280,8 +278,8 @@ export function ManagementModals({
               现在不能{request.action}「{request.bot.name}」
             </h2>
             <p className="lead" data-mgmt-blocked-reason>
-              还有 {request.unarchived.total} 项未归档任务
-              {unarchivedDetail(request.unarchived)}。请先处理或归档这些任务，再
+              还有 {request.unarchived.total} 项未关闭的会话
+              {unarchivedDetail(request.unarchived)}。请先关闭这些会话，再
               {request.action}这位成员。
             </p>
           </>
@@ -291,7 +289,7 @@ export function ManagementModals({
           <>
             <h2>复制「{request.organization.name}」？</h2>
             <p className="lead">
-              会新建一个团队，并把 Chief 和全部成员复制成一套新班子。对话、任务和工作区不会带走。
+              会新建一个团队，并把 Chief 和全部成员复制成一套新班子。对话和会话不会带走。
             </p>
             <label className="compose-field">
               <span>新团队名称</span>
@@ -310,11 +308,11 @@ export function ManagementModals({
             <p className="lead">删除后无法恢复。将去掉：</p>
             <ul className="mgmt-list" data-mgmt-delete-list>
               <li>成员：{memberNames}</li>
-              <li>{deleteOrgTasks.length} 项任务、归档和磁盘上的工作区文件</li>
+              <li>{deleteOrgSessions.length} 条会话及其归档</li>
             </ul>
             {deleteOrgUnarchived > 0 ? (
               <p className="mgmt-warning" data-mgmt-unarchived>
-                其中还有 {deleteOrgUnarchived} 项未归档任务会被一并删除。
+                其中还有 {deleteOrgUnarchived} 条未关闭的会话会被一并删除。
               </p>
             ) : null}
             <p className="mgmt-note">若还想留下某个成员，请先移动或复制出去。</p>

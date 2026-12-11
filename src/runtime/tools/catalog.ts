@@ -15,8 +15,6 @@ import type { ToolCatalogEntry, ToolRole } from '../../shared/tools'
 const ALL_ROLES: ToolRole[] = ['system', 'chief', 'worker']
 const SYSTEM_ONLY: ToolRole[] = ['system']
 const CHIEF_ONLY: ToolRole[] = ['chief']
-const CHIEF_AND_WORKER: ToolRole[] = ['chief', 'worker']
-const WORKER_ONLY: ToolRole[] = ['worker']
 const SYSTEM_AND_CHIEF: ToolRole[] = ['system', 'chief']
 
 /** 顺序同时决定设置页里的展示顺序。 */
@@ -25,7 +23,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   {
     id: 'read_file',
     label: '读取文件',
-    summary: '读取工作区或绝对路径的文本文件。',
+    summary: '读取工作目录或绝对路径的文本文件。',
     category: 'common',
     exposure: 'direct',
     defaultRoles: ALL_ROLES,
@@ -70,7 +68,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   {
     id: 'shell',
     label: '执行命令',
-    summary: '在当前工作区执行一条 PowerShell 命令。',
+    summary: '在全局工作目录执行一条 PowerShell 命令。',
     category: 'common',
     exposure: 'direct',
     defaultRoles: ALL_ROLES,
@@ -79,76 +77,58 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   {
     id: 'vault_list',
     label: '列出可用密钥',
-    summary: '只读列出当前 bot 有权使用的保险库条目名称与用途。',
+    summary: '只读列出当前 bot 有权使用的保险库条目名称与用途。仅系统管家与幕僚长可用。',
     category: 'common',
     exposure: 'direct',
-    defaultRoles: ALL_ROLES,
-    allowedRoles: ALL_ROLES
+    defaultRoles: SYSTEM_AND_CHIEF,
+    allowedRoles: SYSTEM_AND_CHIEF
   },
 
   /* ------------------------------- 角色工具 ------------------------------- */
   {
-    id: 'dispatch_task',
-    label: '派发任务',
-    summary: '向本团队其他成员派发任务。仅 Chief 可用。',
+    id: 'member_status',
+    label: '查看成员状态',
+    summary: '查看指定成员是否忙碌、已进行几轮、最近动态，以及未关闭会话的任务标题。仅幕僚长可用。',
     category: 'role',
     exposure: 'direct',
     defaultRoles: CHIEF_ONLY,
     allowedRoles: CHIEF_ONLY
   },
   {
-    id: 'read_tasks',
-    label: '查看任务与汇报',
-    summary: '查看自己派发或执行的任务与最新汇报。',
-    category: 'role',
-    exposure: 'direct',
-    defaultRoles: CHIEF_AND_WORKER,
-    allowedRoles: CHIEF_AND_WORKER
-  },
-  {
-    id: 'archive_task',
-    label: '归档任务',
-    summary: '归档由自己派发的任务并结束执行者任务会话。仅 Chief 可用。',
+    id: 'open_session',
+    label: '开启会话',
+    summary: '与指定成员开启一条全新上下文的会话并下发任务。仅幕僚长可用。',
     category: 'role',
     exposure: 'direct',
     defaultRoles: CHIEF_ONLY,
     allowedRoles: CHIEF_ONLY
   },
   {
-    id: 'read_archives',
-    label: '查看任务归档',
-    summary: '列出或读取任务归档正文。仅 Chief 可用。',
+    id: 'send_message',
+    label: '发送消息',
+    summary: '向已开启的会话继续发送消息，用于返工或多轮对话。仅幕僚长可用。',
     category: 'role',
     exposure: 'direct',
     defaultRoles: CHIEF_ONLY,
     allowedRoles: CHIEF_ONLY
   },
   {
-    id: 'read_task_workspace',
-    label: '查看任务工作区',
-    summary: '跨任务只读查看执行者的工作区。仅 Chief 可用。',
+    id: 'close_session',
+    label: '关闭会话',
+    summary: '关闭已完成的会话并自动归档其上下文。仅幕僚长可用。',
     category: 'role',
     exposure: 'direct',
     defaultRoles: CHIEF_ONLY,
     allowedRoles: CHIEF_ONLY
-  },
-  {
-    id: 'report_task',
-    label: '汇报任务',
-    summary: '向派发者汇报当前任务。仅团队成员可用。',
-    category: 'role',
-    exposure: 'direct',
-    defaultRoles: WORKER_ONLY,
-    allowedRoles: WORKER_ONLY
   },
   {
     id: 'vault_request',
     label: '请求填写密钥',
-    summary: '弹卡片请求用户填写保险库密钥并授权给当前 bot。',
+    summary: '弹卡片请求用户填写保险库密钥并授权给当前 bot。仅系统管家可用。',
     category: 'role',
     exposure: 'deferred',
-    defaultRoles: SYSTEM_AND_CHIEF,
-    allowedRoles: SYSTEM_AND_CHIEF
+    defaultRoles: SYSTEM_ONLY,
+    allowedRoles: SYSTEM_ONLY
   },
 
   /* ------------------------------- 系统设置 ------------------------------- */

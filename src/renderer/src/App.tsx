@@ -1,5 +1,5 @@
 import { useCallback, type JSX } from 'react'
-import type { OrganizationView } from '@shared/organization'
+import type { OrganizationView, SessionView } from '@shared/organization'
 import {
   SettingsKeyLeaveConfirm,
   SettingsShell,
@@ -10,14 +10,14 @@ import { ArchiveView as ArchiveReading } from './components/ArchiveView'
 import { ChatPanel } from './components/ChatPanel'
 import { ManagementModals } from './components/ManagementModals'
 import { Sidebar } from './components/Sidebar'
-import { TaskConversationModal } from './components/TaskConversationModal'
+import { SessionConversationModal } from './components/SessionConversationModal'
 import { useArchive } from './hooks/useArchive'
 import { useChatView } from './hooks/useChatView'
 import { useGeneralSettings } from './hooks/useGeneralSettings'
 import { usePendingVaultRequests } from './hooks/usePendingVaultRequests'
 import { useSettings } from './hooks/useSettings'
 import { useSnapshot } from './hooks/useSnapshot'
-import { useTasks } from './hooks/useTasks'
+import { useSessions } from './hooks/useSessions'
 import { useTeamManagement } from './hooks/useTeamManagement'
 
 export type { ActiveView } from './lib/organization-view'
@@ -27,9 +27,9 @@ export default function App(): JSX.Element {
   const archive = useArchive()
   const chat = useChatView({ snapshot, setSnapshot, closeArchive: archive.closeArchive })
   const team = useTeamManagement({ snapshot, setSnapshot })
-  const tasks = useTasks({
+  const sessions = useSessions({
     activeView: chat.activeView,
-    activeOrganization: chat.activeOrganization
+    setSnapshot
   })
   const settings = useSettings({
     snapshot,
@@ -43,7 +43,7 @@ export default function App(): JSX.Element {
 
   const handleDismissToast = useCallback(
     (scope: AppToastScope): void => {
-      if (scope === 'taskConversation') tasks.setTaskConversationError(null)
+      if (scope === 'sessionConversation') sessions.setSessionConversationError(null)
       else if (scope === 'archiveError') archive.setArchiveError(null)
       else if (scope === 'archiveNotice') archive.setArchiveNotice(null)
       else chat.setActionError(null)
@@ -52,14 +52,16 @@ export default function App(): JSX.Element {
       archive.setArchiveError,
       archive.setArchiveNotice,
       chat.setActionError,
-      tasks.setTaskConversationError
+      sessions.setSessionConversationError
     ]
   )
 
   return (
     <div
       className="app-shell"
-      data-task-conversation-loading={tasks.taskConversationLoading ? 'true' : 'false'}
+      data-session-conversation-loading={
+        sessions.sessionConversationLoading ? 'true' : 'false'
+      }
     >
       <Sidebar
         snapshot={snapshot}
@@ -76,6 +78,17 @@ export default function App(): JSX.Element {
         onDeleteOrganization={(organization: OrganizationView) =>
           team.openOrganizationAction('delete_organization', organization)
         }
+        onOpenSession={(session: SessionView) =>
+          void sessions.openSessionConversation(session.organizationId, session.id)
+        }
+        onCloseSession={(session: SessionView) =>
+          void sessions.closeSession(session.organizationId, session.id)
+        }
+        closingSessionId={sessions.closingSessionId}
+        onOpenArchive={(session: SessionView) => {
+          if (!session.archiveId) return
+          void archive.openArchive(session.archiveId, '会话归档')
+        }}
         settingsOpen={settings.settingsOpen}
         onOpenSettings={settings.openSettings}
       />
@@ -94,6 +107,7 @@ export default function App(): JSX.Element {
           generalBusy={general.busy}
           generalError={general.error}
           onSetDebugMode={general.setDebugMode}
+          onSetWorkingDirectory={general.setWorkingDirectory}
           onKeyDraftChange={settings.changeKeyDraft}
           onApplyOperation={settings.applyOperation}
           onCheckBlock={settings.checkBlock}
@@ -118,10 +132,13 @@ export default function App(): JSX.Element {
           subjectInitials={chat.subject.initials}
           organizationId={chat.subject.organizationId}
           organizationName={chat.subject.organizationName}
-          chiefBotId={chat.subject.chiefBotId}
-          tasks={chat.visibleTasks}
-          taskEvents={chat.taskEvents}
-          onOpenTaskConversation={(taskId) => void tasks.openTaskConversation(taskId)}
+          sessions={chat.visibleSessions}
+          sessionEvents={chat.sessionEvents}
+          onOpenSessionConversation={(sessionId) => {
+            const organizationId = chat.subject?.organizationId
+            if (!organizationId) return
+            void sessions.openSessionConversation(organizationId, sessionId)
+          }}
           debugMode={general.debugMode}
           prefillDraft={chat.mainPrefill}
           onPrefillConsumed={chat.clearMainPrefill}
@@ -146,7 +163,7 @@ export default function App(): JSX.Element {
         <ManagementModals
           request={team.management}
           organizations={snapshot.organizations}
-          tasks={snapshot.tasks}
+          sessions={snapshot.sessions}
           busy={team.managementBusy}
           error={team.managementError}
           onCancel={team.cancelManagement}
@@ -154,16 +171,16 @@ export default function App(): JSX.Element {
         />
       ) : null}
 
-      {tasks.taskConversation ? (
-        <TaskConversationModal
-          conversation={tasks.taskConversation}
+      {sessions.sessionConversation ? (
+        <SessionConversationModal
+          conversation={sessions.sessionConversation}
           debugMode={general.debugMode}
-          onClose={tasks.closeTaskConversation}
+          onClose={sessions.closeSessionConversation}
         />
       ) : null}
 
       <AppToasts
-        taskConversationError={tasks.taskConversationError}
+        sessionConversationError={sessions.sessionConversationError}
         archiveError={archive.archiveError}
         archiveNotice={archive.archiveNotice}
         actionError={chat.actionError}
