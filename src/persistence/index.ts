@@ -138,6 +138,59 @@ class SqliteOrganizationRepository implements OrganizationRepository {
     return bot
   }
 
+  listPromptChapterViews(botId: string): orgs.PromptChapterView[] {
+    const bot = orgs.requireBot(this.conn, botId)
+    const role = bot.isMain ? 'system' : bot.isChief ? 'chief' : 'worker'
+    return orgs.listPromptChapterViews(bot, role)
+  }
+
+  updateResponsibilitiesChapter(
+    botId: string,
+    body: string,
+    actor: orgs.PromptChapterActor
+  ): BotRecord {
+    const bot = orgs.updateResponsibilitiesChapter(this.conn, botId, body, actor)
+    this.touchRevision()
+    return bot
+  }
+
+  addCustomPromptChapter(
+    botId: string,
+    input: { title: string; body: string },
+    actor: orgs.PromptChapterActor
+  ): { bot: BotRecord; chapter: import('../shared/organization').CustomPromptChapter } {
+    const result = orgs.addCustomPromptChapter(this.conn, botId, input, actor)
+    this.touchRevision()
+    return result
+  }
+
+  updateCustomPromptChapter(
+    botId: string,
+    input: { chapterIdOrTitle: string; title?: string; body?: string },
+    actor: orgs.PromptChapterActor
+  ): { bot: BotRecord; chapter: import('../shared/organization').CustomPromptChapter } {
+    const result = orgs.updateCustomPromptChapter(this.conn, botId, input, actor)
+    this.touchRevision()
+    return result
+  }
+
+  deleteCustomPromptChapter(
+    botId: string,
+    chapterIdOrTitle: string,
+    actor: orgs.PromptChapterActor
+  ): BotRecord {
+    const bot = orgs.deleteCustomPromptChapter(this.conn, botId, chapterIdOrTitle, actor)
+    this.touchRevision()
+    return bot
+  }
+
+  listPromptChapterRevisions(
+    botId: string,
+    limit?: number
+  ): import('../shared/organization').PromptChapterRevision[] {
+    return orgs.listPromptChapterRevisions(this.conn, botId, limit)
+  }
+
   deleteBot(input: DeleteBotInput): void {
     orgs.deleteBotRecord(this.conn, input, (botId) =>
       sessions.countOpenSessionsForBot(this.conn, botId)

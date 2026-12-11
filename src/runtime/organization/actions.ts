@@ -169,15 +169,15 @@ export class SystemActionService {
       input.responsibilities === undefined
         ? bot.responsibilities
         : requireText(input.responsibilities, '职责说明')
-    const nextSystemPrompt =
-      input.systemPrompt === undefined ? bot.systemPrompt : input.systemPrompt.trim()
+    const nextChapters =
+      input.customChapters === undefined ? bot.customChapters : input.customChapters
 
     let nextOrganizationId = bot.organizationId
     let changed =
       nextName !== bot.name ||
       nextTitle !== bot.title ||
       nextResponsibilities !== bot.responsibilities ||
-      nextSystemPrompt !== bot.systemPrompt ||
+      JSON.stringify(nextChapters) !== JSON.stringify(bot.customChapters) ||
       input.toolIds !== undefined ||
       input.skillIds !== undefined
 
@@ -533,6 +533,7 @@ export class SystemActionService {
           action.input.title !== undefined ||
           action.input.responsibilities !== undefined ||
           action.input.systemPrompt !== undefined ||
+          action.input.customChapters !== undefined ||
           action.input.organizationId !== undefined
         let bot = before
         if (hasProfileInput) {

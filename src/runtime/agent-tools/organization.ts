@@ -2,8 +2,8 @@
  * 系统管家专用的团队与成员管理工具。
  *
  * 只做创建、编辑和查看，不提供删除；写入仍走 SystemActionService，
- * 与界面 / IPC 共用同一套校验与落库路径。成员的名称、职位、职责、补充指令、
- * 工具和技能也在这里统一设置，工具只在 system 角色装配。
+ * 与界面 / IPC 共用同一套校验与落库路径。成员的名称、简介、职责、自定义章节、
+ * 工具和技能也在这里统一设置；创建后不能再改提示词章节。工具只在 system 角色装配。
  */
 import type {
   BotRecord,
@@ -38,7 +38,7 @@ function assertSystem(identity: AgentIdentity): void {
   }
 }
 
-/** 允许空字符串：编辑描述、补充指令时，空值表示清空。 */
+/** 允许空字符串：编辑描述时，空值表示清空。 */
 function stringAllowEmpty(params: Record<string, unknown>, key: string): string | undefined {
   const raw = params[key]
   if (raw === undefined || raw === null) return undefined
@@ -65,6 +65,26 @@ function optionalStringList(
   })
 }
 
+function parseCustomChaptersParam(
+  raw: unknown,
+  label: string
+): Array<{ title: string; body: string }> | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw)) {
+    throw new ToolArgumentError(`${label} 必须是数组，例如 [{ "title": "用户偏好", "body": "..." }]。`)
+  }
+  return raw.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new ToolArgumentError(`${label}[${index}] 必须是对象，包含 title 与 body。`)
+    }
+    const record = item as Record<string, unknown>
+    const title = typeof record.title === 'string' ? record.title.trim() : ''
+    const body = typeof record.body === 'string' ? record.body : ''
+    if (!title) throw new ToolArgumentError(`${label}[${index}] 缺少 title。`)
+    return { title, body }
+  })
+}
+
 function draftFrom(raw: unknown, label: string): NewBotDraft {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ToolArgumentError(`${label} 必须是对象，包含 name 与 responsibilities。`)
@@ -75,15 +95,23 @@ function draftFrom(raw: unknown, label: string): NewBotDraft {
     typeof record.responsibilities === 'string' ? record.responsibilities.trim() : ''
   if (!name) throw new ToolArgumentError(`${label} 缺少 name。`)
   if (!responsibilities) throw new ToolArgumentError(`${label} 缺少 responsibilities。`)
-  const title =
-    typeof record.title === 'string' && record.title.trim() ? record.title.trim() : undefined
-  const customInstructions =
+  const brief =
+    (typeof record.brief === 'string' && record.brief.trim() ? record.brief.trim() : undefined) ??
+    (typeof record.title === 'string' && record.title.trim() ? record.title.trim() : undefined)
+  const customChapters = parseCustomChaptersParam(record.customChapters, `${label}.customChapters`)
+  const legacy =
     typeof record.customInstructions === 'string'
       ? record.customInstructions.trim()
       : typeof record.systemPrompt === 'string'
         ? record.systemPrompt.trim()
         : undefined
-  return { name, title, responsibilities, systemPrompt: customInstructions }
+  return {
+    name,
+    title: brief,
+    responsibilities,
+    customChapters,
+    systemPrompt: legacy
+  }
 }
 
 function draftParam(params: Record<string, unknown>, key: string): NewBotDraft | undefined {
@@ -171,7 +199,7 @@ function botRole(bot: BotRecord): ToolRole {
 }
 
 function botSummary(bot: BotRecord) {
-  return { botId: bot.id, name: bot.name, title: bot.title }
+  return { botId: bot.id, name: bot.name, brief: bot.title, title: bot.title }
 }
 
 function toolsForBot(services: AgentServices, bot: BotRecord) {
@@ -197,7 +225,7 @@ function botView(services: AgentServices, bot: BotRecord, skills: SkillList) {
     responsibilities: bot.responsibilities,
     organizationId: bot.organizationId,
     isChief: bot.isChief,
-    customInstructions: bot.systemPrompt,
+    customChapters: bot.customChapters,
     tools: toolsForBot(services, bot),
     skills: skillsForBot(skills, bot.id)
   }
@@ -271,7 +299,7 @@ function readOrganizationTool(options: OrganizationToolOptions): unknown {
     name: 'read_organization',
     label: '查看团队与成员',
     description:
-      '只读。返回所有团队、Chief、成员，以及每个成员的补充指令、已授权工具和可见技能；' +
+      '只读。返回所有团队、Chief、成员，以及每个成员的职责、自定义章节、已授权工具和可见技能；' +
       '同时返回当前角色可配置的工具目录与可用技能目录。创建 / 编辑前先用它确认现状和 id。' +
       '可传 team（团队 id 或名称）只看一个团队。只有系统管家可以调用。',
     exposure: 'direct',
@@ -355,15 +383,29 @@ function manageTeamTool(options: OrganizationToolOptions): unknown {
           description: 'create 用：新建一个 bot 作为 Chief；与 existingChief 二选一。',
           properties: {
             name: { type: 'string', description: 'Chief 名称。' },
-            title: { type: 'string', description: '职位，例如「团队负责人」；可选。' },
+            brief: { type: 'string', description: '简介，一句话介绍；可选。' },
+            title: { type: 'string', description: '兼容旧调用，等同 brief。' },
             responsibilities: { type: 'string', description: '职责说明。' },
+            customChapters: {
+              type: 'array',
+              description: '创建时可选的自定义提示词章节，每项含 title 与 body。',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  body: { type: 'string' }
+                },
+                required: ['title'],
+                additionalProperties: false
+              }
+            },
             customInstructions: {
               type: 'string',
-              description: '追加在内置提示词后的少量补充指令；可选。'
+              description: '兼容旧调用：会转成名为「补充说明」的自定义章节。'
             },
             systemPrompt: {
               type: 'string',
-              description: '兼容旧调用，等同 customInstructions；新调用请用 customInstructions。'
+              description: '兼容旧调用，等同 customInstructions。'
             }
           },
           required: ['name', 'responsibilities'],
@@ -507,11 +549,11 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
     name: 'manage_member',
     label: '管理成员',
     description:
-      '创建或编辑团队成员，不删除。action=create：必填 team、name、responsibilities；可传 title、customInstructions、tools、skills。' +
-      'action=update：必填 member（bot id 或名称）；可改 name、title、responsibilities、customInstructions、tools、skills。' +
+      '创建或编辑团队成员，不删除。action=create：必填 team、name、responsibilities；可传 brief（简介）、customChapters、tools、skills。' +
+      '创建时最少填名称、简介、职责；用户有额外要求时可加 customChapters。' +
+      'action=update：必填 member（bot id 或名称）；可改 name、brief、tools、skills。创建后不能再改职责或自定义章节（提示词由幕僚长维护）。' +
       'tools / skills 传数组表示精确替换：传空数组就是全部关闭，省略表示不改。' +
-      '工具只能从该成员角色允许的目录里选（先用 read_organization 查看），技能必须是可用且非 manualOnly 的技能。' +
-      'customInstructions 只放身份与职责未覆盖的少量补充。只有系统管家可以调用。',
+      '工具只能从该成员角色允许的目录里选（先用 read_organization 查看），技能必须是可用且非 manualOnly 的技能。只有系统管家可以调用。',
     exposure: 'direct',
     annotations: { readOnlyHint: false, openWorldHint: false },
     parameters: {
@@ -525,19 +567,32 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
         team: { type: 'string', description: 'create 必填：目标团队 id 或名称。' },
         member: { type: 'string', description: 'update 必填：成员 bot id 或名称。' },
         name: { type: 'string', description: 'create 必填、update 可选：成员名称，团队内唯一。' },
-        title: { type: 'string', description: '职位；可选。update 传空字符串恢复为「成员」。' },
+        brief: { type: 'string', description: '简介；create 可选，update 可改。' },
+        title: { type: 'string', description: '兼容旧调用，等同 brief。' },
         responsibilities: {
           type: 'string',
-          description: 'create 必填、update 可选：职责说明。'
+          description: 'create 必填：职责说明。update 不可再改提示词章节。'
+        },
+        customChapters: {
+          type: 'array',
+          description: 'create 可选：自定义提示词章节，每项含 title 与 body。update 不可用。',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              body: { type: 'string' }
+            },
+            required: ['title'],
+            additionalProperties: false
+          }
         },
         customInstructions: {
           type: 'string',
-          description:
-            '追加在内置提示词后的少量补充指令；update 传空字符串表示清空。'
+          description: '兼容旧调用：create 时转成「补充说明」章节；update 不可用。'
         },
         systemPrompt: {
           type: 'string',
-          description: '兼容旧调用，等同 customInstructions；新调用请用 customInstructions。'
+          description: '兼容旧调用，等同 customInstructions。'
         },
         tools: {
           type: 'array',
@@ -575,8 +630,10 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
             responsibilities: requiredText(params, 'responsibilities', '职责说明'),
             organizationId: organization.id
           }
-          const title = textParam(params, 'title')
-          if (title !== undefined) input.title = title
+          const brief = textParam(params, 'brief') ?? textParam(params, 'title')
+          if (brief !== undefined) input.title = brief
+          const customChapters = parseCustomChaptersParam(params.customChapters, 'customChapters')
+          if (customChapters !== undefined) input.customChapters = customChapters
           const customInstructions =
             stringAllowEmpty(params, 'customInstructions') ??
             stringAllowEmpty(params, 'systemPrompt')
@@ -621,17 +678,22 @@ function manageMemberTool(options: OrganizationToolOptions): unknown {
             throw new ToolArgumentError(`「${team.name}」是系统团队，不能编辑其成员。`)
           }
         }
+        if (
+          params.responsibilities !== undefined ||
+          params.customChapters !== undefined ||
+          params.customInstructions !== undefined ||
+          params.systemPrompt !== undefined
+        ) {
+          throw new ToolArgumentError(
+            '创建之后不能再改职责或自定义章节；请让该团队幕僚长使用 manage_prompt_chapters。'
+          )
+        }
         const input: UpdateBotInput = { botId: bot.id }
         const name = textParam(params, 'name')
         if (name !== undefined) input.name = name
-        const title = stringAllowEmpty(params, 'title')
-        if (title !== undefined) input.title = title
-        const responsibilities = textParam(params, 'responsibilities')
-        if (responsibilities !== undefined) input.responsibilities = responsibilities
-        const customInstructions =
-          stringAllowEmpty(params, 'customInstructions') ??
-          stringAllowEmpty(params, 'systemPrompt')
-        if (customInstructions !== undefined) input.systemPrompt = customInstructions
+        const brief =
+          stringAllowEmpty(params, 'brief') ?? stringAllowEmpty(params, 'title')
+        if (brief !== undefined) input.title = brief
         const tools = optionalStringList(params, 'tools', '工具 id')
         if (tools !== undefined) input.toolIds = tools
         const skills = optionalStringList(params, 'skills', '技能 id')

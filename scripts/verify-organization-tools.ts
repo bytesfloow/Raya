@@ -5,7 +5,7 @@
  * - read_organization / manage_team / manage_member 只装配给 system；
  * - 幕僚长拿到四个会话工具，团队成员拿不到任何会话工具；
  * - 创建团队、创建成员、编辑团队、编辑成员；
- * - 成员系统提示词追加、工具精确替换、技能可见性；
+ * - 创建时写入自定义章节、工具精确替换、技能可见性；创建后不能改提示词；
  * - 非角色允许的工具、无效技能、非系统身份调用会被拒绝。
  *
  * 运行：
@@ -162,9 +162,9 @@ async function main(): Promise<void> {
     description: '数据与分析',
     newChief: {
       name: '小林',
-      title: '团队负责人',
+      brief: '团队负责人',
       responsibilities: '统筹数据工作',
-      customInstructions: '回答时先给结论。'
+      customChapters: [{ title: '回复风格', body: '回答时先给结论。' }]
     }
   })
   const dataOrg = repo.listOrganizations().find((organization) => organization.name === '数据组')
@@ -180,9 +180,9 @@ async function main(): Promise<void> {
     action: 'create',
     team: '数据组',
     name: '小周',
-    title: '分析师',
+    brief: '分析师',
     responsibilities: '数据分析',
-    customInstructions: '只输出表格。',
+    customChapters: [{ title: '交付要求', body: '只输出表格。' }],
     tools: ['read_file', 'write_file'],
     skills: [analysisSkill.id]
   })
@@ -193,13 +193,14 @@ async function main(): Promise<void> {
   ok(
     'create-member-applied-with-resources',
     createdMember.isError !== true &&
-      member?.systemPrompt === '只输出表格。' &&
-      toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').size === 2 &&
-      toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').has('read_file') &&
-      toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').has('write_file') &&
+      member?.customChapters.some((chapter) => chapter.title === '交付要求' && chapter.body === '只输出表格。') ===
+        true &&
+      toolAuthorization.effectiveGrantedToolIds(member!.id, 'worker').size === 2 &&
+      toolAuthorization.effectiveGrantedToolIds(member!.id, 'worker').has('read_file') &&
+      toolAuthorization.effectiveGrantedToolIds(member!.id, 'worker').has('write_file') &&
       skillsAfterCreate.skills
         .find((skill) => skill.id === analysisSkill.id)
-        ?.visibleBotIds.includes(member.id) !== false,
+        ?.visibleBotIds.includes(member!.id) !== false,
     textOf(createdMember)
   )
   assert.ok(member)
@@ -224,24 +225,35 @@ async function main(): Promise<void> {
     readMember ? JSON.stringify(readMember) : textOf(readTeam).slice(0, 220)
   )
 
+  const rejectPromptUpdate = await manageMember.execute('member-update-prompt', {
+    action: 'update',
+    member: '小周',
+    responsibilities: '试图改职责'
+  })
+  ok(
+    'update-member-rejects-prompt-changes',
+    rejectPromptUpdate.isError === true &&
+      textOf(rejectPromptUpdate).includes('不能再改职责或自定义章节'),
+    textOf(rejectPromptUpdate)
+  )
+
   const updatedMember = await manageMember.execute('member-update', {
     action: 'update',
     member: '小周',
-    customInstructions: '',
     tools: ['read_file'],
     skills: []
   })
-  const memberAfter = repo.getBot(member.id)
+  const memberAfter = repo.getBot(member!.id)
   const skillAfter = await skills.list()
   ok(
     'update-member-applied-with-resources',
     updatedMember.isError !== true &&
-      memberAfter?.systemPrompt === '' &&
-      toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').size === 1 &&
-      toolAuthorization.effectiveGrantedToolIds(member.id, 'worker').has('read_file') &&
+      memberAfter?.customChapters.some((chapter) => chapter.title === '交付要求') === true &&
+      toolAuthorization.effectiveGrantedToolIds(member!.id, 'worker').size === 1 &&
+      toolAuthorization.effectiveGrantedToolIds(member!.id, 'worker').has('read_file') &&
       skillAfter.skills
         .find((skill) => skill.id === analysisSkill.id)
-        ?.visibleBotIds.includes(member.id) === false,
+        ?.visibleBotIds.includes(member!.id) === false,
     textOf(updatedMember)
   )
 
@@ -325,16 +337,18 @@ async function main(): Promise<void> {
   const chiefPrompt = buildChiefPrompt({
     organization,
     chief,
-    skills: [],
-    customInstructions: chief.systemPrompt
+    skills: []
   })
   ok(
     'chief-prompt-renders-own-duties-and-rules',
     chiefPrompt.text.includes('职责：') &&
       chiefPrompt.text.includes('统筹数据工作') &&
       chiefPrompt.text.includes('回答时先给结论。') &&
-      chiefPrompt.text.includes('团队组织规则'),
-    'chief prompt contains own responsibilities, rules and custom instructions'
+      chiefPrompt.text.includes('团队组织规则') &&
+      chiefPrompt.text.includes('优先串行执行') &&
+      chiefPrompt.sections.some((section) => section.id === 'raya-intro') &&
+      chiefPrompt.sections.some((section) => section.title === '回复风格'),
+    'chief prompt contains own responsibilities, rules and custom chapters'
   )
 
   const chiefIdentity: AgentIdentity = {
@@ -362,8 +376,8 @@ async function main(): Promise<void> {
   const chiefToolNames = chiefTools.map((tool) => toolNameOf(tool))
   ok(
     'chief-gets-session-tools',
-    ['member_status', 'open_session', 'send_message', 'close_session'].every((name) =>
-      chiefToolNames.includes(name)
+    ['member_status', 'open_session', 'send_message', 'close_session', 'manage_prompt_chapters'].every(
+      (name) => chiefToolNames.includes(name)
     ),
     chiefToolNames.join(', ')
   )

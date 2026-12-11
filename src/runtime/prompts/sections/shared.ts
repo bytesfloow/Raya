@@ -1,17 +1,19 @@
 /**
- * 精简版提示词的共享片段。
+ * 章节化提示词的共享片段。
  *
- * 只保留“我是谁、我和谁一起工作、我会什么”这三类事实；
- * 工具用法由工具定义说明，工作方法由模型自己判断。
+ * 只保留身份、内置事实与可编辑章节正文；工具用法由工具定义说明。
  */
-import type { BotRecord, OrganizationView } from '../../../shared/organization'
+import type { BotRecord, CustomPromptChapter, OrganizationView } from '../../../shared/organization'
 import type { SkillPromptEntry } from '../../../shared/skills'
 import { renderSkillCatalog } from '../../skills/catalog'
+import type { PromptSection, PromptSectionSource } from '../types'
 
 /**
  * 用户定稿的产品介绍。只放进系统管家和 Chief；团队成员的身份句不提产品名。
  */
-export const RAYA_PRODUCT_INTRO = `Raya 是一款支持多智能体协作的桌面应用，用户可在应用内创建智能体团队，每个团队负责特定领域的任务，比如开发团队、设计团队、运营团队等。
+export const RAYA_PRODUCT_INTRO = `你是 Raya 中的一个智能体。
+
+Raya 是一款支持多智能体协作的桌面应用，用户可在应用内创建智能体团队，每个团队负责特定领域的任务，比如开发团队、设计团队、运营团队等。
 
 团队组成：一名 Chief 加多名不同专业、不同岗位的 Worker，比如 编码、测试、UI 设计。
 
@@ -19,36 +21,28 @@ Chief 是团队核心，主要负责跟用户对话，理解用户交付的任�
 
 应用内置【系统管家】智能体，系统管家负责系统设置（比如模型绑定、密钥管理、预选模型等）、创建/修改团队、创建/修改团队成员等系统内部的管理事务，不负责开发、设计、调研、生产等任何外部业务。`
 
-export function renderRoleIdentity(input: {
-  organization: OrganizationView
-  bot: BotRecord
-  roleLabel: '团队 Chief' | '成员'
-}): string {
-  const { organization, bot, roleLabel } = input
-  const lines = [
-    roleLabel === '成员'
-      ? `你是「${organization.name}」的成员「${bot.name}」。`
-      : `你是 Raya 中「${organization.name}」的${roleLabel}「${bot.name}」。`
-  ]
-  // 空行分段：身份句、岗位、职责各自独立成段，调试弹窗按原文展示时不粘连。
-  lines.push('', `岗位：${bot.title}`)
-
-  const responsibilities = [bot.responsibilities].filter(Boolean)
-  if (responsibilities.length > 0) {
-    lines.push('', '职责：', ...responsibilities.map((item) => `- ${item}`))
-  }
+/** 身份：名称 + 简介。不算可编辑章节。 */
+export function renderIdentity(bot: BotRecord): string {
+  const brief = bot.title.trim()
+  const lines = [`名称：${bot.name}`]
+  if (brief) lines.push(`简介：${brief}`)
   return lines.join('\n')
 }
 
-/** 团队成员：列出除自己以外的所有人，Chief 与普通成员用角色标签区分。 */
+export function renderResponsibilities(bot: BotRecord): string {
+  const text = bot.responsibilities.trim()
+  return text ? `职责：\n${text}` : ''
+}
+
+/** 团队成员名单：列出除自己以外的所有人。仅幕僚长注入。 */
 export function teamMemberLines(organization: OrganizationView, excludeBotId: string): string {
   const members = organization.bots.filter((bot) => bot.id !== excludeBotId)
   if (members.length === 0) return '- 暂无其他成员。'
   return members
     .map((bot) => {
       const role = bot.isChief ? 'Chief' : '成员'
-      const title = bot.title && bot.title !== '成员' ? ` · ${bot.title}` : ''
-      return `- ${bot.name}（${role}${title}）：${bot.responsibilities}`
+      const brief = bot.title && bot.title !== '成员' ? ` · ${bot.title}` : ''
+      return `- ${bot.name}（${role}${brief}）：${bot.responsibilities}`
     })
     .join('\n')
 }
@@ -57,8 +51,51 @@ export function renderSkills(skills: SkillPromptEntry[]): string {
   return renderSkillCatalog(skills)
 }
 
-/** 成员级补充说明：只写身份段未覆盖的临时要求。 */
-export function renderCustomInstructions(text: string): string {
-  const trimmed = text.trim()
-  return trimmed ? `补充：${trimmed}` : ''
+export function renderCustomChapters(chapters: CustomPromptChapter[]): Array<{
+  id: string
+  title: string
+  text: string
+}> {
+  return chapters
+    .map((chapter) => {
+      const body = chapter.body.trim()
+      if (!body) return null
+      return {
+        id: `custom:${chapter.id}`,
+        title: chapter.title,
+        text: `${chapter.title}：\n${body}`
+      }
+    })
+    .filter((item): item is { id: string; title: string; text: string } => item !== null)
+}
+
+/** 把自定义章节追加进固定 spec 之后，供 compose 使用。 */
+export function appendCustomChapterSections<Context extends { bot: BotRecord }>(
+  fixed: Array<PromptSection<Context>>,
+  getBot: (context: Context) => BotRecord = (context) => context.bot
+): Array<PromptSection<Context>> {
+  return [
+    ...fixed,
+    {
+      id: 'custom-chapters',
+      title: '自定义章节',
+      source: 'custom' as PromptSectionSource,
+      render: (context) => {
+        const parts = renderCustomChapters(getBot(context).customChapters).map((item) => item.text)
+        return parts.join('\n\n')
+      }
+    }
+  ]
+}
+
+/** 逐章展开自定义章节，便于调试面板按真实标题显示。 */
+export function expandCustomChapterSections(
+  chapters: CustomPromptChapter[]
+): Array<{ id: string; title: string; source: PromptSectionSource; text: string }> {
+  return renderCustomChapters(chapters).map((item) => ({
+    id: item.id,
+    title: item.title,
+    source: 'custom' as const,
+    text: item.text
+  }))
 }

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { MAIN_BOT_ID, nowIso } from './db'
 
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 14
 
 export function initializeDatabase(db: DatabaseSync, databasePath: string): void {
   migrate(db, databasePath)
@@ -39,12 +39,78 @@ function migrate(db: DatabaseSync, databasePath: string): void {
 
 /** 增量列：老库缺列就补，已有则跳过；可重复执行。 */
 function applyAdditiveMigrations(db: DatabaseSync): void {
-  // 成员级补充指令：追加在内置角色提示词之后。
+  // 成员级补充指令：追加在内置角色提示词之后（已迁移到 custom_chapters）。
   addColumnIfMissing(db, 'bots', 'system_prompt', "system_prompt TEXT NOT NULL DEFAULT ''")
+  // 自定义提示词章节 JSON：[{ id, title, body }, ...]
+  addColumnIfMissing(db, 'bots', 'custom_chapters', "custom_chapters TEXT NOT NULL DEFAULT '[]'")
+  createPromptChapterRevisionsTable(db)
+  migrateSystemPromptToCustomChapters(db)
   // 技能可见关系：技能内容在磁盘上，这里只存「谁可以看到」。
   createSkillGrantsTable(db)
   // 工具授权覆盖：只存与角色默认不同的项。
   createToolGrantsTable(db)
+}
+
+function createPromptChapterRevisionsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS prompt_chapter_revisions (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
+      actor_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+      actor_name TEXT NOT NULL,
+      chapter_id TEXT NOT NULL,
+      chapter_title TEXT NOT NULL,
+      action TEXT NOT NULL CHECK (action IN ('add', 'update', 'delete')),
+      before_body TEXT,
+      after_body TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_prompt_chapter_revisions_bot
+      ON prompt_chapter_revisions(bot_id, created_at DESC);
+  `)
+}
+
+/**
+ * 把旧 system_prompt 迁成一个「补充说明」自定义章节。
+ * 可重复执行：仅当 custom_chapters 为空且 system_prompt 非空时迁移。
+ */
+function migrateSystemPromptToCustomChapters(db: DatabaseSync): void {
+  const exists = db
+    .prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'bots'")
+    .get() as { hit: number } | undefined
+  if (!exists) return
+  const columns = db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>
+  if (!columns.some((item) => item.name === 'custom_chapters')) return
+  if (!columns.some((item) => item.name === 'system_prompt')) return
+
+  const rows = db
+    .prepare('SELECT id, system_prompt, custom_chapters FROM bots')
+    .all() as Array<{ id: string; system_prompt: string; custom_chapters: string }>
+  const update = db.prepare(
+    'UPDATE bots SET custom_chapters = ?, system_prompt = ?, updated_at = ? WHERE id = ?'
+  )
+  const now = nowIso()
+  for (const row of rows) {
+    const legacy = (row.system_prompt ?? '').trim()
+    if (!legacy) continue
+    let chapters: unknown
+    try {
+      chapters = JSON.parse(row.custom_chapters || '[]')
+    } catch {
+      chapters = []
+    }
+    if (Array.isArray(chapters) && chapters.length > 0) continue
+    const next = [
+      {
+        id: `chapter-migrated-${row.id}`,
+        title: '补充说明',
+        body: legacy
+      }
+    ]
+    update.run(JSON.stringify(next), '', now, row.id)
+  }
 }
 
 function createSkillGrantsTable(db: DatabaseSync): void {
@@ -253,6 +319,7 @@ function createSchema(db: DatabaseSync): void {
         title TEXT NOT NULL DEFAULT '',
         responsibilities TEXT NOT NULL DEFAULT '',
         system_prompt TEXT NOT NULL DEFAULT '',
+        custom_chapters TEXT NOT NULL DEFAULT '[]',
         organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
         is_chief INTEGER NOT NULL DEFAULT 0 CHECK (is_chief IN (0, 1)),
         is_main INTEGER NOT NULL DEFAULT 0 CHECK (is_main IN (0, 1)),
@@ -271,6 +338,7 @@ function createSchema(db: DatabaseSync): void {
     `)
     createSkillGrantsTable(db)
     createToolGrantsTable(db)
+    createPromptChapterRevisionsTable(db)
     createSessionTables(db)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
     db.exec('COMMIT;')

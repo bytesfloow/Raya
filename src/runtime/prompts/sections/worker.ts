@@ -1,43 +1,32 @@
 import type { PromptSpec, SessionPromptContext } from '../types'
-import {
-  renderCustomInstructions,
-  renderRoleIdentity,
-  renderSkills,
-  teamMemberLines
-} from './shared'
+import { renderIdentity, renderResponsibilities, renderSkills } from './shared'
 
 export const sessionPromptSpec: PromptSpec<SessionPromptContext> = {
-  version: 'session@2',
+  version: 'session@3',
   sections: [
     {
       id: 'identity',
       title: '身份',
       source: 'role',
-      render: ({ organization, member }) =>
-        renderRoleIdentity({
-          organization,
-          bot: member,
-          roleLabel: '成员'
-        })
+      render: ({ member }) => renderIdentity(member)
     },
     {
-      id: 'members',
-      title: '团队成员',
-      source: 'context',
-      render: ({ organization, member }) => `团队成员：
-${teamMemberLines(organization, member.id)}`
+      id: 'role',
+      title: '角色定位',
+      source: 'role',
+      render: ({ member }) => `你是「${member.name}」。`
+    },
+    {
+      id: 'responsibilities',
+      title: '职责',
+      source: 'custom',
+      render: ({ member }) => renderResponsibilities(member)
     },
     {
       id: 'skills',
       title: '技能目录',
       source: 'context',
       render: ({ skills }) => renderSkills(skills)
-    },
-    {
-      id: 'custom-instructions',
-      title: '补充说明',
-      source: 'custom',
-      render: ({ customInstructions }) => renderCustomInstructions(customInstructions)
     }
   ]
 }

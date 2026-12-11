@@ -81,6 +81,7 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   open_session: '正在开启会话…',
   send_message: '正在发送消息…',
   close_session: '正在关闭会话…',
+  manage_prompt_chapters: '正在维护提示词章节…',
   tool_search: '正在搜索工具…',
   read_organization: '正在读取团队与成员…',
   manage_team: '正在管理团队…',

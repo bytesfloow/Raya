@@ -10,6 +10,7 @@
 import { createComputerTools } from './tools'
 import { createShellTool } from './shell'
 import { createOrganizationTools } from '../agent-tools/organization'
+import { createPromptChapterTools } from '../agent-tools/prompt-chapters'
 import { createSessionTools } from '../agent-tools/sessions'
 import { createSystemTools } from '../system-tools'
 import type { AgentRole, AgentIdentity, AgentServices, SessionGateway } from '../agent-tools/support'
@@ -106,6 +107,7 @@ export async function createToolsForRole(options: RayaToolsetOptions): Promise<u
         ...computerTools,
         shell,
         ...createSessionTools({ identity, gateway: requireSessionGateway(services) }),
+        ...createPromptChapterTools({ identity, services }),
         ...systemTools
       ]
       break

@@ -45,6 +45,7 @@ import type { AppliedAction, SystemAction, SystemActionService } from '../organi
 import type { SessionBackend } from './backend'
 import { interruptedTurnNotice } from './interrupted'
 import { buildChiefPrompt, buildMainBotPrompt, buildSessionPrompt } from '../prompts/build'
+import type { BuiltPrompt } from '../prompts/types'
 import { ConversationService, readOnlyReasonFor } from './service'
 import {
   abortedNoticeFor,
@@ -233,6 +234,8 @@ export class ConversationManager implements SessionGateway {
   private readonly debugSnapshots: ChatDebugSnapshotStore
   /** 因正在生成而推迟的会话重建；每个会话只保留最新的一次。 */
   private readonly deferredRebuilds = new Map<string, DeferredSessionRebuild>()
+  /** 提示词章节已变，但要等该对话下一次对方发来新消息才重建提示词。 */
+  private readonly pendingPromptRefresh = new Set<string>()
 
   constructor(options: ConversationManagerOptions) {
     this.repo = options.repo
@@ -360,6 +363,7 @@ export class ConversationManager implements SessionGateway {
 
   async send(conversationId: string, text: string): Promise<ChatSessionState> {
     this.assertUserFacingConversation(conversationId)
+    await this.applyPendingPromptRefresh(conversationId)
     const service = await this.getService(conversationId)
     await service.startSend(text)
     return service.getState()
@@ -879,6 +883,7 @@ export class ConversationManager implements SessionGateway {
     if (!message) throw new Error('消息不能为空。')
     const prepared = await this.withInputs(message, input.inputs)
 
+    await this.applyPendingPromptRefresh(session.conversationId)
     const service = await this.getService(session.conversationId)
     const result = await service.sendUserMessage(prepared.text, {
       allowQueue: true,
@@ -1247,8 +1252,122 @@ export class ConversationManager implements SessionGateway {
       protectedPaths: this.protectedPaths(),
       readOnlyPaths: this.skills
         ? [this.skills.builtinRoot, this.skills.userRoot]
-        : undefined
+        : undefined,
+      promptRefresh: {
+        markBot: (botId) => this.markPromptRefreshForBot(botId)
+      }
     }
+  }
+
+  /** 章节变更后登记受影响对话；不立刻重建，避免同一轮 tool result 请求换上新提示词。 */
+  private markPromptRefreshForBot(botId: string): void {
+    for (const conversationId of this.conversationIdsForBot(botId)) {
+      this.pendingPromptRefresh.add(conversationId)
+      console.log(
+        `[raya:chat] prompt refresh pending conversation=${conversationId} bot=${botId}`
+      )
+    }
+  }
+
+  private conversationIdsForBot(botId: string): string[] {
+    const ids: string[] = []
+    const base = this.repo.getSnapshotBase()
+    if (base.mainBot.id === botId) ids.push(MAIN_CONVERSATION_ID)
+    for (const organization of base.organizations) {
+      const chief = organization.bots.find((bot) => bot.isChief)
+      if (chief?.id === botId) ids.push(`chief:${organization.id}`)
+      for (const session of this.store.listSessionViews()) {
+        if (session.memberBotId === botId && session.status === 'open') {
+          ids.push(session.conversationId)
+        }
+      }
+    }
+    return ids
+  }
+
+  /**
+   * 用户侧下一次往上下文发消息时换上最新提示词。
+   * - 幕僚长 / 系统管家：界面 send
+   * - 成员会话：幕僚长 open_session / send_message（对方发来的新消息）
+   */
+  private async applyPendingPromptRefresh(conversationId: string): Promise<void> {
+    if (!this.pendingPromptRefresh.has(conversationId)) return
+    const existing = this.services.get(conversationId)
+    if (existing) {
+      const phase = existing.getState().phase
+      if (phase === 'streaming' || phase === 'cancelling') {
+        // 正在生成：这条消息会排队（或插话后在本轮结束时送达）。
+        // 保留 pending，等它真正送达前由 beforeQueuedUserMessage 换上新提示词；
+        // 不登记 deferredRebuilds，避免回合结束时的延迟重建关掉服务、丢掉排队消息。
+        return
+      }
+      await this.rebuildSession(
+        conversationId,
+        existing,
+        this.botIdForConversation(conversationId),
+        '提示词章节已更新，按最新章节重建会话提示词。'
+      )
+    }
+    this.pendingPromptRefresh.delete(conversationId)
+  }
+
+  /**
+   * 排队的用户消息送达前：若该对话有待生效的章节变更，就在原服务上换掉底层会话的提示词。
+   * 服务本身和它的排队消息都保留。
+   */
+  private async applyPendingPromptRefreshBeforeQueuedMessage(
+    conversationId: string
+  ): Promise<void> {
+    if (!this.pendingPromptRefresh.has(conversationId)) return
+    const existing = this.services.get(conversationId)
+    if (!existing) {
+      this.pendingPromptRefresh.delete(conversationId)
+      return
+    }
+    const prompt = await this.buildPromptForConversation(conversationId)
+    if (!prompt) return
+    await existing.reloadSystemPrompt(prompt.text, {
+      version: prompt.version,
+      sections: prompt.sections
+    })
+    this.pendingPromptRefresh.delete(conversationId)
+    console.log(
+      '[raya:chat] prompt refresh applied before queued message conversation=' + conversationId
+    )
+  }
+
+  /** 按当前资料重新拼出某个对话的系统提示词；与创建该对话服务时用的是同一套拼装。 */
+  private async buildPromptForConversation(
+    conversationId: string
+  ): Promise<BuiltPrompt | null> {
+    if (conversationId === MAIN_CONVERSATION_ID) {
+      const mainBot = this.repo.getSnapshotBase().mainBot
+      return buildMainBotPrompt({ mainBot, skills: await this.skillsForBot(mainBot.id) })
+    }
+    if (conversationId.startsWith('chief:')) {
+      const organizationId = conversationId.slice('chief:'.length)
+      const organization = this.repo.getOrganization(organizationId)
+      const chief = organization?.bots.find((bot) => bot.isChief)
+      if (!organization || !chief) return null
+      return buildChiefPrompt({
+        organization,
+        chief,
+        skills: await this.skillsForBot(chief.id)
+      })
+    }
+    const sessionId = sessionIdFromConversation(conversationId)
+    const session = sessionId ? this.store.getSession(sessionId) : null
+    if (!session) return null
+    const organization = this.repo.getOrganization(session.organizationId)
+    const member = organization?.bots.find((bot) => bot.id === session.memberBotId)
+    if (!organization || !member) return null
+    return buildSessionPrompt({
+      organization,
+      member,
+      session,
+      chiefName: session.chiefName,
+      skills: await this.skillsForBot(member.id)
+    })
   }
 
   /** 文件工具一律拒绝访问的路径：数据库、密钥 / 保险库文件。 */
@@ -1314,8 +1433,13 @@ export class ConversationManager implements SessionGateway {
     try {
       const service = await promise
       this.services.set(conversationId, service)
+      service.setBeforeQueuedUserMessage(() =>
+        this.applyPendingPromptRefreshBeforeQueuedMessage(conversationId)
+      )
       // 新服务已经是按最新工具 / 角色装配的，旧的推迟重建就没有意义了。
       this.deferredRebuilds.delete(conversationId)
+      // 新服务按最新章节装配，之前登记的提示词刷新已经没有意义。
+      this.pendingPromptRefresh.delete(conversationId)
       return service
     } finally {
       this.creating.delete(conversationId)
@@ -1422,8 +1546,7 @@ export class ConversationManager implements SessionGateway {
     const { tools } = await this.toolsForRole(role, identity)
     const prompt = buildMainBotPrompt({
       mainBot,
-      skills,
-      customInstructions: mainBot.systemPrompt
+      skills
     })
     const service = new ConversationService({
       conversationId,
@@ -1478,8 +1601,7 @@ export class ConversationManager implements SessionGateway {
     const prompt = buildChiefPrompt({
       organization,
       chief,
-      skills,
-      customInstructions: chief.systemPrompt
+      skills
     })
     const service = new ConversationService({
       conversationId,
@@ -1549,8 +1671,7 @@ export class ConversationManager implements SessionGateway {
       member,
       session,
       chiefName: session.chiefName,
-      skills,
-      customInstructions: member.systemPrompt
+      skills
     })
 
     // 重启后第一次打开这条会话：先把「上一轮没结算」补进消息，再读快照，

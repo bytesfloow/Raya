@@ -233,6 +233,7 @@ async function main(): Promise<void> {
     title: '总指挥',
     responsibilities: '协调',
     systemPrompt: '',
+    customChapters: [],
     organizationId: 'org-check',
     isChief: true,
     isMain: false,

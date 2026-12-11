@@ -230,7 +230,9 @@ export class ConversationService {
   private historyClearedAt: string | null
 
   private readonly onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
-  private readonly promptMeta?: { version: string; sections: ChatDebugPromptSection[] }
+  private promptMeta?: { version: string; sections: ChatDebugPromptSection[] }
+  /** 排队的用户消息真正送进模型之前调用；用于在送达前换上最新的系统提示词。 */
+  private beforeQueuedUserMessage?: () => Promise<void>
   private readonly internalQueue: string[] = []
   /** 排队中的用户消息：成员正在生成时，幕僚长发来的消息先排队再送达。 */
   private readonly userQueue: ChatMessage[] = []
@@ -478,6 +480,42 @@ export class ConversationService {
     } finally {
       if (this.creating === creating) this.creating = null
     }
+  }
+
+  setBeforeQueuedUserMessage(hook: () => Promise<void>): void {
+    this.beforeQueuedUserMessage = hook
+  }
+
+  /**
+   * 空闲时只换底层会话的系统提示词，保留本服务的消息、排队消息与会话文件。
+   *
+   * 用于排队消息送达前应用提示词章节变更：此时不能销毁整个服务，
+   * 否则排队中的消息会被一起丢掉。底层会话按原 JSONL 文件重新打开，上下文不丢。
+   */
+  async reloadSystemPrompt(
+    systemPrompt: string,
+    promptMeta?: { version: string; sections: ChatDebugPromptSection[] }
+  ): Promise<void> {
+    if (this.closed || this.pendingRun) return
+    this.systemPrompt = systemPrompt
+    if (promptMeta) this.promptMeta = promptMeta
+    this.epoch += 1
+    const creating = this.creating
+    if (creating) await creating.catch(() => undefined)
+    const current = this.session
+    this.session = null
+    if (current) {
+      try {
+        await current.close()
+      } catch (error) {
+        console.error(
+          '[raya:chat] close session for prompt reload failed conversation=' + this.conversationId,
+          error
+        )
+      }
+    }
+    await this.ensureSession()
+    console.log('[raya:chat] system prompt reloaded conversation=' + this.conversationId)
   }
 
   /** 模型设置生效后切换已打开会话的模型；未创建的会话下次创建时自动使用新模型。 */
@@ -957,6 +995,14 @@ export class ConversationService {
           const queued = this.userQueue.shift()
           if (!queued) break
           try {
+            if (this.beforeQueuedUserMessage) {
+              await this.beforeQueuedUserMessage().catch((error: unknown) => {
+                console.error(
+                  '[raya:chat] before queued message hook failed conversation=' + this.conversationId,
+                  error
+                )
+              })
+            }
             await this.ensureSession()
             if (!this.session) throw new Error(`${this.subjectName} 会话不可用，请重试。`)
             await this.beginRun(queued, queued.text, false)

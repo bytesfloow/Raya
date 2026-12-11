@@ -125,6 +125,12 @@ export interface AgentServices {
   protectedPaths?: string[]
   /** 可读但不可写的路径：内置 / 用户技能目录。 */
   readOnlyPaths?: string[]
+  /**
+   * 提示词章节变更后登记：不立刻重建会话，等该对话下一次收到对方新消息再换提示词。
+   */
+  promptRefresh?: {
+    markBot(botId: string): void
+  }
 }
 
 /** 目标不存在或不允许操作；code 会出现在工具结果的 details.error 里。 */

@@ -122,6 +122,15 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     allowedRoles: CHIEF_ONLY
   },
   {
+    id: 'manage_prompt_chapters',
+    label: '维护提示词章节',
+    summary: '以章节为单位查询、添加、修改或删除自己或本团队成员的系统提示词。仅幕僚长可用。',
+    category: 'role',
+    exposure: 'direct',
+    defaultRoles: CHIEF_ONLY,
+    allowedRoles: CHIEF_ONLY
+  },
+  {
     id: 'vault_request',
     label: '请求填写密钥',
     summary: '弹卡片请求用户填写保险库密钥并授权给当前 bot。仅系统管家可用。',
@@ -153,7 +162,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   {
     id: 'manage_member',
     label: '管理成员',
-    summary: '创建或编辑团队成员，可设置名称、职位、职责、补充指令、工具与技能；不包含删除。仅系统管家可用。',
+    summary: '创建或编辑团队成员，可设置名称、简介、职责、自定义章节、工具与技能；创建后不能改提示词章节。仅系统管家可用。',
     category: 'system',
     exposure: 'direct',
     defaultRoles: SYSTEM_ONLY,

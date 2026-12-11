@@ -23,6 +23,7 @@ const chief: BotRecord = {
   title: '总指挥',
   responsibilities: '统筹与分派',
   systemPrompt: '',
+  customChapters: [],
   organizationId: 'org-1',
   isChief: true,
   isMain: false,
@@ -36,6 +37,7 @@ const member: BotRecord = {
   title: '开发',
   responsibilities: '实现 Web 前端',
   systemPrompt: '',
+  customChapters: [],
   organizationId: 'org-1',
   isChief: false,
   isMain: false,
@@ -78,8 +80,7 @@ const built = buildSessionPrompt({
   member,
   session,
   chiefName: chief.name,
-  skills: [],
-  customInstructions: ''
+  skills: []
 })
 
 record(
@@ -98,11 +99,23 @@ record(
   `sections=${built.sections.map((section) => section.id).join(',')}`
 )
 record(
+  'no-team-section',
+  !built.sections.some((section) => section.id === 'team' || section.id === 'members') &&
+    !built.text.includes('团队成员：') &&
+    !built.text.includes('团队介绍：'),
+  `sections=${built.sections.map((section) => section.id).join(',')}`
+)
+record(
+  'no-raya-or-chief-in-worker-prompt',
+  !built.text.includes('Raya') && !built.text.includes(chief.name) && !built.text.includes('系统管家'),
+  'worker prompt stays isolated'
+)
+record(
   'identity-still-present',
   built.text.includes(member.name) && built.text.includes(member.responsibilities),
   `chars=${built.text.length}`
 )
-record('prompt-version-bumped', built.version === 'session@2', built.version)
+record('prompt-version-bumped', built.version === 'session@3', built.version)
 
 const failed = checks.filter((check) => !check.ok)
 console.log(`\\n${checks.length - failed.length}/${checks.length} passed`)

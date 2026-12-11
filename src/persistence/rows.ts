@@ -2,6 +2,7 @@ import type { ChatKind, ChatMessage } from '../shared/chat'
 import type {
   ArchiveRecord,
   BotRecord,
+  CustomPromptChapter,
   OrganizationRecord,
   SessionEventKind,
   SessionEventView,
@@ -16,6 +17,7 @@ export interface BotRow {
   title: string
   responsibilities: string
   system_prompt: string
+  custom_chapters: string
   organization_id: string | null
   is_chief: number
   is_main: number
@@ -107,6 +109,27 @@ export interface ConversationRecord {
   updatedAt: string
 }
 
+export function parseCustomChapters(raw: string | null | undefined): CustomPromptChapter[] {
+  if (!raw || !raw.trim()) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    const chapters: CustomPromptChapter[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const record = item as Record<string, unknown>
+      const id = typeof record.id === 'string' ? record.id.trim() : ''
+      const title = typeof record.title === 'string' ? record.title.trim() : ''
+      const body = typeof record.body === 'string' ? record.body : ''
+      if (!id || !title) continue
+      chapters.push({ id, title, body })
+    }
+    return chapters
+  } catch {
+    return []
+  }
+}
+
 export function rowToBot(row: BotRow): BotRecord {
   return {
     id: row.id,
@@ -115,6 +138,7 @@ export function rowToBot(row: BotRow): BotRecord {
     title: row.title,
     responsibilities: row.responsibilities,
     systemPrompt: row.system_prompt,
+    customChapters: parseCustomChapters(row.custom_chapters),
     organizationId: row.organization_id,
     isChief: row.is_chief === 1,
     isMain: row.is_main === 1,

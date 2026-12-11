@@ -6,17 +6,58 @@ import type {
   CopyOrganizationInput,
   CreateBotInput,
   CreateOrganizationInput,
+  CustomPromptChapter,
   DeleteBotInput,
   DeleteMemberInput,
   DeleteOrganizationInput,
   MoveMemberInput,
   OrganizationView,
+  PromptChapterRevision,
+  PromptChapterRevisionAction,
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
 import { initialsForName, nowIso, optionalText, requireText, transaction } from './db'
 import { rowToBot, rowToOrganization } from './rows'
 import type { BotRow, OrganizationRow } from './rows'
+
+
+/** 把创建入参里的自定义章节 / 旧 systemPrompt 归一成章节列表。 */
+export function chaptersFromCreateInput(input: {
+  customChapters?: Array<{ title: string; body: string }>
+  systemPrompt?: string
+}): CustomPromptChapter[] {
+  const chapters: CustomPromptChapter[] = []
+  const seenTitles = new Set<string>()
+  for (const item of input.customChapters ?? []) {
+    const title = (item.title ?? '').trim()
+    const body = (item.body ?? '').trim()
+    if (!title) throw new Error('自定义章节标题不能为空。')
+    if (title === '职责') {
+      throw new Error('「职责」是默认章节，请写入 responsibilities，不要作为自定义章节标题。')
+    }
+    if (seenTitles.has(title)) throw new Error(`自定义章节标题重复：「${title}」。`)
+    seenTitles.add(title)
+    chapters.push({ id: `chapter-${randomUUID()}`, title, body })
+  }
+  const legacy = (input.systemPrompt ?? '').trim()
+  if (legacy) {
+    if (seenTitles.has('补充说明')) {
+      // 已有同名章节时把旧字段追加进去。
+      const existing = chapters.find((item) => item.title === '补充说明')
+      if (existing && !existing.body.includes(legacy)) {
+        existing.body = existing.body ? `${existing.body}\n\n${legacy}` : legacy
+      }
+    } else {
+      chapters.push({ id: `chapter-${randomUUID()}`, title: '补充说明', body: legacy })
+    }
+  }
+  return chapters
+}
+
+function serializeChapters(chapters: CustomPromptChapter[]): string {
+  return JSON.stringify(chapters)
+}
 
 export interface SnapshotBots {
   mainBot: BotRecord
@@ -119,7 +160,7 @@ function insertBot(
     initials?: string
     title: string
     responsibilities: string
-    systemPrompt?: string
+    customChapters?: CustomPromptChapter[]
     organizationId: string | null
     isChief: boolean
     now: string
@@ -128,16 +169,16 @@ function insertBot(
   // 新插入的 bot 都是普通成员：不属于系统管家，也不带任何内置身份。
   db.prepare(
     `INSERT INTO bots
-      (id, name, initials, title, responsibilities, system_prompt,
+      (id, name, initials, title, responsibilities, system_prompt, custom_chapters,
        organization_id, is_chief, is_main, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, 0, ?, ?)`
   ).run(
     input.id,
     input.name,
     input.initials ?? initialsForName(input.name),
     input.title,
     input.responsibilities,
-    input.systemPrompt ?? '',
+    serializeChapters(input.customChapters ?? []),
     input.organizationId,
     input.isChief ? 1 : 0,
     input.now,
@@ -205,9 +246,9 @@ export function createBotRecord(
   resolveCurrentOrganizationId: () => string | null
 ): BotRecord {
   const name = requireText(input.name, 'bot 名称', 40)
-  const title = optionalText(input.title, '职位', 80) || '成员'
+  const title = optionalText(input.title, '简介', 80) || '成员'
   const responsibilities = requireText(input.responsibilities, '职责说明', 1200)
-  const systemPrompt = optionalText(input.systemPrompt, '系统提示词', 8000)
+  const customChapters = chaptersFromCreateInput(input)
 
   let organizationId: string | null
   if (input.organizationId === undefined) {
@@ -228,7 +269,7 @@ export function createBotRecord(
     name,
     title,
     responsibilities,
-    systemPrompt,
+    customChapters,
     organizationId,
     isChief: false,
     now: nowIso()
@@ -242,15 +283,13 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
 
   const nextName = input.name === undefined ? current.name : requireText(input.name, 'bot 名称', 40)
   const nextTitle =
-    input.title === undefined ? current.title : optionalText(input.title, '职位', 80) || '成员'
+    input.title === undefined ? current.title : optionalText(input.title, '简介', 80) || '成员'
   const nextResponsibilities =
     input.responsibilities === undefined
       ? current.responsibilities
       : requireText(input.responsibilities, '职责说明', 1200)
-  const nextSystemPrompt =
-    input.systemPrompt === undefined
-      ? current.systemPrompt
-      : optionalText(input.systemPrompt, '系统提示词', 8000)
+  const nextChapters =
+    input.customChapters === undefined ? current.customChapters : input.customChapters
 
   let nextOrganizationId = current.organizationId
   if (input.organizationId !== undefined && input.organizationId !== current.organizationId) {
@@ -274,7 +313,7 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
     nextName === current.name &&
     nextTitle === current.title &&
     nextResponsibilities === current.responsibilities &&
-    nextSystemPrompt === current.systemPrompt &&
+    serializeChapters(nextChapters) === serializeChapters(current.customChapters) &&
     nextOrganizationId === current.organizationId
   ) {
     throw new Error('没有检测到需要修改的内容。')
@@ -283,15 +322,15 @@ export function updateBotRecord(db: DatabaseSync, input: UpdateBotInput): BotRec
   ensureUniqueBotName(db, nextName, nextOrganizationId, current.id)
   db.prepare(
     `UPDATE bots
-     SET name = ?, initials = ?, title = ?, responsibilities = ?, system_prompt = ?,
-         organization_id = ?, updated_at = ?
+     SET name = ?, initials = ?, title = ?, responsibilities = ?, system_prompt = '',
+         custom_chapters = ?, organization_id = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     nextName,
     initialsForName(nextName),
     nextTitle,
     nextResponsibilities,
-    nextSystemPrompt,
+    serializeChapters(nextChapters),
     nextOrganizationId,
     nowIso(),
     current.id
@@ -334,9 +373,9 @@ export function createOrganizationRecord(
 
   const newMembers = (input.newMembers ?? []).map((draft) => ({
     name: requireText(draft.name, '成员名称', 40),
-    title: optionalText(draft.title, '成员职位', 80) || '成员',
+    title: optionalText(draft.title, '成员简介', 80) || '成员',
     responsibilities: requireText(draft.responsibilities, '成员职责说明', 1200),
-    systemPrompt: optionalText(draft.systemPrompt, '成员系统提示词', 8000)
+    customChapters: chaptersFromCreateInput(draft)
   }))
   const existingMemberIds = Array.from(new Set(input.existingMemberBotIds ?? []))
 
@@ -367,16 +406,16 @@ export function createOrganizationRecord(
   } else {
     const draft = input.newChief!
     chiefName = requireText(draft.name, 'Chief 名称', 40)
-    const chiefTitle = optionalText(draft.title, 'Chief 职位', 80) || '总指挥'
+    const chiefTitle = optionalText(draft.title, 'Chief 简介', 80) || '总指挥'
     const responsibilities = requireText(draft.responsibilities, 'Chief 职责说明', 1200)
-    const systemPrompt = optionalText(draft.systemPrompt, 'Chief 系统提示词', 8000)
+    const customChapters = chaptersFromCreateInput(draft)
     chiefId = `bot-${randomUUID()}`
     insertBot(db, {
       id: chiefId,
       name: chiefName,
       title: chiefTitle,
       responsibilities,
-      systemPrompt,
+      customChapters,
       organizationId,
       isChief: true,
       now
@@ -394,7 +433,7 @@ export function createOrganizationRecord(
       name: draft.name,
       title: draft.title,
       responsibilities: draft.responsibilities,
-      systemPrompt: draft.systemPrompt,
+      customChapters: draft.customChapters,
       organizationId,
       isChief: false,
       now
@@ -585,7 +624,10 @@ export function copyMemberRecord(db: DatabaseSync, input: CopyMemberInput): BotR
     name,
     title: source.title,
     responsibilities: source.responsibilities,
-    systemPrompt: source.systemPrompt,
+    customChapters: source.customChapters.map((chapter) => ({
+      ...chapter,
+      id: `chapter-${randomUUID()}`
+    })),
     organizationId: target.id,
     isChief: false,
     now: nowIso()
@@ -631,7 +673,10 @@ export function copyOrganizationRecord(
       initials: bot.initials,
       title: bot.title,
       responsibilities: bot.responsibilities,
-      systemPrompt: bot.systemPrompt,
+      customChapters: bot.customChapters.map((chapter) => ({
+        ...chapter,
+        id: `chapter-${randomUUID()}`
+      })),
       organizationId,
       isChief: bot.isChief,
       now
@@ -653,4 +698,340 @@ export function deleteOrganizationRecord(db: DatabaseSync, input: DeleteOrganiza
     db.prepare('DELETE FROM bots WHERE organization_id = ?').run(organization.id)
     db.prepare('DELETE FROM organizations WHERE id = ?').run(organization.id)
   })
+}
+
+/* --------------------------- 提示词章节（幕僚长维护） --------------------------- */
+
+const BUILTIN_CHAPTER_TITLES = new Set([
+  'Raya 介绍',
+  '角色定位',
+  '团队介绍',
+  '技能目录',
+  '团队组织规则'
+])
+
+export function isBuiltinChapterTitle(title: string): boolean {
+  return BUILTIN_CHAPTER_TITLES.has(title.trim())
+}
+
+function insertChapterRevision(
+  db: DatabaseSync,
+  input: {
+    botId: string
+    organizationId: string | null
+    actorBotId: string | null
+    actorName: string
+    chapterId: string
+    chapterTitle: string
+    action: PromptChapterRevisionAction
+    beforeBody: string | null
+    afterBody: string | null
+  }
+): void {
+  db.prepare(
+    `INSERT INTO prompt_chapter_revisions
+      (id, bot_id, organization_id, actor_bot_id, actor_name, chapter_id, chapter_title,
+       action, before_body, after_body, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `rev-${randomUUID()}`,
+    input.botId,
+    input.organizationId,
+    input.actorBotId,
+    input.actorName,
+    input.chapterId,
+    input.chapterTitle,
+    input.action,
+    input.beforeBody,
+    input.afterBody,
+    nowIso()
+  )
+}
+
+export interface PromptChapterActor {
+  botId: string
+  name: string
+}
+
+export interface EditablePromptChapterView {
+  id: string
+  title: string
+  body: string
+  kind: 'responsibilities' | 'custom'
+  editable: true
+}
+
+export interface BuiltinPromptChapterView {
+  id: string
+  title: string
+  kind: 'builtin'
+  editable: false
+}
+
+export type PromptChapterView = EditablePromptChapterView | BuiltinPromptChapterView
+
+/** 列出某 bot 当前可编辑章节 + 标注内置章节（只读）。 */
+export function listPromptChapterViews(
+  bot: BotRecord,
+  role: 'system' | 'chief' | 'worker'
+): PromptChapterView[] {
+  const builtin: BuiltinPromptChapterView[] = []
+  if (role === 'system' || role === 'chief') {
+    builtin.push({ id: 'builtin:raya-intro', title: 'Raya 介绍', kind: 'builtin', editable: false })
+  }
+  builtin.push({ id: 'builtin:role', title: '角色定位', kind: 'builtin', editable: false })
+  if (role === 'chief') {
+    builtin.push({ id: 'builtin:team', title: '团队介绍', kind: 'builtin', editable: false })
+  }
+  builtin.push({ id: 'builtin:skills', title: '技能目录', kind: 'builtin', editable: false })
+  if (role === 'chief') {
+    builtin.push({
+      id: 'builtin:organization-rules',
+      title: '团队组织规则',
+      kind: 'builtin',
+      editable: false
+    })
+  }
+
+  const editable: EditablePromptChapterView[] = [
+    {
+      id: 'responsibilities',
+      title: '职责',
+      body: bot.responsibilities,
+      kind: 'responsibilities',
+      editable: true
+    },
+    ...bot.customChapters.map((chapter) => ({
+      id: chapter.id,
+      title: chapter.title,
+      body: chapter.body,
+      kind: 'custom' as const,
+      editable: true as const
+    }))
+  ]
+  return [...builtin, ...editable]
+}
+
+function writeBotChapters(
+  db: DatabaseSync,
+  botId: string,
+  responsibilities: string,
+  chapters: CustomPromptChapter[]
+): BotRecord {
+  db.prepare(
+    `UPDATE bots
+     SET responsibilities = ?, system_prompt = '', custom_chapters = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(responsibilities, serializeChapters(chapters), nowIso(), botId)
+  return requireBot(db, botId)
+}
+
+export function updateResponsibilitiesChapter(
+  db: DatabaseSync,
+  botId: string,
+  body: string,
+  actor: PromptChapterActor
+): BotRecord {
+  const bot = requireBot(db, botId)
+  const next = body.trim()
+  if (next === bot.responsibilities) throw new Error('职责内容没有变化。')
+  insertChapterRevision(db, {
+    botId: bot.id,
+    organizationId: bot.organizationId,
+    actorBotId: actor.botId,
+    actorName: actor.name,
+    chapterId: 'responsibilities',
+    chapterTitle: '职责',
+    action: 'update',
+    beforeBody: bot.responsibilities,
+    afterBody: next
+  })
+  return writeBotChapters(db, bot.id, next, bot.customChapters)
+}
+
+export function addCustomPromptChapter(
+  db: DatabaseSync,
+  botId: string,
+  input: { title: string; body: string },
+  actor: PromptChapterActor
+): { bot: BotRecord; chapter: CustomPromptChapter } {
+  const bot = requireBot(db, botId)
+  const title = requireText(input.title, '章节标题', 80)
+  if (title === '职责' || isBuiltinChapterTitle(title)) {
+    throw new Error(`不能添加与内置或默认章节同名的章节：「${title}」。`)
+  }
+  if (bot.customChapters.some((chapter) => chapter.title === title)) {
+    throw new Error(`已存在同名自定义章节：「${title}」。`)
+  }
+  const chapter: CustomPromptChapter = {
+    id: `chapter-${randomUUID()}`,
+    title,
+    body: optionalText(input.body, '章节正文', 8000)
+  }
+  insertChapterRevision(db, {
+    botId: bot.id,
+    organizationId: bot.organizationId,
+    actorBotId: actor.botId,
+    actorName: actor.name,
+    chapterId: chapter.id,
+    chapterTitle: chapter.title,
+    action: 'add',
+    beforeBody: null,
+    afterBody: chapter.body
+  })
+  const botNext = writeBotChapters(db, bot.id, bot.responsibilities, [
+    ...bot.customChapters,
+    chapter
+  ])
+  return { bot: botNext, chapter }
+}
+
+export function updateCustomPromptChapter(
+  db: DatabaseSync,
+  botId: string,
+  input: { chapterIdOrTitle: string; title?: string; body?: string },
+  actor: PromptChapterActor
+): { bot: BotRecord; chapter: CustomPromptChapter } {
+  const bot = requireBot(db, botId)
+  const ref = input.chapterIdOrTitle.trim()
+  if (ref === '职责' || ref === 'responsibilities') {
+    if (input.title !== undefined && input.title.trim() && input.title.trim() !== '职责') {
+      throw new Error('默认章节「职责」不能改名。')
+    }
+    if (input.body === undefined) throw new Error('更新职责时必须提供 body。')
+    const botNext = updateResponsibilitiesChapter(db, botId, input.body, actor)
+    return {
+      bot: botNext,
+      chapter: {
+        id: 'responsibilities',
+        title: '职责',
+        body: botNext.responsibilities
+      }
+    }
+  }
+  if (isBuiltinChapterTitle(ref) || ref.startsWith('builtin:')) {
+    throw new Error('内置章节不能修改。')
+  }
+  const index = bot.customChapters.findIndex(
+    (chapter) => chapter.id === ref || chapter.title === ref
+  )
+  if (index === -1) throw new Error(`找不到自定义章节「${ref}」。`)
+  const current = bot.customChapters[index]
+  const nextTitle =
+    input.title === undefined ? current.title : requireText(input.title, '章节标题', 80)
+  if (nextTitle !== current.title) {
+    if (nextTitle === '职责' || isBuiltinChapterTitle(nextTitle)) {
+      throw new Error(`不能改名为内置或默认章节：「${nextTitle}」。`)
+    }
+    if (bot.customChapters.some((chapter, i) => i !== index && chapter.title === nextTitle)) {
+      throw new Error(`已存在同名自定义章节：「${nextTitle}」。`)
+    }
+  }
+  const nextBody =
+    input.body === undefined ? current.body : optionalText(input.body, '章节正文', 8000)
+  if (nextTitle === current.title && nextBody === current.body) {
+    throw new Error('章节内容没有变化。')
+  }
+  const chapter: CustomPromptChapter = { id: current.id, title: nextTitle, body: nextBody }
+  const chapters = bot.customChapters.slice()
+  chapters[index] = chapter
+  insertChapterRevision(db, {
+    botId: bot.id,
+    organizationId: bot.organizationId,
+    actorBotId: actor.botId,
+    actorName: actor.name,
+    chapterId: chapter.id,
+    chapterTitle: chapter.title,
+    action: 'update',
+    beforeBody: current.body,
+    afterBody: chapter.body
+  })
+  return { bot: writeBotChapters(db, bot.id, bot.responsibilities, chapters), chapter }
+}
+
+export function deleteCustomPromptChapter(
+  db: DatabaseSync,
+  botId: string,
+  chapterIdOrTitle: string,
+  actor: PromptChapterActor
+): BotRecord {
+  const bot = requireBot(db, botId)
+  const ref = chapterIdOrTitle.trim()
+  if (ref === '职责' || ref === 'responsibilities') {
+    if (!bot.responsibilities.trim()) throw new Error('职责已经是空的。')
+    insertChapterRevision(db, {
+      botId: bot.id,
+      organizationId: bot.organizationId,
+      actorBotId: actor.botId,
+      actorName: actor.name,
+      chapterId: 'responsibilities',
+      chapterTitle: '职责',
+      action: 'delete',
+      beforeBody: bot.responsibilities,
+      afterBody: null
+    })
+    return writeBotChapters(db, bot.id, '', bot.customChapters)
+  }
+  if (isBuiltinChapterTitle(ref) || ref.startsWith('builtin:')) {
+    throw new Error('内置章节不能删除。')
+  }
+  const index = bot.customChapters.findIndex(
+    (chapter) => chapter.id === ref || chapter.title === ref
+  )
+  if (index === -1) throw new Error(`找不到自定义章节「${ref}」。`)
+  const current = bot.customChapters[index]
+  insertChapterRevision(db, {
+    botId: bot.id,
+    organizationId: bot.organizationId,
+    actorBotId: actor.botId,
+    actorName: actor.name,
+    chapterId: current.id,
+    chapterTitle: current.title,
+    action: 'delete',
+    beforeBody: current.body,
+    afterBody: null
+  })
+  const chapters = bot.customChapters.filter((_, i) => i !== index)
+  return writeBotChapters(db, bot.id, bot.responsibilities, chapters)
+}
+
+export function listPromptChapterRevisions(
+  db: DatabaseSync,
+  botId: string,
+  limit = 50
+): PromptChapterRevision[] {
+  requireBot(db, botId)
+  const rows = db
+    .prepare(
+      `SELECT * FROM prompt_chapter_revisions
+       WHERE bot_id = ?
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(botId, Math.max(1, Math.min(limit, 200))) as Array<{
+    id: string
+    bot_id: string
+    organization_id: string | null
+    actor_bot_id: string | null
+    actor_name: string
+    chapter_id: string
+    chapter_title: string
+    action: PromptChapterRevisionAction
+    before_body: string | null
+    after_body: string | null
+    created_at: string
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    botId: row.bot_id,
+    organizationId: row.organization_id,
+    actorBotId: row.actor_bot_id,
+    actorName: row.actor_name,
+    chapterId: row.chapter_id,
+    chapterTitle: row.chapter_title,
+    action: row.action,
+    beforeBody: row.before_body,
+    afterBody: row.after_body,
+    createdAt: row.created_at
+  }))
 }

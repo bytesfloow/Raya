@@ -9,15 +9,47 @@
  */
 import type { ModelSettingsInput } from './model-settings'
 
+/** 智能体可编辑的自定义提示词章节。 */
+export interface CustomPromptChapter {
+  id: string
+  /** 章节标题，由添加者自定。 */
+  title: string
+  body: string
+}
+
+/** 章节修改记录：谁、何时、对哪个智能体、哪个章节、做了什么。 */
+export type PromptChapterRevisionAction = 'add' | 'update' | 'delete'
+
+export interface PromptChapterRevision {
+  id: string
+  botId: string
+  organizationId: string | null
+  actorBotId: string | null
+  actorName: string
+  chapterId: string
+  chapterTitle: string
+  action: PromptChapterRevisionAction
+  beforeBody: string | null
+  afterBody: string | null
+  createdAt: string
+}
+
 export interface BotRecord {
   id: string
   name: string
   /** 头像缩写。 */
   initials: string
+  /** 简介（原岗位 / 职位字段）；自动注入身份段，不算可编辑章节。 */
   title: string
+  /** 默认章节「职责」的正文；创建时填写，之后由幕僚长维护。 */
   responsibilities: string
-  /** 成员级补充指令；追加在内置提示词之后，空字符串表示没有。 */
+  /**
+   * 旧版补充指令字段。已迁移到 customChapters；新写入应为空，
+   * 读取时仅作迁移兼容。
+   */
   systemPrompt: string
+  /** 自定义提示词章节（可多个，标题自定）。 */
+  customChapters: CustomPromptChapter[]
   /** 所属团队；系统管家与未分配 bot 为 null。 */
   organizationId: string | null
   isChief: boolean
@@ -178,16 +210,26 @@ export interface ArchiveDetail extends ArchiveView {
 
 export interface NewBotDraft {
   name: string
+  /** 简介；省略时按角色给默认值。 */
   title?: string
   responsibilities: string
-  /** 用户追加的补充指令；省略表示空。 */
+  /** 创建时可附带的自定义章节。 */
+  customChapters?: Array<{ title: string; body: string }>
+  /**
+   * @deprecated 创建时若仍传入，会转成一个名为「补充说明」的自定义章节。
+   */
   systemPrompt?: string
 }
 
 export interface CreateBotInput {
   name: string
+  /** 简介。 */
   title?: string
   responsibilities: string
+  customChapters?: Array<{ title: string; body: string }>
+  /**
+   * @deprecated 创建时若仍传入，会转成一个名为「补充说明」的自定义章节。
+   */
   systemPrompt?: string
   /** 仅系统管家创建接口使用：设置该成员最终可用的工具集合。 */
   toolIds?: string[]
@@ -200,9 +242,18 @@ export interface CreateBotInput {
 export interface UpdateBotInput {
   botId: string
   name?: string
+  /** 简介。 */
   title?: string
+  /**
+   * 职责。系统管家创建后不应再通过此字段改提示词；
+   * 幕僚长改章节走专用仓库方法。
+   */
   responsibilities?: string
+  /**
+   * @deprecated 提示词章节改由 customChapters / 幕僚长工具维护。
+   */
   systemPrompt?: string
+  customChapters?: CustomPromptChapter[]
   /** 仅系统管家编辑接口使用：设置该成员最终可用的工具集合。 */
   toolIds?: string[]
   /** 仅系统管家编辑接口使用：设置该成员可见的技能集合。 */

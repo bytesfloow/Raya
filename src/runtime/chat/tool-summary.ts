@@ -52,6 +52,7 @@ const TOOL_LABEL: Record<string, string> = {
   open_session: '开启会话',
   send_message: '发送消息',
   close_session: '关闭会话',
+  manage_prompt_chapters: '维护提示词章节',
   tool_search: '搜索工具',
   raya_provider_list: '读取供应商',
   raya_provider_show: '查看供应商',

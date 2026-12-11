@@ -10,11 +10,13 @@ import type {
   CopyOrganizationInput,
   CreateBotInput,
   CreateOrganizationInput,
+  CustomPromptChapter,
   DeleteBotInput,
   DeleteMemberInput,
   DeleteOrganizationInput,
   MoveMemberInput,
   OrganizationView,
+  PromptChapterRevision,
   SessionEventKind,
   SessionEventView,
   SessionRecord,
@@ -22,6 +24,10 @@ import type {
   UpdateBotInput,
   UpdateOrganizationInput
 } from '../shared/organization'
+import type {
+  PromptChapterActor,
+  PromptChapterView
+} from './organization-store'
 import type { ConversationRecord } from './rows'
 
 export interface CreateSessionRecordInput {
@@ -126,6 +132,31 @@ export interface OrganizationRepository {
   createBot(input: CreateBotInput): BotRecord
   updateBot(input: UpdateBotInput): BotRecord
   deleteBot(input: DeleteBotInput): void
+
+  /* --------------------------- 提示词章节 --------------------------- */
+
+  listPromptChapterViews(botId: string): PromptChapterView[]
+  updateResponsibilitiesChapter(
+    botId: string,
+    body: string,
+    actor: PromptChapterActor
+  ): BotRecord
+  addCustomPromptChapter(
+    botId: string,
+    input: { title: string; body: string },
+    actor: PromptChapterActor
+  ): { bot: BotRecord; chapter: CustomPromptChapter }
+  updateCustomPromptChapter(
+    botId: string,
+    input: { chapterIdOrTitle: string; title?: string; body?: string },
+    actor: PromptChapterActor
+  ): { bot: BotRecord; chapter: CustomPromptChapter }
+  deleteCustomPromptChapter(
+    botId: string,
+    chapterIdOrTitle: string,
+    actor: PromptChapterActor
+  ): BotRecord
+  listPromptChapterRevisions(botId: string, limit?: number): PromptChapterRevision[]
   createOrganization(input: CreateOrganizationInput): OrganizationView
   updateOrganization(input: UpdateOrganizationInput): OrganizationView
   /** 普通成员跨团队移动；历史会话与归档按原团队保留。 */
