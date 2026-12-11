@@ -10,18 +10,15 @@ import {
 } from 'react'
 import {
   EMPTY_CHAT_STATE,
-  applyMessageChunk,
-  applyMessagePart,
-  applyMessageTool,
   parseSessionNotice,
   parseSystemNotice,
-  type ChatEvent,
   type ChatMessage,
   type ChatMessagePart,
   type ChatSessionState,
   type ChatTextPart,
   type ChatToolCall
 } from '@shared/chat'
+import { applyChatEvent } from '../lib/chat-stream'
 import type { SessionEventView, SessionView } from '@shared/organization'
 import { useStickToBottom } from '../hooks/useStickToBottom'
 import { formatDayLabel } from '../lib/format'
@@ -77,27 +74,6 @@ type TimelineItem =
     }
   | { key: string; at: string; kind: 'notice'; text: string }
   | { key: string; at: string; kind: 'hint'; text: string }
-
-function applyDelta(current: ChatSessionState, event: ChatEvent): ChatSessionState {
-  if (event.type === 'state' || event.conversationId !== current.conversationId) return current
-  const index = current.messages.findIndex((message) => message.id === event.messageId)
-  if (index === -1) return current
-  const messages = current.messages.slice()
-  const message = messages[index]
-  let next = message
-  if (event.type === 'delta') {
-    next = applyMessageChunk(message, event.partId, 'text', event.delta)
-  } else if (event.type === 'reasoning') {
-    next = applyMessageChunk(message, event.partId, 'reasoning', event.delta)
-  } else if (event.type === 'tool') {
-    next = applyMessageTool(message, event.partId, event.tool)
-  } else {
-    next = applyMessagePart(message, event.part)
-  }
-  if (next === message) return current
-  messages[index] = next
-  return { ...current, messages, updatedAt: new Date().toISOString() }
-}
 
 function sameToolCall(a: ChatToolCall, b: ChatToolCall): boolean {
   return (
@@ -642,7 +618,7 @@ interface MessageRowProps {
  * 一条可见消息。历史消息对象在 state 快照里被复用，memo 让它们完全跳过重渲染；
  * 只有正在流式的那一条会随增量更新。
  */
-const MessageRow = memo(
+export const MessageRow = memo(
   function MessageRow({
     message,
     conversationId,
@@ -809,7 +785,7 @@ export function ChatPanel({
         return
       }
       if (event.conversationId !== conversationId) return
-      setSession((current) => applyDelta(current, event))
+      setSession((current) => applyChatEvent(current, event))
     })
 
     // 界面真的打开了这条会话 = 用户的显式导航：只有这里写「上次活动会话」。

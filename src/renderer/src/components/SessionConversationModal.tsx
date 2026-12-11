@@ -1,6 +1,9 @@
-import { useEffect, useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type JSX } from 'react'
 import type { ChatMessage, SessionConversationView } from '@shared/chat'
-import { MarkdownBody } from '../lib/markdown'
+import { applyChatEvent } from '../lib/chat-stream'
+import { usePrefersReducedMotion } from '../lib/smooth-stream'
+import { useStickToBottom } from '../hooks/useStickToBottom'
+import { MessageRow } from './ChatPanel'
 import { SessionDebugDialog } from './SessionDebugDialog'
 
 interface SessionConversationModalProps {
@@ -9,13 +12,49 @@ interface SessionConversationModalProps {
   onClose: () => void
 }
 
-/** Chief 系统消息点开后的只读会话：没有输入框，不能在这里发消息。 */
+/**
+ * 成员会话的只读窗口。
+ *
+ * 和幕僚长窗口走同一条聊天事件流：思考段、工具调用、正文增量都实时显示，
+ * 但这里没有输入框、不调用 chat.setActive，也不会把成员会话变成可发送的会话。
+ */
 export function SessionConversationModal({
   conversation,
   debugMode,
   onClose
 }: SessionConversationModalProps): JSX.Element {
   const [debugOpen, setDebugOpen] = useState(false)
+  const [view, setView] = useState<SessionConversationView>(conversation)
+  const messagesRef = useRef<HTMLDivElement>(null)
+  const reducedMotion = usePrefersReducedMotion()
+  const { atBottom, scrollToBottom } = useStickToBottom(messagesRef)
+
+  // 打开另一条会话（或父级重新拉取快照）时，换成新的初始状态。
+  useEffect(() => setView(conversation), [conversation])
+
+  useEffect(() => {
+    const api = window.raya
+    if (!api?.chat) return
+    const conversationId = conversation.conversationId
+    const unsubscribe = api.chat.onEvent((event) => {
+      if (event.type === 'state') {
+        if (event.state.conversationId !== conversationId) return
+        setView((current) => ({
+          ...event.state,
+          // 会话本身的字段以打开时的快照为准，避免状态事件把它们覆盖成空。
+          sessionId: current.sessionId,
+          sessionTitle: current.sessionTitle,
+          sessionStatus: current.sessionStatus,
+          chiefName: current.chiefName,
+          readOnlyReason: current.readOnlyReason ?? event.state.readOnlyReason
+        }))
+        return
+      }
+      if (event.conversationId !== conversationId) return
+      setView((current) => applyChatEvent(current, event))
+    })
+    return unsubscribe
+  }, [conversation.conversationId])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -25,8 +64,29 @@ export function SessionConversationModal({
     return () => document.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const messages = conversation.messages.filter(
+  const messages = view.messages.filter(
     (message) => message.role !== 'system' || message.text.trim()
+  )
+  const live =
+    view.phase === 'streaming' || view.phase === 'cancelling' || view.phase === 'starting'
+  const subjectInitials = view.subjectName.slice(0, 2)
+  const footText = live
+    ? view.statusText || '成员正在执行…'
+    : view.error ?? view.readOnlyReason ?? '只读会话，不能在这里发送消息。'
+
+  /** 幕僚长发来的任务说明：在成员窗口里标成对面的人，不显示成「你」。 */
+  const renderChiefMessage = (message: ChatMessage): JSX.Element => (
+    <div className="msg you" key={message.id} data-role="user">
+      <div className="av" aria-hidden="true">
+        {view.chiefName.slice(0, 2).toUpperCase()}
+      </div>
+      <div className="body">
+        <div className="who">
+          <span className="who-name">{view.chiefName}</span>
+        </div>
+        <div className="bubble">{message.text}</div>
+      </div>
+    </div>
   )
 
   const renderMessage = (message: ChatMessage): JSX.Element => {
@@ -37,41 +97,16 @@ export function SessionConversationModal({
         </div>
       )
     }
-    const isAssistant = message.role === 'assistant'
+    if (message.role === 'user') return renderChiefMessage(message)
     return (
-      <div
-        className={`msg${isAssistant ? '' : ' you'}`}
+      <MessageRow
         key={message.id}
-        data-role={message.role}
-      >
-        <div className="av" aria-hidden="true">
-          {isAssistant
-            ? conversation.subjectName.slice(0, 2)
-            : conversation.chiefName.slice(0, 2).toUpperCase()}
-        </div>
-        <div className="body">
-          <div className="who">
-            {isAssistant ? conversation.subjectName : conversation.chiefName}
-          </div>
-          <div className="bubble">
-            {message.text ? (
-              isAssistant ? (
-                <MarkdownBody text={message.text} />
-              ) : (
-                message.text
-              )
-            ) : message.status === 'streaming' ? (
-              '正在生成…'
-            ) : (
-              ''
-            )}
-          </div>
-          {message.status === 'cancelled' ? <span className="message-flag">已取消</span> : null}
-          {message.status === 'error' ? (
-            <span className="message-flag is-error">生成失败</span>
-          ) : null}
-        </div>
-      </div>
+        message={message}
+        conversationId={view.conversationId}
+        subjectName={view.subjectName}
+        subjectInitials={subjectInitials}
+        reducedMotion={reducedMotion}
+      />
     )
   }
 
@@ -90,18 +125,19 @@ export function SessionConversationModal({
           aria-modal="true"
           aria-label="成员会话"
           data-session-conversation-modal
-          data-session-id={conversation.sessionId ?? ''}
+          data-session-id={view.sessionId ?? ''}
           data-read-only="true"
+          data-live={live ? 'true' : 'false'}
         >
           <header className="conversation-sheet-head">
             <div>
               <div className="kicker">成员会话 · 只读</div>
-              <h2>{conversation.sessionTitle || '成员会话'}</h2>
+              <h2>{view.sessionTitle || '成员会话'}</h2>
               <div className="sub">
-                {conversation.chiefName} → {conversation.subjectName}
+                {view.chiefName} → {view.subjectName}
               </div>
             </div>
-            {debugMode && conversation.debugSnapshotAt ? (
+            {debugMode && view.debugSnapshotAt ? (
               <button
                 type="button"
                 className="ghost-btn"
@@ -124,7 +160,7 @@ export function SessionConversationModal({
 
           <div className="conversation-sheet-body">
             {messages.length > 0 ? (
-              <div className="messages" data-modal-messages>
+              <div className="messages" data-modal-messages ref={messagesRef}>
                 {messages.map(renderMessage)}
               </div>
             ) : (
@@ -133,10 +169,22 @@ export function SessionConversationModal({
           </div>
 
           <footer className="conversation-sheet-foot">
-            <span>只读会话，不能在这里发送消息。</span>
-            <button type="button" className="ghost-btn" onClick={onClose}>
-              返回
-            </button>
+            <span>{footText}</span>
+            <span className="sheet-foot-actions">
+              {atBottom ? null : (
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  data-modal-scroll-bottom
+                  onClick={() => scrollToBottom('smooth')}
+                >
+                  回到底部
+                </button>
+              )}
+              <button type="button" className="ghost-btn" onClick={onClose}>
+                返回
+              </button>
+            </span>
           </footer>
         </section>
       </div>

@@ -41,8 +41,8 @@ function parseToolsJson(raw: string | null | undefined): ChatToolCall[] | undefi
 }
 
 /**
- * 有序输出块。思考段刻意不落库，恢复时只保留正文 / 工具的相对顺序。
- * 空数组是有效值（表示这条消息只有思考），用来和「旧数据没有该列」区分。
+ * 有序输出块。思考、正文、工具按原来的相对顺序一起恢复。
+ * 空数组是有效值（表示这条消息只有被过滤掉的卡片），用来和「旧数据没有该列」区分。
  */
 function parsePartsJson(raw: string | null | undefined): ChatMessagePart[] | undefined {
   if (raw === null || raw === undefined || raw === '') return undefined
@@ -63,6 +63,10 @@ function parsePartsJson(raw: string | null | undefined): ChatMessagePart[] | und
       }
       if (part.kind === 'text' && typeof part.text === 'string') {
         parts.push({ ...part, status: 'complete' })
+        continue
+      }
+      if (part.kind === 'reasoning' && typeof part.text === 'string') {
+        parts.push({ ...part, status: 'complete' })
       }
     }
     return parts
@@ -71,10 +75,15 @@ function parsePartsJson(raw: string | null | undefined): ChatMessagePart[] | und
   }
 }
 
+/**
+ * parts 落库：思考段也保留。
+ *
+ * 成员会话的只读窗口要靠它回放「当时在想什么」，删掉就只剩正文。
+ * 落库的是展示用文本，不会回到模型上下文；代价是 assistant 行会变大。
+ */
 function serializeParts(parts: ChatMessagePart[] | undefined): string | null {
   if (!parts) return null
   const persisted = parts
-    .filter((part) => part.kind !== 'reasoning')
     .map((part) =>
       part.kind === 'tool'
         ? { ...part, status: 'complete' as const, tool: { ...part.tool } }
