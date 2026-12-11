@@ -41,6 +41,8 @@ export interface SessionCreateOptions {
   model?: unknown
   /** 复用本机 PI 凭据、叠加 Raya 密钥的模型运行时。 */
   modelRuntime?: unknown
+  /** PI 的思考级别；不传则沿用本机 PI 设置，由 SDK 按模型能力钳制。 */
+  thinkingLevel?: string
 }
 
 /** 当前会话实际生效的系统提示词与激活工具；用于调试查看。 */
@@ -72,6 +74,8 @@ export interface AgentSessionHandle {
   appendContext?(text: string): void
   /** 设置变更后切换当前会话使用的模型（可选能力）。 */
   setModel?(model: unknown): Promise<void>
+  /** 设置变更后调整当前会话的思考级别（可选能力）。 */
+  setThinkingLevel?(level: string): Promise<void>
 }
 
 export interface SessionBackend {

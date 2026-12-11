@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
-import type { ModelBlockInfo, ModelSettingsOperation } from '@shared/model-settings'
+import {
+  MODEL_THINKING_LEVELS,
+  MODEL_THINKING_LEVEL_LABELS,
+  type ModelBlockInfo,
+  type ModelSettingsOperation,
+  type ModelThinkingLevel
+} from '@shared/model-settings'
 import type { ModelCatalogView, ModelSettingsView } from '@shared/model-settings'
 import type { OrganizationSnapshot } from '@shared/organization'
 import type { GeneralSettingsView } from '@shared/general-settings'
@@ -10,6 +16,12 @@ import { VaultSettings } from './VaultSettings'
 
 type Category = 'general' | 'providers' | 'models' | 'tools' | 'vault' | 'skills'
 type ProviderView = 'empty' | 'list' | 'add' | 'edit'
+
+/** 思考级别的下拉项；顺序就是 PI 支持的级别顺序。 */
+const THINKING_LEVEL_OPTIONS = MODEL_THINKING_LEVELS.map((level) => ({
+  value: level,
+  label: MODEL_THINKING_LEVEL_LABELS[level]
+}))
 
 interface AddForm {
   providerId: string
@@ -347,6 +359,22 @@ export function SettingsPage({
   const setOverride = async (botId: string, value: string): Promise<void> => {
     if (busy) return
     await apply({ kind: 'set_override', botId, ref: decodeModelRef(value) })
+  }
+
+  /** 空字符串 = 沿用本机默认 / 跟随全局；其余必须是已知级别。 */
+  const parseThinkingLevel = (value: string): ModelThinkingLevel | null =>
+    MODEL_THINKING_LEVELS.includes(value as ModelThinkingLevel)
+      ? (value as ModelThinkingLevel)
+      : null
+
+  const setThinkingLevel = async (value: string): Promise<void> => {
+    if (busy) return
+    await apply({ kind: 'set_thinking_level', level: parseThinkingLevel(value) })
+  }
+
+  const setThinkingOverride = async (botId: string, value: string): Promise<void> => {
+    if (busy) return
+    await apply({ kind: 'set_thinking_override', botId, level: parseThinkingLevel(value) })
   }
 
   const modelReady = ready(catalog, settings)
@@ -829,31 +857,48 @@ export function SettingsPage({
                 </p>
                 <div className="set-section">
                   <h3>默认模型</h3>
-                  <label className="set-field">
-                    <span>全局默认</span>
-                    <select
-                      data-settings-default
-                      value={
-                        settings?.defaultProviderId && settings?.defaultModelId
-                          ? encodeModelRef({
-                              providerId: settings.defaultProviderId,
-                              modelId: settings.defaultModelId
-                            })
-                          : ''
-                      }
-                      onChange={(event) => void setDefault(event.target.value)}
-                    >
-                      {candidates.map((item) => (
-                        <option
-                          key={`${item.providerId}|${item.modelId}`}
-                          value={encodeModelRef(item)}
-                          disabled={!item.available}
-                        >
-                          {candidateLabel(item)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="field-row">
+                    <label className="set-field">
+                      <span>全局默认</span>
+                      <select
+                        data-settings-default
+                        value={
+                          settings?.defaultProviderId && settings?.defaultModelId
+                            ? encodeModelRef({
+                                providerId: settings.defaultProviderId,
+                                modelId: settings.defaultModelId
+                              })
+                            : ''
+                        }
+                        onChange={(event) => void setDefault(event.target.value)}
+                      >
+                        {candidates.map((item) => (
+                          <option
+                            key={`${item.providerId}|${item.modelId}`}
+                            value={encodeModelRef(item)}
+                            disabled={!item.available}
+                          >
+                            {candidateLabel(item)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="set-field thinking-field">
+                      <span>思考级别</span>
+                      <select
+                        data-settings-thinking-level
+                        value={settings?.thinkingLevel ?? ''}
+                        onChange={(event) => void setThinkingLevel(event.target.value)}
+                      >
+                        <option value="">沿用本机默认</option>
+                        {THINKING_LEVEL_OPTIONS.map((item) => (
+                          <option key={item.value} value={item.value}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                   {settings?.defaultAvailable === false ? (
                     <p className="settings-hint" data-settings-default-unavailable>
                       当前默认模型现在不可用：这家供应商还没有可用的密钥。请先在「供应商」里填写密钥后再选择。
@@ -895,6 +940,22 @@ export function SettingsPage({
                                   disabled={!item.available}
                                 >
                                   {candidateLabel(item)}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              className="override-level"
+                              data-settings-thinking-override={bot.id}
+                              aria-label={`${bot.name} 的思考级别`}
+                              value={settings?.thinkingOverrides[bot.id] ?? ''}
+                              onChange={(event) =>
+                                void setThinkingOverride(bot.id, event.target.value)
+                              }
+                            >
+                              <option value="">跟随全局</option>
+                              {THINKING_LEVEL_OPTIONS.map((item) => (
+                                <option key={item.value} value={item.value}>
+                                  {item.label}
                                 </option>
                               ))}
                             </select>

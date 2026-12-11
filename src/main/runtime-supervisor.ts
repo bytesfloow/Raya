@@ -1247,6 +1247,11 @@ export class RuntimeSupervisor {
   }
 
   private applyChatState(state: ChatSessionState): void {
+    // 成员会话只转发给只读弹窗，不进主进程缓存：它们的真身是 SQLite 与只读读取路径。
+    if (state.conversationId.startsWith('session:')) {
+      this.notifyChat({ type: 'state', state: cloneChatState(state) })
+      return
+    }
     const snapshot = cloneChatState(state)
     this.chatStates.set(snapshot.conversationId, snapshot)
     this.notifyChat({ type: 'state', state: cloneChatState(snapshot) })

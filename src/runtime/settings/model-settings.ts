@@ -18,6 +18,10 @@ import type {
   CredentialStore
 } from '@earendil-works/pi-ai'
 import type { OrganizationRepository } from '../../persistence'
+import {
+  MODEL_THINKING_LEVELS,
+  MODEL_THINKING_LEVEL_LABELS
+} from '../../shared/model-settings'
 import type { BotRecord } from '../../shared/organization'
 import type {
   BotLabelView,
@@ -32,6 +36,7 @@ import type {
   ModelRefLabel,
   ModelSettingsOperation,
   ModelSettingsView,
+  ModelThinkingLevel,
   ProviderBindResult,
   ProviderCommandPreview,
   ProviderCredentialSource,
@@ -59,6 +64,8 @@ interface StoredData {
   defaultProviderId: string
   defaultModelId: string
   overrides: Record<string, ModelRef>
+  thinkingLevel: ModelThinkingLevel | null
+  thinkingOverrides: Record<string, ModelThinkingLevel>
   updatedAt: string | null
   /** 已绑定供应商 + 预选模型；非密钥，存 SQLite。 */
   boundProviders: BoundProvider[]
@@ -220,11 +227,20 @@ export class OverlayCredentialStore implements CredentialStore {
   }
 }
 
+function isThinkingLevel(value: unknown): value is ModelThinkingLevel {
+  return (
+    typeof value === 'string' &&
+    (MODEL_THINKING_LEVELS as readonly string[]).includes(value)
+  )
+}
+
 function emptyStored(): StoredData {
   return {
     defaultProviderId: '',
     defaultModelId: '',
     overrides: {},
+    thinkingLevel: null,
+    thinkingOverrides: {},
     updatedAt: null,
     boundProviders: []
   }
@@ -305,6 +321,15 @@ export class ModelSettingsService {
         defaultProviderId: typeof value.defaultProviderId === 'string' ? value.defaultProviderId : '',
         defaultModelId: typeof value.defaultModelId === 'string' ? value.defaultModelId : '',
         overrides: value.overrides && typeof value.overrides === 'object' ? value.overrides : {},
+        thinkingLevel: isThinkingLevel(value.thinkingLevel) ? value.thinkingLevel : null,
+        thinkingOverrides:
+          value.thinkingOverrides && typeof value.thinkingOverrides === 'object'
+            ? Object.fromEntries(
+                Object.entries(value.thinkingOverrides).filter(([, level]) =>
+                  isThinkingLevel(level)
+                )
+              )
+            : {},
         updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
         boundProviders: Array.isArray(value.boundProviders)
           ? value.boundProviders
@@ -722,6 +747,21 @@ export class ModelSettingsService {
         if (op.ref) assertCandidate(op.ref.providerId, op.ref.modelId)
         return
       }
+      case 'set_thinking_level': {
+        if (op.level !== null && !isThinkingLevel(op.level)) {
+          throw new Error(`未知的思考级别：${String(op.level)}。`)
+        }
+        return
+      }
+      case 'set_thinking_override': {
+        if (!this.botById(op.botId)) {
+          throw new Error(`找不到 bot「${op.botId}」，无法设置思考级别。`)
+        }
+        if (op.level !== null && !isThinkingLevel(op.level)) {
+          throw new Error(`未知的思考级别：${String(op.level)}。`)
+        }
+        return
+      }
       case 'save_key': {
         assertBound(op.providerId)
         // 空串 = 不修改：与占位提示一致，绝不静默删除密钥。
@@ -785,6 +825,10 @@ export class ModelSettingsService {
       case 'set_override': {
         break
       }
+      case 'set_thinking_level':
+      case 'set_thinking_override': {
+        break
+      }
       case 'save_key': {
         // 从磁盘恢复的卡片已被剔除 apiKey；undefined 表示不改动。
         // 空串同样表示「不修改」：删除必须显式调用 remove_key。
@@ -812,6 +856,17 @@ export class ModelSettingsService {
     }
 
     const overrides: Record<string, ModelRef> = { ...this.cachedSettings.overrides }
+    const thinkingOverrides: Record<string, ModelThinkingLevel> = {
+      ...this.cachedSettings.thinkingOverrides
+    }
+    let thinkingLevel = this.cachedSettings.thinkingLevel
+    if (op.kind === 'set_thinking_level') {
+      thinkingLevel = op.level
+    }
+    if (op.kind === 'set_thinking_override') {
+      if (op.level) thinkingOverrides[op.botId] = op.level
+      else delete thinkingOverrides[op.botId]
+    }
     if (op.kind === 'set_default') {
       this.cachedSettings.defaultProviderId = op.providerId
       this.cachedSettings.defaultModelId = op.modelId
@@ -833,6 +888,8 @@ export class ModelSettingsService {
       ...this.cachedSettings,
       boundProviders: bound,
       overrides,
+      thinkingLevel,
+      thinkingOverrides,
       updatedAt: new Date().toISOString()
     })
     const result = this.describeOperationResult(op)
@@ -878,6 +935,10 @@ export class ModelSettingsService {
         return '设置默认模型'
       case 'set_override':
         return `设置「${this.botById(op.botId)?.name ?? op.botId}」的模型覆盖`
+      case 'set_thinking_level':
+        return '设置全局思考级别'
+      case 'set_thinking_override':
+        return `设置「${this.botById(op.botId)?.name ?? op.botId}」的思考级别`
       case 'save_key':
         return `保存「${this.providerName(op.providerId)}」的密钥`
       case 'remove_key':
@@ -901,6 +962,16 @@ export class ModelSettingsService {
           ? `已设置「${bot?.name ?? op.botId}」的模型覆盖。`
           : `已取消「${bot?.name ?? op.botId}」的模型覆盖。`
       }
+      case 'set_thinking_level':
+        return op.level
+          ? `全局思考级别已设为「${MODEL_THINKING_LEVEL_LABELS[op.level]}」。`
+          : '全局思考级别已恢复为沿用本机 PI 默认。'
+      case 'set_thinking_override': {
+        const bot = this.botById(op.botId)
+        return op.level
+          ? `已设置「${bot?.name ?? op.botId}」的思考级别为「${MODEL_THINKING_LEVEL_LABELS[op.level]}」。`
+          : `已取消「${bot?.name ?? op.botId}」的思考级别覆盖。`
+      }
       case 'save_key':
         return !this.isBlankKey(op.apiKey)
           ? `已保存「${this.providerName(op.providerId)}」的密钥。`
@@ -916,11 +987,21 @@ export class ModelSettingsService {
   pruneOverrides(): void {
     const settings = this.readStored()
     const stale = Object.keys(settings.overrides).filter((botId) => !this.botById(botId))
-    if (stale.length === 0) return
+    const staleThinking = Object.keys(settings.thinkingOverrides).filter(
+      (botId) => !this.botById(botId)
+    )
+    if (stale.length === 0 && staleThinking.length === 0) return
     const overrides = { ...settings.overrides }
     for (const botId of stale) delete overrides[botId]
-    this.commit({ ...settings, overrides, updatedAt: new Date().toISOString() })
-    console.log(`[raya:models] pruned ${stale.length} stale model override(s)`)
+    const thinkingOverrides = { ...settings.thinkingOverrides }
+    for (const botId of staleThinking) delete thinkingOverrides[botId]
+    this.commit({
+      ...settings,
+      overrides,
+      thinkingOverrides,
+      updatedAt: new Date().toISOString()
+    })
+    console.log(`[raya:models] pruned ${stale.length} model / ${staleThinking.length} thinking override(s)`)
   }
 
   /** 批量执行模型设置操作；中途失败时如实列出哪些已生效、哪些没生效。 */
@@ -962,6 +1043,12 @@ export class ModelSettingsService {
   resolveModel(ref: ModelRef): unknown | null {
     if (!this.runtime) return null
     return this.runtime.getModel(ref.providerId, ref.modelId) ?? null
+  }
+
+  /** 某个 bot 实际使用的思考级别；null 表示沿用本机 PI 默认。 */
+  resolveThinkingLevel(botId: string): ModelThinkingLevel | null {
+    const settings = this.readStored()
+    return settings.thinkingOverrides[botId] ?? settings.thinkingLevel ?? null
   }
 
   /**

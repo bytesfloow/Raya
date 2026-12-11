@@ -64,6 +64,7 @@ import type {
 } from '../agent-tools/support'
 import { agentRoleForBot } from '../agent-tools/support'
 import { truncate } from '../../shared/text'
+import type { ModelThinkingLevel } from '../../shared/model-settings'
 import type { ModelSettingsService } from '../settings/model-settings'
 import type { SkillService } from '../skills/service'
 import type { SkillPromptEntry } from '../../shared/skills'
@@ -1321,14 +1322,32 @@ export class ConversationManager implements SessionGateway {
     }
   }
 
-  /** 根据 bot id 解析 Raya 模型设置；未保存过设置时返回空对象，沿用本机 PI 默认。 */
-  private modelOptionsFor(botId: string): { model?: unknown; modelRuntime?: unknown } {
+  /**
+   * 根据 bot id 解析 Raya 模型设置。
+   *
+   * 模型没设置过就完全沿用本机 PI 默认；思考级别单独解析，
+   * 允许「用本机默认模型 + 指定思考级别」这种组合。
+   */
+  private modelOptionsFor(botId: string): {
+    model?: unknown
+    modelRuntime?: unknown
+    thinkingLevel?: ModelThinkingLevel
+  } {
     if (!this.modelSettings) return {}
+    const options: {
+      model?: unknown
+      modelRuntime?: unknown
+      thinkingLevel?: ModelThinkingLevel
+    } = {}
     const ref = this.modelSettings.resolveRef(botId)
-    if (!ref) return {}
-    const model = this.modelSettings.resolveModel(ref)
-    if (!model) return {}
-    return { model, modelRuntime: this.modelSettings.getSessionModelRuntime() ?? undefined }
+    const model = ref ? this.modelSettings.resolveModel(ref) : null
+    if (model) {
+      options.model = model
+      options.modelRuntime = this.modelSettings.getSessionModelRuntime() ?? undefined
+    }
+    const level = this.modelSettings.resolveThinkingLevel(botId)
+    if (level) options.thinkingLevel = level
+    return options
   }
 
   /** UI 侧设置即时生效后也走这里，避免 UI 与 Main bot 的生效路径分叉。 */
@@ -1353,21 +1372,23 @@ export class ConversationManager implements SessionGateway {
     return this.store.getSession(sessionId)?.memberBotId ?? null
   }
 
-  /** 模型设置确认后，把已打开的会话切换到新模型。 */
+  /** 模型 / 思考级别设置确认后，把已打开的会话切到新的模型与级别。 */
   private async applyModelToLiveServices(): Promise<void> {
     if (!this.modelSettings) return
+    const settings = this.modelSettings
     const botIdFor = (conversationId: string): string | null =>
       this.botIdForConversation(conversationId)
     await Promise.all(
       Array.from(this.services.entries()).map(async ([conversationId, service]) => {
         const botId = botIdFor(conversationId)
         if (!botId) return
-        const ref = this.modelSettings!.resolveRef(botId)
-        if (!ref) return
-        const model = this.modelSettings!.resolveModel(ref)
-        if (!model) return
-        const label = `${ref.providerId}/${ref.modelId}`
-        await service.applyModel(model, label)
+        const ref = settings.resolveRef(botId)
+        const model = ref ? settings.resolveModel(ref) : null
+        if (ref && model) {
+          await service.applyModel(model, `${ref.providerId}/${ref.modelId}`)
+        }
+        // null 表示恢复本机默认：没有运行时取消 API，留给下次重建会话生效。
+        await service.applyThinkingLevel(settings.resolveThinkingLevel(botId))
       })
     )
   }
@@ -1553,6 +1574,8 @@ export class ConversationManager implements SessionGateway {
       sessionFile: session.sessionFile,
       sessionDir,
       persistSession: true,
+      // 成员只有文件与 shell 这类常驻工具，没有需要搜索的延迟工具。
+      disableToolSearch: true,
       ...this.modelOptionsFor(member.id),
       initialDebugSnapshotAt: this.debugSnapshots.getCapturedAt(conversationId),
       onRoundSnapshot: (snapshot) => this.debugSnapshots.save(snapshot),

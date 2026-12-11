@@ -7,7 +7,7 @@ import {
 } from './shared'
 
 export const sessionPromptSpec: PromptSpec<SessionPromptContext> = {
-  version: 'session@1',
+  version: 'session@2',
   sections: [
     {
       id: 'identity',
@@ -19,16 +19,6 @@ export const sessionPromptSpec: PromptSpec<SessionPromptContext> = {
           bot: member,
           roleLabel: '成员'
         })
-    },
-    {
-      id: 'session',
-      title: '当前会话',
-      source: 'context',
-      render: ({ session, chiefName }) => `当前会话：
-- 任务标题：${session.title}
-- 幕僚长：${chiefName}
-- 任务说明：
-${session.instructions}`
     },
     {
       id: 'members',

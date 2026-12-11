@@ -161,6 +161,8 @@ export class SdkSessionBackend implements SessionBackend {
     const rawOptions = createOptions as unknown as Record<string, unknown>
     if (options.modelRuntime) rawOptions.modelRuntime = options.modelRuntime
     if (options.model) rawOptions.model = options.model
+    // 不传时沿用本机 PI 的默认思考级别；SDK 会按模型实际能力钳制。
+    if (options.thinkingLevel) rawOptions.thinkingLevel = options.thinkingLevel
 
     if (options.customTools && options.customTools.length > 0) {
       createOptions.customTools = options.customTools as ToolDefinition[]
@@ -468,6 +470,12 @@ class SdkAgentSessionHandle implements AgentSessionHandle {
 
   async setModel(model: unknown): Promise<void> {
     await this.session.setModel(model as never)
+  }
+
+  async setThinkingLevel(level: string): Promise<void> {
+    this.session.setThinkingLevel(
+      level as Parameters<typeof this.session.setThinkingLevel>[0]
+    )
   }
 
   appendContext(text: string): void {

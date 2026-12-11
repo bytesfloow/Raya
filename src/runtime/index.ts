@@ -157,10 +157,8 @@ function emitSnapshot(): void {
 }
 
 function postChatEvent(event: ChatEvent): void {
-  // 成员会话只通过 session-get-conversation 只读读取，不向界面广播、也不让主进程缓存。
-  const conversationId =
-    event.type === 'state' ? event.state.conversationId : event.conversationId
-  if (conversationId.startsWith('session:')) return
+  // 成员会话的增量也要广播：只读弹窗靠它实时显示思考与工具调用。
+  // 主进程侧不缓存成员会话的快照（见 runtime-supervisor.applyChatState）。
 
   if (event.type === 'state') {
     const message: ChatStateMessage = { type: 'chat-state', state: event.state }

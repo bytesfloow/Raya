@@ -3177,6 +3177,16 @@ button.system-session-line:hover {
   font-size: 13px;
 }
 
+/* 思考级别下拉比模型下拉窄，一行里同时放得下成员名和两个下拉。 */
+.override-row select.override-level {
+  width: 132px;
+}
+
+/* 默认模型一行里，模型占满剩余宽度，思考级别固定窄列。 */
+.set-field.thinking-field {
+  flex: 0 0 190px;
+}
+
 .set-field select,
 .compose-field select,
 .override-row select {

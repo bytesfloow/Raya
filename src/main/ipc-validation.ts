@@ -23,6 +23,8 @@ export const MODEL_OPERATION_KINDS = new Set([
   'set_preselected',
   'set_default',
   'set_override',
+  'set_thinking_level',
+  'set_thinking_override',
   'save_key',
   'remove_key',
   'remove_provider'
@@ -33,6 +35,16 @@ export function requireModelOperation(value: unknown): ModelSettingsOperation {
   const op = value as Record<string, unknown>
   if (typeof op.kind !== 'string' || !MODEL_OPERATION_KINDS.has(op.kind)) {
     throw new Error('不支持的供应商与模型操作。')
+  }
+  // 思考级别不涉及供应商；级别取值本身由 ModelSettingsService 再裁决一次。
+  if (op.kind === 'set_thinking_level' || op.kind === 'set_thinking_override') {
+    if (op.kind === 'set_thinking_override' && (typeof op.botId !== 'string' || !op.botId)) {
+      throw new Error('bot 标识无效。')
+    }
+    if (op.level !== null && typeof op.level !== 'string') {
+      throw new Error('思考级别无效。')
+    }
+    return value as ModelSettingsOperation
   }
   if (typeof op.providerId !== 'string' || !op.providerId) {
     if (op.kind !== 'set_override') throw new Error('供应商标识无效。')

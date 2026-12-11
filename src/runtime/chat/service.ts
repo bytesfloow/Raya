@@ -32,6 +32,7 @@ import {
   type ChatProviderKeyRequestPart
 } from '../../shared/chat'
 
+import type { ModelThinkingLevel } from '../../shared/model-settings'
 import type { SessionRecord, SessionStatus } from '../../shared/organization'
 import type {
   ChatDebugPromptSection,
@@ -111,6 +112,8 @@ export interface ConversationServiceOptions {
   model?: unknown
   /** 叠加 Raya 密钥后的 PI 模型运行时。 */
   modelRuntime?: unknown
+  /** 这个 bot 的思考级别；不传沿用本机 PI 默认。 */
+  thinkingLevel?: ModelThinkingLevel
   /** 从持久化恢复的最后一轮调试快照时间；用于 Raya 重启后立即显示按钮。 */
   initialDebugSnapshotAt?: string | null
   /** 每轮开始时保存调试快照；返回 true 表示已持久化。 */
@@ -223,6 +226,7 @@ export class ConversationService {
   private readonly onResetHistory?: () => string | null
   private readonly model?: unknown
   private readonly modelRuntime?: unknown
+  private readonly thinkingLevel?: ModelThinkingLevel
   private historyClearedAt: string | null
 
   private readonly onRoundSnapshot?: (snapshot: ChatDebugSnapshot) => boolean
@@ -269,6 +273,7 @@ export class ConversationService {
     this.onResetHistory = options.onResetHistory
     this.model = options.model
     this.modelRuntime = options.modelRuntime
+    this.thinkingLevel = options.thinkingLevel
     this.historyClearedAt = options.historyClearedAt ?? null
 
     this.onRoundSnapshot = options.onRoundSnapshot
@@ -421,7 +426,8 @@ export class ConversationService {
           persistSession: this.persistSession,
           disableToolSearch: this.disableToolSearch,
           model: this.model,
-          modelRuntime: this.modelRuntime
+          modelRuntime: this.modelRuntime,
+          thinkingLevel: this.thinkingLevel
         })
 
         // 创建期间用户开始了新对话 / 关闭了 Raya：丢弃刚建好的会话。
@@ -793,6 +799,22 @@ export class ConversationService {
       messages: []
     }
     this.emit({ type: 'state', state: this.getState() })
+  }
+
+  /**
+   * 思考级别变更后应用到已打开会话；null 表示恢复本机默认，
+   * 没有「取消设置」的运行时 API，留给下次重建会话生效。
+   */
+  async applyThinkingLevel(level: ModelThinkingLevel | null): Promise<void> {
+    if (!level || !this.session?.setThinkingLevel) return
+    try {
+      await this.session.setThinkingLevel(level)
+    } catch (error) {
+      console.error(
+        `[raya:chat] apply thinking level failed conversation=${this.conversationId}`,
+        error
+      )
+    }
   }
 
   /**

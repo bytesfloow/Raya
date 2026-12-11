@@ -12,12 +12,42 @@ export interface ModelRef {
   modelId: string
 }
 
+/**
+ * 思考级别：与 PI SDK 的 ThinkingLevel 对齐。
+ * 设置值里的 null 表示「沿用本机 PI 的默认级别」，不是 off。
+ */
+export type ModelThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export const MODEL_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max'
+]
+
+export const MODEL_THINKING_LEVEL_LABELS: Record<ModelThinkingLevel, string> = {
+  off: '关闭',
+  minimal: '最低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '很高',
+  max: '最高'
+}
+
 /** 真正写入 Raya 状态的设置（不含密钥）。 */
 export interface ModelSettingsData {
   defaultProviderId: string
   defaultModelId: string
   /** botId -> 覆盖；不存在的 bot 表示使用系统默认。 */
   overrides: Record<string, ModelRef>
+  /** 全局思考级别；null 表示沿用本机 PI 默认。 */
+  thinkingLevel: ModelThinkingLevel | null
+  /** botId -> 思考级别覆盖；不存在的 bot 用全局值。 */
+  thinkingOverrides: Record<string, ModelThinkingLevel>
   updatedAt: string | null
 }
 
@@ -296,6 +326,10 @@ export type ModelSettingsOperation =
   | { kind: 'set_preselected'; providerId: string; preselected: string[] }
   | { kind: 'set_default'; providerId: string; modelId: string }
   | { kind: 'set_override'; botId: string; ref: ModelRef | null }
+  /** 设置全局思考级别；null 表示恢复为本机 PI 默认。 */
+  | { kind: 'set_thinking_level'; level: ModelThinkingLevel | null }
+  /** 设置单个 bot 的思考级别覆盖；null 表示跟随全局。 */
+  | { kind: 'set_thinking_override'; botId: string; level: ModelThinkingLevel | null }
   /**
    * 保存密钥。空串与省略字段都表示「不修改」（与占位提示「已配置，填写则替换」一致）；
    * 删除密钥必须显式走 remove_key，不会被空值静默触发。
